@@ -42,7 +42,6 @@ impl VolumeChange {
 
 pub struct VolumeMenu {
     pub open: bool,
-    pub wheel_volume: bool,
     pub palette: Palette,
 }
 
@@ -150,7 +149,6 @@ impl VolumeControl {
     pub(crate) fn inline<T: 'static>(
         &self,
         volume: Volume,
-        wheel_volume: bool,
         handle: VolumeHandler<T>,
         cx: &Context<T>,
     ) -> Div {
@@ -166,7 +164,7 @@ impl VolumeControl {
             .items_center()
             .gap_2()
             .font_features(ui::tabular_numbers())
-            .on_scroll(scroll_listener(wheel_volume, handle, cx))
+            .on_scroll(scroll_listener(handle, cx))
             .child(super::icon_button("preview-mute", icon, label, cx).on_click(cx.listener(
                 move |view, _, window, cx| {
                     handle(view, VolumeAction::ToggleMute, window, cx);
@@ -196,7 +194,7 @@ impl VolumeControl {
         if !menu.open {
             return (trigger, None);
         }
-        let trigger = trigger.on_scroll(scroll_listener(menu.wheel_volume, handle, cx));
+        let trigger = trigger.on_scroll(scroll_listener(handle, cx));
         let content = div()
             .flex()
             .flex_col()
@@ -210,7 +208,7 @@ impl VolumeControl {
                         handle(view, VolumeAction::ToggleMute, window, cx);
                     })),
             )
-            .on_scroll(scroll_listener(menu.wheel_volume, handle, cx));
+            .on_scroll(scroll_listener(handle, cx));
         (trigger, Some(content))
     }
 }
@@ -220,7 +218,6 @@ fn fraction(volume: Volume) -> f32 {
 }
 
 fn scroll_listener<T: 'static>(
-    wheel_volume: bool,
     handle: VolumeHandler<T>,
     cx: &Context<T>,
 ) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
@@ -238,9 +235,7 @@ fn scroll_listener<T: 'static>(
             return;
         }
         let delta = match event.delta {
-            ScrollDelta::Lines(delta) if wheel_volume && delta.y.abs() > delta.x.abs() => {
-                delta.y.signum() * STEP
-            }
+            ScrollDelta::Lines(delta) if delta.y.abs() > delta.x.abs() => delta.y.signum() * STEP,
             ScrollDelta::Pixels(delta) if delta.y.abs() > delta.x.abs() => {
                 f32::from(delta.y) / PIXELS_PER_STEP * STEP
             }

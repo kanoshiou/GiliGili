@@ -254,12 +254,7 @@ impl DetailView {
             || self.subtitles.dragging();
         let now = cx.background_executor().now();
         let shown = self.overlay.visibility.shown();
-        self.overlay.visibility = self.overlay.visibility.update(
-            held,
-            reveal,
-            now,
-            player::control_delay(self.options.long_controls),
-        );
+        self.overlay.visibility = self.overlay.visibility.update(held, reveal, now);
         if let Visibility::Grace(deadline) = self.overlay.visibility {
             if self.overlay.wake.is_none() {
                 let remaining = deadline.saturating_duration_since(now);
@@ -505,33 +500,21 @@ mod tests {
     #[test]
     fn controls_hide_only_after_the_latest_grace_period() {
         let now = Instant::now();
-        let delay = player::control_delay(false);
-        let grace = Visibility::Held.update(false, false, now, delay);
-        let moved = grace.update(false, true, now + Duration::from_secs(1), delay);
-        assert!(moved.update(false, false, now + delay, delay).shown());
-        assert!(
-            !moved
-                .update(false, false, now + delay + Duration::from_secs(1), delay)
-                .shown()
-        );
+        let delay = Duration::from_secs(2);
+        let grace = Visibility::Held.update(false, false, now);
+        let moved = grace.update(false, true, now + Duration::from_secs(1));
+        assert!(moved.update(false, false, now + delay).shown());
+        assert!(!moved.update(false, false, now + delay + Duration::from_secs(1)).shown());
     }
 
     #[test]
     fn releasing_a_hold_starts_a_fresh_grace_period() {
         let now = Instant::now();
-        let delay = player::control_delay(true);
-        let held = Visibility::Hidden.update(true, false, now, delay);
+        let delay = Duration::from_secs(2);
+        let held = Visibility::Hidden.update(true, false, now);
         let release = now + delay;
-        let grace = held.update(false, false, release, delay);
-        assert!(
-            grace
-                .update(false, false, release + Duration::from_secs(29), delay)
-                .shown()
-        );
-        assert!(
-            !grace
-                .update(false, false, release + Duration::from_secs(30), delay)
-                .shown()
-        );
+        let grace = held.update(false, false, release);
+        assert!(grace.update(false, false, release + Duration::from_secs(1)).shown());
+        assert!(!grace.update(false, false, release + delay).shown());
     }
 }

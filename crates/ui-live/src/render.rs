@@ -867,7 +867,6 @@ impl LiveView {
             self.prefs.volume,
             VolumeMenu {
                 open: self.control_menu.active() == Some(Panel::Volume),
-                wheel_volume: self.prefs.wheel_volume,
                 palette,
             },
             |id, icon, label| {

@@ -190,10 +190,6 @@ pub fn danmaku_preset(
         .toggled(selected)
 }
 
-pub fn control_delay(long: bool) -> Duration {
-    Duration::from_secs(if long { 30 } else { 2 })
-}
-
 pub fn title(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()

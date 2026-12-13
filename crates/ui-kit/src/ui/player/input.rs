@@ -208,7 +208,7 @@ pub enum ScrollAction {
 }
 
 impl ScrollAction {
-    pub fn from_event(event: &ScrollEvent, wheel_volume: bool, size: [f32; 2]) -> Option<Self> {
+    pub fn from_event(event: &ScrollEvent, size: [f32; 2]) -> Option<Self> {
         if event.source == ScrollSource::Touch || event.modifiers.modified() {
             return None;
         }
@@ -216,9 +216,7 @@ impl ScrollAction {
             ScrollDelta::Lines(delta) if delta.x.abs() > delta.y.abs() => {
                 Some(Self::Seek(f64::from(delta.x) * 0.75))
             }
-            ScrollDelta::Lines(delta) if wheel_volume && delta.y != 0. => {
-                Some(Self::Volume(delta.y.signum() * STEP))
-            }
+            ScrollDelta::Lines(delta) if delta.y != 0. => Some(Self::Volume(delta.y.signum() * STEP)),
             ScrollDelta::Pixels(delta) => {
                 let [x, y] = [f32::from(delta.x), f32::from(delta.y)];
                 if x.abs() > y.abs() && size[0] > 0. {
@@ -237,6 +235,21 @@ impl ScrollAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_wheel_changes_volume_and_horizontal_wheel_seeks() {
+        let wheel = |x, y| ScrollEvent {
+            delta: ScrollDelta::Lines(gpui_kit::point(x, y)),
+            source: ScrollSource::Wheel,
+            ..Default::default()
+        };
+        assert!(
+            matches!(ScrollAction::from_event(&wheel(0., 1.), [400., 200.]), Some(ScrollAction::Volume(delta)) if delta == STEP)
+        );
+        assert!(
+            matches!(ScrollAction::from_event(&wheel(-1., 0.), [400., 200.]), Some(ScrollAction::Seek(delta)) if delta < 0.)
+        );
+    }
 
     #[test]
     fn playback_space_allows_player_popovers_but_does_not_toggle_behind_menus() {

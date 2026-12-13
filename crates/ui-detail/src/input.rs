@@ -145,13 +145,7 @@ pub(super) struct PlaybackScroll {
 }
 
 impl PlaybackScroll {
-    fn update(
-        &mut self,
-        event: &ScrollEvent,
-        now: Instant,
-        wheel_volume: bool,
-        size: [f32; 2],
-    ) -> ScrollDispatch {
+    fn update(&mut self, event: &ScrollEvent, now: Instant, size: [f32; 2]) -> ScrollDispatch {
         let input = match (event.source, event.touch_phase, event.delta) {
             (ScrollSource::Touch, _, _) | (_, TouchPhase::Cancelled, _) => {
                 *self = Self::default();
@@ -174,14 +168,14 @@ impl PlaybackScroll {
             return ScrollDispatch::Pass;
         }
         let ScrollDelta::Pixels(delta) = event.delta else {
-            return ScrollAction::from_event(event, wheel_volume, size)
+            return ScrollAction::from_event(event, size)
                 .map_or(ScrollDispatch::Pass, ScrollDispatch::Action);
         };
         let Some(delta) = self.motion.project(delta, matches!(input, ScrollInput::Momentum)) else {
             return ScrollDispatch::Consume;
         };
         let projected = ScrollEvent { delta: ScrollDelta::Pixels(delta), ..event.clone() };
-        ScrollAction::from_event(&projected, wheel_volume, size)
+        ScrollAction::from_event(&projected, size)
             .map_or(ScrollDispatch::Consume, ScrollDispatch::Action)
     }
 
@@ -498,10 +492,7 @@ impl DetailView {
         if self.controls_locked(window) || !matches!(self.playback, Playback::Active { .. }) {
             return false;
         }
-        match self
-            .playback_scroll
-            .update(event, Instant::now(), self.media_prefs.wheel_volume, size)
-        {
+        match self.playback_scroll.update(event, Instant::now(), size) {
             ScrollDispatch::Action(ScrollAction::Volume(delta)) => {
                 self.playback_scroll.seek_origin = None;
                 self.on_volume_action(VolumeAction::Step(delta), window, cx);
@@ -879,7 +870,7 @@ mod tests {
             .into_iter()
             .filter_map(|(x, y)| {
                 let event = precise_scroll(ScrollSource::Trackpad, TouchPhase::Moved, x, y);
-                match scroll.update(&event, now, true, [400., 200.]) {
+                match scroll.update(&event, now, [400., 200.]) {
                     ScrollDispatch::Action(ScrollAction::Seek(seconds)) => Some(seconds),
                     ScrollDispatch::Action(ScrollAction::Volume(_)) => panic!("volume changed"),
                     ScrollDispatch::Consume => None,
@@ -896,7 +887,7 @@ mod tests {
         let mut scroll = PlaybackScroll::default();
         let mut dispatch = |x, y| {
             let event = precise_scroll(ScrollSource::Trackpad, TouchPhase::Moved, x, y);
-            scroll.update(&event, now, false, [400., 200.])
+            scroll.update(&event, now, [400., 200.])
         };
         assert!(matches!(dispatch(7., 0.), ScrollDispatch::Consume));
         assert!(matches!(dispatch(3., -9.), ScrollDispatch::Consume));
@@ -916,21 +907,21 @@ mod tests {
                 ..Default::default()
             };
             assert!(matches!(
-                ScrollAction::from_event(&event, true, [400., 200.]),
+                ScrollAction::from_event(&event, [400., 200.]),
                 Some(ScrollAction::Seek(seconds)) if seconds.signum() == f64::from(x).signum()
             ));
         }
     }
 
     #[test]
-    fn vertical_trackpad_scroll_changes_volume_even_when_wheel_volume_is_disabled() {
+    fn vertical_trackpad_scroll_changes_volume() {
         let event = ScrollEvent {
             delta: ScrollDelta::Pixels(point(px(3.), px(-10.))),
             source: ScrollSource::Trackpad,
             ..Default::default()
         };
         assert!(matches!(
-            ScrollAction::from_event(&event, false, [400., 200.]),
+            ScrollAction::from_event(&event, [400., 200.]),
             Some(ScrollAction::Volume(-10.))
         ));
     }
@@ -942,18 +933,15 @@ mod tests {
         let started = precise_scroll(ScrollSource::Trackpad, TouchPhase::Started, 20., 0.);
         let ended = precise_scroll(ScrollSource::Trackpad, TouchPhase::Ended, 0., 0.);
         let momentum = precise_scroll(ScrollSource::TrackpadMomentum, TouchPhase::Started, -5., 40.);
+        assert!(matches!(scroll.update(&momentum, now, [400., 200.]), ScrollDispatch::Consume));
         assert!(matches!(
-            scroll.update(&momentum, now, true, [400., 200.]),
-            ScrollDispatch::Consume
-        ));
-        assert!(matches!(
-            scroll.update(&started, now, true, [400., 200.]),
+            scroll.update(&started, now, [400., 200.]),
             ScrollDispatch::Action(ScrollAction::Seek(_))
         ));
         scroll.seek_origin = Some(80.);
-        scroll.update(&ended, now, true, [400., 200.]);
+        scroll.update(&ended, now, [400., 200.]);
         assert!(matches!(
-            scroll.update(&momentum, now, true, [400., 200.]),
+            scroll.update(&momentum, now, [400., 200.]),
             ScrollDispatch::Action(ScrollAction::Seek(seconds)) if seconds < 0.
         ));
         let origin = scroll.seek_origin.take().unwrap();
@@ -972,19 +960,16 @@ mod tests {
             let horizontal = precise_scroll(source, phase, 20., 0.);
             let vertical = precise_scroll(source, phase, 0., 20.);
             assert!(matches!(
-                scroll.update(&horizontal, now, true, [400., 200.]),
+                scroll.update(&horizontal, now, [400., 200.]),
                 ScrollDispatch::Action(ScrollAction::Seek(_))
             ));
             scroll.seek_origin = Some(80.);
             if source == ScrollSource::Pointer {
-                assert!(matches!(
-                    scroll.update(&vertical, now, true, [400., 200.]),
-                    ScrollDispatch::Consume
-                ));
+                assert!(matches!(scroll.update(&vertical, now, [400., 200.]), ScrollDispatch::Consume));
                 assert_eq!(scroll.seek_origin, Some(80.));
             }
             assert!(matches!(
-                scroll.update(&vertical, next, true, [400., 200.]),
+                scroll.update(&vertical, next, [400., 200.]),
                 ScrollDispatch::Action(ScrollAction::Volume(_))
             ));
             assert_eq!(scroll.seek_origin, None);

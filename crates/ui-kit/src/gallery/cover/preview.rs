@@ -437,12 +437,7 @@ impl Playback {
                         time(duration)
                     )))
                     .child(div().flex_1())
-                    .child(self.control.inline(
-                        self.volume,
-                        cx.global::<CurrentSettings>().0.media.wheel_volume,
-                        Preview::volume,
-                        cx,
-                    )),
+                    .child(self.control.inline(self.volume, Preview::volume, cx)),
             )
     }
 }

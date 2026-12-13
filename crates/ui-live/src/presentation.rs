@@ -405,10 +405,7 @@ impl LiveView {
                 && !self.focus.is_focused(window);
         let now = cx.background_executor().now();
         let shown = self.overlay.visibility.shown();
-        self.overlay.visibility =
-            self.overlay
-                .visibility
-                .update(held, reveal, now, player::control_delay(self.long_controls));
+        self.overlay.visibility = self.overlay.visibility.update(held, reveal, now);
         if let Visibility::Grace(deadline) = self.overlay.visibility {
             if self.overlay.wake.is_none() {
                 self.overlay.wake = Some(cx.spawn_in(window, async move |view, cx| {

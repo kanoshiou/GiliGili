@@ -252,9 +252,7 @@ impl LiveView {
         if self.controls_locked || self.active().is_none() {
             return false;
         }
-        if let Some(ScrollAction::Volume(delta)) =
-            ScrollAction::from_event(event, self.prefs.wheel_volume, size)
-        {
+        if let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, size) {
             self.on_volume_action(VolumeAction::Step(delta), window, cx);
             return true;
         }

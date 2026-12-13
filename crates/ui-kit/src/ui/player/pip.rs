@@ -1427,8 +1427,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             }))
             .on_scroll(cx.listener(move |view, event, _, cx| {
                 if !view.locked
-                    && let Some(ScrollAction::Volume(delta)) =
-                        ScrollAction::from_event(event, true, available)
+                    && let Some(ScrollAction::Volume(delta)) = ScrollAction::from_event(event, available)
                 {
                     view.action(PipAction::VolumeStep(delta), cx);
                     cx.stop_propagation();

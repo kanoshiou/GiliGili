@@ -176,7 +176,6 @@ pub struct LiveView {
     controls_locked: bool,
     overlay: ControlsOverlay,
     controls_focus: FocusHandle,
-    long_controls: bool,
     danmaku_settings_focus: FocusHandle,
     fullscreen_button_focus: FocusHandle,
     fullscreen_focus: Option<FocusHandle>,
@@ -291,7 +290,6 @@ impl LiveView {
             controls_locked: false,
             overlay: ControlsOverlay::default(),
             controls_focus,
-            long_controls: false,
             danmaku_settings_focus: cx.focus_handle().tab_stop(true),
             fullscreen_button_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: None,
@@ -348,7 +346,6 @@ impl LiveView {
             .ok()
             .and_then(|store| store.player_options().ok())
             .unwrap_or_default();
-        self.long_controls = options.long_controls;
         if !options.enter_fullscreen {
             self.auto_fullscreen.cancel();
         }

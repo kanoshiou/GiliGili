@@ -19,11 +19,11 @@ pub enum Visibility {
 }
 
 impl Visibility {
-    pub fn update(self, held: bool, reveal: bool, now: Instant, delay: Duration) -> Self {
+    pub fn update(self, held: bool, reveal: bool, now: Instant) -> Self {
         if held {
             Self::Held
         } else if reveal || matches!(self, Self::Held) {
-            Self::Grace(now + delay)
+            Self::Grace(now + Duration::from_secs(2))
         } else if matches!(self, Self::Grace(deadline) if deadline <= now) {
             Self::Hidden
         } else {

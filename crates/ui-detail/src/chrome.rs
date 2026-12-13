@@ -747,7 +747,6 @@ impl DetailView {
             self.media_prefs.volume,
             VolumeMenu {
                 open: self.control_menu.active() == Some(ControlPanel::Volume),
-                wheel_volume: self.media_prefs.wheel_volume,
                 palette: self.palette.player(),
             },
             |id, icon, label| self.control_icon(id, icon, label, Some(Shortcut::Mute), cx),
