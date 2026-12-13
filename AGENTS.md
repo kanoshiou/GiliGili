@@ -2,51 +2,44 @@
 
 GiliGili is a Bilibili desktop client built with Rust and GPUI.
 
-* Do not write comments, and do not write or modify documentation during execution.
-* Build the system in layered iterations: establish a minimal end-to-end working version first, then iteratively add features on top of a stable, working baseline.
-* Keep components modular and strictly separate business responsibility boundaries.
-* Prefer mature, actively maintained third-party libraries when they reduce overall complexity and improve system stability, and clone them into `3rd/` for reference.
-* Design the architecture with long-term evolution in mind, rejecting stopgap workarounds intended only to get by temporarily and be refactored or replaced later.
+## Working Principles
 
-## UI Design
-
-* Build a compact desktop UI inspired by macOS and Zed. Use the sidebar for app-wide navigation and the unified toolbar for view tabs, global search, and page actions. Keep filters with their content. Let grids reflow with the window and keep reading and settings columns at a readable width.
-* Give video and artwork visual priority. Group related content with alignment, spacing, subtle surface differences, and thin dividers. Use small corner radii, the shared theme, and Iconoir icons. Reserve solid accent fills for primary actions. Use soft tints for selection and make hover and keyboard focus visually distinct.
-* Choose GPUI Kit controls by function and reuse them across pages. Keep frequent actions visible near their content and group secondary actions in menus. Remove duplicate controls and repeated copy. Give icon-only actions tooltips. Show feedback where the user acts and keep the layout steady.
-* Group settings by task and put common options first. When space allows, align labels and short explanations on the left and controls on the right. Show when changes take effect, with one note for settings that share the same timing.
-* Anchor popovers to their trigger and keep them reachable by pointer and keyboard. Close them with Escape and return keyboard focus to the trigger. Show the result as the user drags. Use brief motion to clarify a change and respect reduced-motion preferences.
-* Feedback Hierarchy: Keep feedback local and minimize disruption. Routine operation outcomes and expected state changes should use inline feedback rather than global toasts. Reserve global notifications for critical errors, blocking conditions, and asynchronous results requiring user attention.
-
-## Coding Style
-
-* Composition is better than inheritance
-* Type-driven design; eliminate implicit conventions.
-* Single source of truth; disallow magic values across layers.
-* Cohesive state; name things directly after their responsibilities.
-* Manage result snapshots, pagination positions, and selected items under a single state owner. Have loading state hold a replaceable fetch task, and reuse a loading state type only after confirming request replacement and result retention rules match.
-* When relying on GPUI `Task` cancellation to prevent stale result backfills, perform synchronous backfill in foreground tasks after the final `await`. Background work that has already entered a blocking call may still finish. Manage write, subscription, and download queues according to their own lifecycles.
-* Validate and convert page numbers, cursors, identifiers, and timestamps at input and protocol boundaries. Express GPUI-independent application rules in `app-core`, manage controls and tasks in `app-ui`, and map external protocols in `adapter`.
-* Distinguish between invalid input, malformed responses, failed requests, and normal empty results, letting the UI decide prompts and retry entry points. Log operation context and safe-to-expose error sources for diagnostics while excluding credentials and response bodies.
-* Multiple agents may work in parallel in the repository.
-* When the same UI code is used in multiple places, promptly extract it into a shared component.
+* Do not add code comments or write or modify documentation unless explicitly requested.
+* Identify the user's intended outcome and trace the current behavior before changing it. Consider removing complexity, improving defaults, or reusing an existing capability before adding a setting, page, or abstraction.
+* Fix the underlying cause. Check other callers and entry points that share the same mechanism. Fix confirmed instances within scope and leave unrelated code alone.
+* Share implementations when behavior, lifecycle, and invariants match. Keep feature-specific decisions with their owners. Prefer mature, actively maintained libraries when they reduce complexity.
 
 ## Architecture
 
-GiliGili uses DDD bounded contexts and Clean Architecture.
+* Wire concrete services, storage, playback backends, and UI in `giligili`. Keep application rules in `app-core` and playback rules in `media-core`, both independent of GPUI. Let playback, downloads, and accounts own their state transitions.
+* Compose features and app-wide navigation in `app-ui`. Keep feature views and GPUI tasks in their owning UI crates. Put shared UI state and services in `ui-core` and reusable controls in `ui-kit`. Keep both independent of feature crates and `app-ui`.
+* All UI crates call application interfaces for business operations. Never issue network requests directly from UI code. Map external API DTOs in `adapter` and keep them out of application and domain models.
 
-* Call application-layer interfaces for business operations. Do not make network requests from `app-ui`.
-* Map external API DTOs in `adapter`. Keep them out of domain and application models.
-* Keep business rules independent of GPUI.
-* Let playback, downloads, and accounts own their state transitions. Run GPUI tasks and update views in `app-ui`.
+## State and Data Integrity
 
-| Crate | Responsibilities |
-| --- | --- |
-| `giligili` | Application entry point that wires the adapter, storage, playback backend, and UI |
-| `app-core` | Use cases, business rules, application state, service and repository interfaces, account sessions, and download scheduling |
-| `app-ui` | GPUI views, controls, interactions, navigation, and tasks. Opens external links in the system browser. |
-| `adapter` | Bilibili requests and authentication, external DTO mapping, casting and its HTTP relay, offline media transfers, and release metadata and downloads |
-| `media-core` | Playback interfaces and state, media sources, playlists, the danmaku clock, and subtitle formatting |
-| `media-mpv` | libmpv integration, media stream loading, and software and GPU frame rendering |
-| `video-frame` | Cross-platform video frame types and native shared frame handles |
-| `storage` | Database, caching, persistence, migrations, backups, and WebDAV |
-| `platform` | Desktop windows, the system tray, deep links, system media controls, Linux desktop notifications, and update installation |
+* Use types to express valid states and give shared defaults and constants a single source of truth. Validate and convert page numbers, cursors, identifiers, and timestamps at input and protocol boundaries.
+* Keep result snapshots, pagination positions, and selection under one owner. Let loading state hold a replaceable fetch task. Reuse loading state types only when request replacement and result retention rules match.
+* When relying on GPUI `Task` cancellation to prevent stale results, apply results synchronously in the foreground task after its final `await`. Blocking background work may still finish. Manage writes, subscriptions, and downloads according to their own lifecycles.
+* Distinguish invalid input, malformed responses, failed requests, and valid empty results. Let the UI decide prompts and retry actions. Log operation context and safe error sources. Exclude credentials and response bodies.
+
+## UI Design
+
+* Build a compact desktop UI inspired by macOS and Zed. Use the sidebar for app-wide navigation and the unified toolbar for view tabs, global search, and page actions. Keep filters with their content. Let grids reflow and constrain reading and settings widths.
+* Prioritize video and artwork. Use the shared theme, Iconoir icons, small radii, subtle surfaces, and thin dividers. Reserve solid accent fills for primary actions. Use soft selection tints and distinct hover and keyboard focus states.
+* Reuse GPUI Kit controls by function. Keep frequent actions visible, group secondary actions in menus, and give icon-only actions tooltips. Remove copy that repeats labels. Explain consequences, scope, and timing when they affect decisions.
+* Group settings by task, common options first. Align labels on the left and controls on the right when space allows. Use in-page detail views for complex settings. When another page owns a capability, show a summary and link to it.
+* Anchor popovers to their triggers and keep them reachable by pointer and keyboard. Escape closes the popover and restores trigger focus. Preview changes while dragging. Keep motion brief and respect reduced-motion preferences.
+* Show routine feedback inline without shifting layout. Reserve global notifications for critical errors, blocking conditions, and asynchronous results requiring attention.
+
+## Performance
+
+* Keep per-frame work proportional to visible content. Virtualize growing lists and grids. Isolate high-frequency playback and danmaku updates from stable views.
+* Keep blocking I/O, decoding, and expensive computation off the UI thread. Bound concurrency and cache growth. Prioritize visible content and user interactions over prefetching.
+
+## Verification
+
+* Check each requested outcome against observable behavior. Match tests to the failure mode and report what remains unverified.
+* Trace affected settings and account choices through persistence and application decisions to the actual request, playback operation, or rendered result. Check defaults and existing user overrides.
+* For visual or interaction changes, run the app when possible, inspect screenshots, and exercise the affected transitions. Check relevant edge cases such as long text, optional badges, empty states, and narrow windows.
+* Identify the bottleneck before optimizing. Compare measurements under equivalent conditions and separate observations from hypotheses.
+* For packaging or platform changes, exercise the affected artifact on the target platform and distinguish build success from runtime verification.
