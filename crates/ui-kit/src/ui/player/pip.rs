@@ -311,6 +311,7 @@ impl<T: PipSource> PlayerWindow<T> {
             .justify_between()
             .gap_3()
             .p_4()
+            .text_color(rgb(ui::theme::player::INK))
             .child("正在画中画播放")
             .child(
                 ui::button("leave-pip", "退出画中画", false)
@@ -1393,7 +1394,14 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             .should_render()
             .then(|| self.controls(&content, presence.progress, show_tools, cx));
         let timeline = content.timeline.take().filter(|_| !self.locked).map(|timeline| {
-            self.timeline(timeline, show_tools, 0.54 + 0.46 * presence.progress, window, cx)
+            self.timeline(
+                timeline,
+                palette.accent,
+                show_tools,
+                0.54 + 0.46 * presence.progress,
+                window,
+                cx,
+            )
         });
         let view = cx.weak_entity();
         let input = canvas(

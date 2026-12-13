@@ -738,7 +738,7 @@ impl DetailView {
     }
 
     fn information_caption(&self, text: String) -> Div {
-        div()
+        ui::caption(self.palette)
             .min_w_0()
             .text_sm()
             .text_color(rgb(self.palette.meta))

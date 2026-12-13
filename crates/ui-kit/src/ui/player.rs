@@ -173,7 +173,7 @@ pub fn danmaku_presets(palette: Palette) -> Div {
         .gap(px(2.))
         .p(px(2.))
         .rounded_md()
-        .bg(rgb(palette.surface))
+        .bg(palette.surface_fill())
 }
 
 pub fn danmaku_preset(
@@ -190,12 +190,12 @@ pub fn danmaku_preset(
         .toggled(selected)
 }
 
-pub fn title(text: impl Into<SharedString>) -> Div {
+pub fn title(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .min_w_0()
         .text_size(px(20.))
         .line_height(px(30.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(palette.title_weight())
         .child(text.into())
 }
 
@@ -241,7 +241,7 @@ pub fn audio_card(
         .items_center()
         .gap_4()
         .px_5()
-        .bg(rgb(palette.surface))
+        .bg(palette.surface_fill())
         .child(
             div()
                 .size(px(112.))
@@ -274,7 +274,7 @@ pub fn sidebar_tabs(palette: Palette) -> Div {
         .gap_1()
         .pb_1()
         .border_b_1()
-        .border_color(rgb(palette.border))
+        .border_color(palette.panel_border())
 }
 
 pub const SIDEBAR_ROW_HEIGHT: f32 = 32.;

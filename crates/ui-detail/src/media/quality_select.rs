@@ -358,7 +358,7 @@ impl RenderOnce for QualitySelect {
                     .accessibility_label(label)
                     .small()
                     .menu_max_h(rems(13.))
-                    .bg(rgb(self.palette.background))
+                    .bg(self.palette.field_fill())
                     .border_color(transparent_black())
                     .rounded_sm()
                     .text_color(rgb(self.palette.ink)),

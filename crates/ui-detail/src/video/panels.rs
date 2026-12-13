@@ -166,7 +166,7 @@ fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
         .cursor_pointer()
         .focusable()
         .tab_stop(true)
-        .hover(move |row| row.bg(rgb(palette.hover)))
+        .hover(move |row| row.bg(palette.hover_fill()))
 }
 
 fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
@@ -181,7 +181,7 @@ fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
             div()
                 .min_w_0()
                 .overflow_hidden()
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(palette.title_weight())
                 .line_clamp(2)
                 .text_ellipsis()
                 .text_size(px(14.))
@@ -189,7 +189,7 @@ fn related_copy(title: &str, subtitle: Option<&str>, palette: Palette) -> Div {
                 .child(title.to_owned()),
         )
         .children(subtitle.map(|subtitle| {
-            div()
+            ui::caption(palette)
                 .text_sm()
                 .font_features(ui::tabular_numbers())
                 .text_color(rgb(palette.meta))
@@ -1029,8 +1029,8 @@ impl DetailView {
                 .h(px(76.))
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(self.palette.border))
-                .bg(rgb(self.palette.surface))
+                .border_color(self.palette.panel_border())
+                .bg(self.palette.surface_fill())
                 .hover(move |style| {
                     style.border_color(accent).bg(accent.opacity(0.1)).text_color(accent)
                 })
@@ -1072,17 +1072,21 @@ impl DetailView {
             .child(div().flex().gap_2().children(options))
             .when(!liked, |panel| {
                 panel.child(
-                    div().border_t_1().border_color(rgb(self.palette.border)).pt_2().child(
-                        Checkbox::new("coin-also-like")
-                            .label("同时点赞视频")
-                            .checked(picker.also_like)
-                            .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                                if let Some(Panel::Coins(picker)) = &mut view.tools.panel {
-                                    picker.also_like = *checked;
-                                    cx.notify();
-                                }
-                            })),
-                    ),
+                    div()
+                        .border_t_1()
+                        .border_color(self.palette.panel_border())
+                        .pt_2()
+                        .child(
+                            Checkbox::new("coin-also-like")
+                                .label("同时点赞视频")
+                                .checked(picker.also_like)
+                                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                                    if let Some(Panel::Coins(picker)) = &mut view.tools.panel {
+                                        picker.also_like = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
                 )
             })
             .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
@@ -1275,7 +1279,7 @@ impl DetailView {
                 div()
                     .id("video-folder-list")
                     .max_h(px(238.))
-                    .when(searchable, |list| list.border_t_1().border_color(rgb(self.palette.border)))
+                    .when(searchable, |list| list.border_t_1().border_color(self.palette.panel_border()))
                     .child(rows),
             ))
             .children(
@@ -1292,7 +1296,7 @@ impl DetailView {
                     .gap_1()
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(self.palette.border))
+                    .border_color(self.palette.panel_border())
                     .map(|footer| match &picker.editor {
                         Some(editor) => footer
                             .child(Input::new(&editor.title).small().flex_1().min_w_0().disabled(busy))
@@ -1401,7 +1405,7 @@ impl DetailView {
                 })
                 .py_2();
         }
-        let hover = self.palette.hover;
+        let hover = self.palette.hover_fill();
         div().flex().flex_col().children(folders.map(|folder| {
             let id = folder.id;
             Checkbox::new(("video-folder", id.get() as usize))
@@ -1413,7 +1417,7 @@ impl DetailView {
                 .w_full()
                 .min_w_0()
                 .items_center()
-                .hover(move |row| row.bg(rgb(hover)))
+                .hover(move |row| row.bg(hover))
                 .child(
                     div()
                         .flex()
@@ -1798,7 +1802,7 @@ impl DetailView {
                             .children(options),
                     ))
                 })
-                .child(div().border_t_1().border_color(rgb(self.palette.border)))
+                .child(div().border_t_1().border_color(self.palette.panel_border()))
                 .child(
                     row("share-qr-code", "二维码分享", IconName::QrCode)
                         .aria_expanded(share.code.is_some())
@@ -1847,7 +1851,7 @@ impl DetailView {
     }
 
     fn video_notes(&self, notes: &Notes, cx: &Context<Self>) -> Div {
-        let hover = self.palette.hover;
+        let hover = self.palette.hover_fill();
         let editor = self
             .video()
             .filter(|_| self.tools.actions.signed_in())
@@ -1873,8 +1877,8 @@ impl DetailView {
                     .rounded_md()
                     .p_2()
                     .border_1()
-                    .border_color(rgb(self.palette.border))
-                    .hover(move |row| row.bg(rgb(hover)))
+                    .border_color(self.palette.panel_border())
+                    .hover(move |row| row.bg(hover))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                     .children((!byline.is_empty()).then(|| self.video_caption(&byline)))
                     .on_click(move |_, window, cx| {

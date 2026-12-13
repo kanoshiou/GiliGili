@@ -2401,11 +2401,15 @@ impl DetailView {
     }
 
     fn description(&self, description: &str, cx: &Context<Self>) -> impl IntoElement {
-        let text = div()
-            .text_sm()
-            .line_height(relative(1.6))
-            .max_w(px(720.))
-            .text_color(rgb(self.palette.ink));
+        let text = div().text_sm().max_w(px(720.)).when_else(
+            self.is_anime(),
+            |text| {
+                text.font_weight(gpui_kit::FontWeight::NORMAL)
+                    .line_height(relative(1.65))
+                    .text_color(rgb(self.palette.ink).opacity(0.82))
+            },
+            |text| text.line_height(relative(1.6)).text_color(rgb(self.palette.ink)),
+        );
         if description.is_empty() {
             return text.child("暂无简介").into_any_element();
         }

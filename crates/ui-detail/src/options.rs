@@ -155,19 +155,22 @@ impl DetailView {
                 }
                 menu
             });
-        div().flex().flex_col().gap_1().child(row("画面比例").child(fit)).child(
-            row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.option_row("画面比例").child(fit))
+            .child(self.option_row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
                 ui::chip(
                     ("rotate", usize::from(rotation)),
                     format!("{rotation}°"),
                     video.rotation == rotation,
-                    self.palette,
+                    self.palette.player(),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit_picture(cx, |picture| picture.rotation = rotation);
                 }))
-            })),
-        )
+            })))
     }
 
     pub(super) fn rotate_clockwise(&mut self, cx: &mut Context<Self>) {
@@ -215,15 +218,15 @@ impl DetailView {
         self.sync_repeat_menu();
         cx.notify();
     }
-}
 
-pub(super) fn row(label: &str) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .child(div().text_sm().text_color(rgb(0x738197)).child(label.to_owned()))
+    pub(super) fn option_row(&self, label: &'static str) -> Div {
+        div().flex().flex_wrap().items_center().gap_2().child(
+            div()
+                .text_sm()
+                .text_color(rgb(self.palette.player().muted))
+                .child(label),
+        )
+    }
 }
 
 pub(super) use ui_kit::ui::player::rate_label;

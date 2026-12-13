@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use media_core::playback::SEEK_SECONDS;
 
-use crate::ui::{self, Palette};
+use crate::ui;
 
 use super::{
     MiniPlayer, PipAction, PipContent, PipExit, PipPlayback, PipSource, PipTimeline,
@@ -48,6 +48,7 @@ impl<T: PipSource> MiniPlayer<T> {
     pub(super) fn timeline(
         &mut self,
         timeline: PipTimeline,
+        accent: u32,
         visible: bool,
         opacity: f32,
         window: &mut Window,
@@ -61,7 +62,7 @@ impl<T: PipSource> MiniPlayer<T> {
         }
         let fraction = self.timeline.read(cx).percentage().end;
         let rail = if expanded { px(4.) } else { px(2.) };
-        let accent = rgb(Palette::DARK.accent);
+        let accent = rgb(accent);
         Slider::new(&self.timeline)
             .absolute()
             .bottom(RESIZE_BORDER)

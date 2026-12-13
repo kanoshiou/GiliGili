@@ -106,8 +106,8 @@ fn stream_track<E: Styled>(element: E, palette: Palette) -> E {
         .p(px(2.))
         .rounded_md()
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.background))
+        .border_color(palette.panel_border())
+        .bg(palette.field_fill())
 }
 
 impl MediaState {
@@ -844,7 +844,7 @@ impl DetailView {
                     .gap_1()
                     .pt_1()
                     .when(!self.media.audio_only, |row| {
-                        row.border_t_1().border_color(rgb(palette.border))
+                        row.border_t_1().border_color(palette.panel_border())
                     })
                     .child(heading("音质"))
                     .map(|row| {
@@ -878,7 +878,7 @@ impl DetailView {
                     div()
                         .pt_1()
                         .border_t_1()
-                        .border_color(rgb(palette.border))
+                        .border_color(palette.panel_border())
                         .child(self.super_resolution_options(cx)),
                 )
             })
@@ -887,7 +887,7 @@ impl DetailView {
                 let lines = CdnLines::new(cdn_hosts.iter().map(String::as_str), &self.media.cdn_probe);
                 let name = host.map_or_else(|| "默认".into(), |host| lines.name(host));
                 panel.child(
-                    div().pt_1().border_t_1().border_color(rgb(palette.border)).child(
+                    div().pt_1().border_t_1().border_color(palette.panel_border()).child(
                         Button::new("quality-cdn")
                             .ghost()
                             .small()
@@ -933,8 +933,8 @@ impl DetailView {
             .text_color(rgb(palette.ink))
             .styles(|styles| {
                 styles.selected(|tab| {
-                    tab.bg(rgb(palette.popover))
-                        .border_color(rgb(palette.border).opacity(0.75))
+                    tab.bg(palette.segment_fill().unwrap_or_else(|| rgb(palette.popover)))
+                        .border_color(palette.panel_border().opacity(0.75))
                 })
             })
             .hover(move |tab| {

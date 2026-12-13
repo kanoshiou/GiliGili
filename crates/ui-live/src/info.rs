@@ -74,7 +74,7 @@ impl LiveView {
             .min_w_0()
             .children(
                 (self.title_placement == PlaybackTitlePlacement::Page)
-                    .then(|| self.room_title_row().child(player::title(self.title()).line_clamp(2))),
+                    .then(|| self.room_title_row().child(player::title(self.title(), self.palette).line_clamp(2))),
             )
             .child(
                 footer_action_row(inline)
@@ -233,7 +233,7 @@ impl LiveView {
                     .when(!*follows, ButtonVariants::primary)
                     .when(*follows, |button| {
                         button
-                            .bg(rgb(self.palette.accent).opacity(0.15))
+                            .bg(self.palette.accent_fill(0.15))
                             .text_color(rgb(self.palette.accent))
                     })
                     .disabled(anchor.follow_request.is_some())
@@ -267,7 +267,7 @@ impl LiveView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(self.palette.hover))
+                            .bg(self.palette.subtle_fill())
                             .child(
                                 if let Some(url) = profile.and_then(|profile| profile.avatar.as_ref()) {
                                     ui::avatar(Some(url)).into_any_element()
@@ -297,7 +297,7 @@ impl LiveView {
         Some(
             div()
                 .border_t_1()
-                .border_color(rgb(self.palette.border))
+                .border_color(self.palette.panel_border())
                 .pt_2()
                 .text_sm()
                 .text_color(rgb(self.palette.muted))

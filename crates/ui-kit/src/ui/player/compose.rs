@@ -111,7 +111,7 @@ impl Editor<'_> {
                 |button| {
                     button
                         .ghost()
-                        .bg(rgb(self.palette.hover))
+                        .bg(self.palette.subtle_fill())
                         .text_color(rgb(self.palette.muted))
                 },
             )

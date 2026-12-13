@@ -454,6 +454,9 @@ impl DetailView {
             .when(!compact || !fullscreen, |button| {
                 button.children(count.map(|count| {
                     reaction_count(count, &visual.effect, rgb(self.palette.muted).into(), accent)
+                        .when(self.palette.has_wallpaper(), |count| {
+                            count.font_weight(gpui_kit::FontWeight::MEDIUM)
+                        })
                 }))
             })
             .when(self.video_busy() && !coin_at_limit, |button| {
@@ -543,7 +546,7 @@ impl DetailView {
             .rounded(px(RADIUS))
             .when(open, |split| split.bg(hover.opacity(0.5)))
             .child(favorite)
-            .child(div().h(px(14.)).w(px(1.)).flex_none().bg(rgb(self.palette.border)))
+            .child(div().h(px(14.)).w(px(1.)).flex_none().bg(self.palette.panel_border()))
             .child(arrow)
             .children(self.folders_popover(site, cx))
             .children(visual.overlay(accent))

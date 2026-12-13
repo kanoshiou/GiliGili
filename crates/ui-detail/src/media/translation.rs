@@ -60,7 +60,7 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(super::super::options::row("原声翻译").children(choices.enumerate().map(
+            .child(self.option_row("原声翻译").children(choices.enumerate().map(
                 |(index, (translation, label))| {
                     ui::button(
                         ("translation-language", index),
@@ -75,7 +75,7 @@ impl DetailView {
             .children(status.map(|status| {
                 div()
                     .text_sm()
-                    .text_color(rgb(self.palette.muted))
+                    .text_color(rgb(self.palette.player().muted))
                     .child(status.to_owned())
             }))
     }

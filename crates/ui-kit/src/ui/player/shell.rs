@@ -238,8 +238,8 @@ pub fn details_drawer(palette: Palette) -> Div {
         .p_3()
         .rounded_md()
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
+        .border_color(palette.panel_border())
+        .bg(palette.surface_fill())
 }
 
 pub fn details_chevron(open: bool) -> Icon {

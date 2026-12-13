@@ -550,7 +550,7 @@ impl DetailView {
                 .map(|season| season.work.title.trim())
                 .filter(|title| !title.is_empty())
                 .map_or_else(|| self.playback_title(), str::to_owned);
-            player::title(title)
+            player::title(title, self.palette)
         })
     }
 

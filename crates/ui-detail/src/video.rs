@@ -17,13 +17,13 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, FocusHandle, FontWeight,
-    Task, Window,
+    Animation, AnimationExt, AnyElement, App, AvailableSpace, ClipboardItem, Context, Div, FocusHandle,
+    FontWeight, Task, Window,
     component::{
         ActiveTheme, Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
     },
-    div,
+    canvas, div, size,
     prelude::*,
     px, rgb,
 };
@@ -135,6 +135,7 @@ struct OnlineViewers {
 pub(super) struct VideoTools {
     online_viewers: Option<OnlineViewers>,
     tags: Option<Load<Vec<Tag>>>,
+    tags_expanded: bool,
     tags_request: Option<Task<()>>,
     panel: Option<Panel>,
     panel_origin: Option<PanelOrigin>,
@@ -175,6 +176,7 @@ impl VideoTools {
     pub(super) fn close_panel(&mut self) {
         self.panel_revision = self.panel_revision.wrapping_add(1);
         self.panel_request = None;
+        self.tags_expanded = false;
         self.panel = None;
         self.panel_origin = None;
     }
@@ -387,7 +389,7 @@ impl DetailView {
                 .text_xs()
                 .line_height(gpui_kit::relative(1.4))
                 .text_color(rgb(warning.ink))
-                .bg(rgb(warning.tint))
+                .bg(rgb(warning.tint).opacity(self.palette.interface_alpha()))
                 .flex()
                 .items_center()
                 .gap_1()
@@ -430,7 +432,7 @@ impl DetailView {
                                 .justify_center()
                                 .rounded_full()
                                 .overflow_hidden()
-                                .bg(rgb(self.palette.hover))
+                                .bg(self.palette.subtle_fill())
                                 .child(
                                     if let Some(url) = &video.owner_avatar
                                         && !self.starting_video(cx)
@@ -453,7 +455,7 @@ impl DetailView {
                                 .flex_none()
                                 .whitespace_nowrap()
                                 .rounded_full()
-                                .bg(rgb(self.palette.hover))
+                                .bg(self.palette.subtle_fill())
                                 .px_1p5()
                                 .text_xs()
                                 .text_color(rgb(self.palette.muted))
@@ -559,25 +561,103 @@ impl DetailView {
                                 .on_click(cx.listener(|view, _, _, cx| view.load_video_tags(cx))),
                         )
                     }
-                    Load::Ready(tags) => button_row().children(tags.iter().map(|tag| {
-                        let name = tag.name.clone();
-                        ui::soft_pill(
-                            ("video-tag", tag.id.get() as usize),
-                            format!("# {name}"),
-                            self.palette,
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))))
-                    })),
+                    Load::Ready(tags) => self.video_tags(tags, cx),
                 }
             }))
             .child(
                 button_row()
                     .border_t_1()
-                    .border_color(rgb(self.palette.border))
+                    .border_color(self.palette.panel_border())
+                    .when(self.is_anime(), |row| {
+                        row.border_color(self.palette.panel_border().opacity(0.6))
+                    })
                     .pt_2()
                     .children((!meta.is_empty()).then(|| self.video_caption(&meta)))
                     .child(ids),
             )
+    }
+
+    fn video_tags(&self, tags: &[Tag], cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        let pills = tags.iter().map(|tag| {
+            let name = tag.name.clone();
+            ui::soft_pill(("video-tag", tag.id.get() as usize), format!("# {name}"), palette)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))))
+        });
+        if !self.is_anime() || tags.is_empty() {
+            return button_row().children(pills);
+        }
+
+        let view = cx.weak_entity();
+        let toggle = move |hidden: usize| {
+            let expanded = hidden == 0;
+            let label = if expanded {
+                "收起".into()
+            } else {
+                format!("+{hidden}")
+            };
+            let view = view.clone();
+            ui::chip("anime-tags-toggle", label, true, palette)
+                .rounded_full()
+                .h(px(26.))
+                .aria_expanded(expanded)
+                .accessibility_label(if expanded {
+                    "收起标签".into()
+                } else {
+                    format!("展开其余 {hidden} 个标签")
+                })
+                .child(details_chevron(expanded))
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |view, cx| {
+                        view.tools.tags_expanded = !expanded;
+                        cx.notify();
+                    });
+                })
+        };
+        if self.tools.tags_expanded {
+            return button_row().children(pills).child(toggle(0));
+        }
+
+        let total = tags.len();
+        let pills = pills.take(10).map(IntoElement::into_any_element).collect::<Vec<_>>();
+        div().w_full().overflow_hidden().child(
+            canvas(
+                move |bounds, window, cx| {
+                    let available = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                    let gap = window.rem_size() * 0.5;
+                    let mut row = Vec::new();
+                    let mut origin = bounds.origin;
+                    for mut pill in pills {
+                        let width = pill.layout_as_root(available, window, cx).width;
+                        if origin.x + width > bounds.right() {
+                            break;
+                        }
+                        row.push((origin, pill));
+                        origin.x += width + gap;
+                    }
+                    while row.len() < total {
+                        let mut more = toggle(total - row.len()).into_any_element();
+                        let width = more.layout_as_root(available, window, cx).width;
+                        if origin.x + width <= bounds.right() || row.is_empty() {
+                            row.push((origin, more));
+                            break;
+                        }
+                        origin = row.pop().unwrap().0;
+                    }
+                    for (origin, element) in &mut row {
+                        element.prepaint_at(*origin, window, cx);
+                    }
+                    row
+                },
+                |_, row, window, cx| {
+                    for (_, mut element) in row {
+                        element.paint(window, cx);
+                    }
+                },
+            )
+            .w_full()
+            .h(px(26.)),
+        )
     }
 
     pub(super) fn browse_context_changed(&mut self, cx: &mut Context<Self>) {
@@ -686,6 +766,7 @@ impl DetailView {
         let Some(bvid) = self.video().map(|video| video.bvid.clone()) else {
             return;
         };
+        self.tools.tags_expanded = false;
         self.tools.tags = Some(Load::Loading);
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
@@ -881,13 +962,13 @@ impl DetailView {
             .accessibility_label(label.to_owned())
             .when(selected, |button| {
                 button
-                    .bg(rgb(self.palette.selection))
+                    .bg(self.palette.selection_fill())
                     .text_color(rgb(self.palette.accent))
             })
     }
 
     fn video_caption(&self, text: &str) -> Div {
-        div()
+        ui::caption(self.palette)
             .text_sm()
             .font_features(ui::tabular_numbers())
             .text_color(rgb(self.palette.meta))
