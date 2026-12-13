@@ -3,7 +3,7 @@ use std::num::NonZeroU32;
 use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
-    comments::{Action, Comment, Emote, NewComment, Subject},
+    comments::{Action, Comment, EmoteChoice, EmotePackage, NewComment, Subject},
     history::SentComment,
     links::CommentAnchor,
     search::{Category, Filters, SearchItem},
@@ -16,7 +16,10 @@ use gpui_kit::{
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
-use ui_core::{services::LocalHistory, snapshot::Load};
+use ui_core::{
+    services::LocalHistory,
+    snapshot::{Load, Read},
+};
 use ui_kit::ui::{
     ConfirmAction, confirm,
     picture_input::{PictureInput, PictureSource},
@@ -82,6 +85,7 @@ impl Destination {
 pub(super) struct Composers {
     main: Composer,
     inline: Composer,
+    pub emotes: Read<Vec<EmotePackage>>,
     pub target: Option<ReplyTo>,
     pub report_input: Entity<InputState>,
     pub report: Option<Report>,
@@ -92,6 +96,7 @@ impl Composers {
         Self {
             main: Composer::new(Editor::Main, window, cx),
             inline: Composer::new(Editor::Reply, window, cx),
+            emotes: Read::Idle,
             target: None,
             report_input: cx.new(|cx| InputState::new(window, cx).placeholder("补充说明")),
             report: None,
@@ -107,6 +112,7 @@ impl Composers {
     pub fn reset_account(&mut self) {
         self.cancel_reply();
         self.report = None;
+        self.emotes = Read::Idle;
         self.main.reset_account();
         self.inline.reset_account();
     }
@@ -172,7 +178,9 @@ pub(super) struct Composer {
     pub pictures: Vec<PictureSource>,
     pub picker: Option<Picker>,
     pub emote_scroll: ScrollHandle,
-    pub emotes: Option<Load<Vec<Emote>>>,
+    pub emote_package: usize,
+    pub emote_trigger: FocusHandle,
+    pub reveal_emotes: bool,
     pub users: Option<Load<Vec<SearchItem>>>,
     pub picture_import: Option<PictureImport>,
     lookup: Option<Task<()>>,
@@ -234,7 +242,9 @@ impl Composer {
             pictures: Vec::new(),
             picker: None,
             emote_scroll: ScrollHandle::new(),
-            emotes: None,
+            emote_package: 0,
+            emote_trigger: cx.focus_handle(),
+            reveal_emotes: false,
             users: None,
             picture_import: None,
             lookup: None,
@@ -249,7 +259,8 @@ impl Composer {
         self.picker = None;
         self.lookup.take();
         self.emote_scroll = ScrollHandle::new();
-        self.emotes = None;
+        self.emote_package = 0;
+        self.reveal_emotes = false;
         self.users = None;
     }
 
@@ -328,10 +339,13 @@ impl CommentsView {
         } else {
             self.composers[editor].picker = Some(picker);
             match picker {
-                Picker::Emotes if !matches!(self.composers[editor].emotes, Some(Load::Ready(_))) => {
-                    self.fetch_emotes(editor, cx);
+                Picker::Emotes => {
+                    self.composers[editor].reveal_emotes = true;
+                    window.focus(&self.composers[editor].emote_trigger, cx);
+                    if matches!(self.composers.emotes, Read::Idle | Read::Failed(_)) {
+                        self.fetch_emotes(cx);
+                    }
                 }
-                Picker::Emotes => {}
                 Picker::Users => self.composers[editor]
                     .user_input
                     .update(cx, |input, cx| input.focus(window, cx)),
@@ -340,21 +354,37 @@ impl CommentsView {
         cx.notify();
     }
 
-    pub(super) fn fetch_emotes(&mut self, editor: Editor, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_emotes(
+        &mut self,
+        editor: Editor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = &mut self.composers[editor];
+        if composer.input.read(cx).is_composing() {
+            cx.propagate();
+            return;
+        }
+        composer.picker = None;
+        window.focus(&composer.emote_trigger, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn fetch_emotes(&mut self, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let cookie = self.cookie();
-        self.composers[editor].emotes = Some(Load::Loading);
-        self.composers[editor].lookup = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.comments().comment_emotes(cookie.as_ref()) })
+                .spawn(async move { api.comments().comment_emote_packages(cookie.as_ref()) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.composers[editor].lookup.take();
-                view.composers[editor].emotes = Some(result.into());
+                view.composers.emotes = result.into();
                 cx.notify();
             });
-        }));
+        });
+        self.composers.emotes = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -396,11 +426,28 @@ impl CommentsView {
     pub(super) fn insert_emote(
         &mut self,
         editor: Editor,
-        emote: &Emote,
+        emote: &EmoteChoice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert_token(editor, InlineToken::new("emote", emote.token.clone()), false, window, cx);
+        match emote {
+            EmoteChoice::Image(image) => {
+                self.insert_token(
+                    editor,
+                    InlineToken::new("emote", image.token.clone()),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            EmoteChoice::Text(text) => {
+                self.composers[editor].input.update(cx, |input, cx| {
+                    input.replace(text.clone(), window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
+        }
     }
 
     pub(super) fn insert_mention(
@@ -438,7 +485,7 @@ impl CommentsView {
         });
         if let Err(error) = result {
             self.composers[editor].notice = Some(format!("无法插入到草稿。{error}"));
-        } else {
+        } else if self.composers[editor].picker == Some(Picker::Users) {
             self.composers[editor].picker = None;
         }
         cx.notify();
@@ -953,6 +1000,26 @@ mod tests {
         let comment = Destination::Main.comment(Some(&active), &input).unwrap();
         assert_eq!(comment.reply_to, None);
         assert_eq!(comment.message, "顶部草稿");
+    }
+
+    #[test]
+    fn emote_tokens_and_plain_text_faces_survive_comment_and_reply_submission() {
+        let first = "[doge_金箍]";
+        let second = "[热词系列_三连]";
+        let text = format!("{first}{second}( ゜- ゜)つロ");
+        let input = InputContent::new(text.clone())
+            .with_token(0..first.len(), InlineToken::new("emote", first))
+            .unwrap()
+            .with_token(first.len()..first.len() + second.len(), InlineToken::new("emote", second))
+            .unwrap();
+        let comment = Destination::Main.comment(None, &input).unwrap();
+        assert_eq!(comment.message, text);
+        assert!(comment.mentions.is_empty());
+        assert!(comment.pictures.is_empty());
+        let active = target(5, 8);
+        let reply = Destination::Reply(active.id).comment(Some(&active), &input).unwrap();
+        assert_eq!(reply.message, format!("回复 @小明 : {text}"));
+        assert!(reply.mentions.is_empty());
     }
 
     #[test]

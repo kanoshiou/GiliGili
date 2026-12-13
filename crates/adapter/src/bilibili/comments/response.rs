@@ -12,8 +12,8 @@ use serde_json::Value;
 use url::Url;
 
 use super::{
-    Author, Comment, Content, Emote, EmoteSize, Page, Picture, Pin, RequestError, Subject, SubjectKind,
-    Vote, subject_kind,
+    Author, Comment, Content, Emote, EmoteChoice, EmotePackage, EmoteSize, Page, Picture, Pin,
+    RequestError, Subject, SubjectKind, Vote, subject_kind,
 };
 
 pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
@@ -238,13 +238,58 @@ pub(super) fn article(value: &Value, id: NonZeroU64) -> Content {
     }
 }
 
-pub(super) fn emotes(value: &Value) -> Vec<Emote> {
+pub(super) fn emote_packages(value: &Value) -> Result<Vec<EmotePackage>, RequestError> {
+    let packages = value["packages"].as_array().ok_or_else(super::missing_data)?;
+    let mut result = Vec::new();
+    let mut malformed = false;
+    for package in packages {
+        let Some(entries) = package["emote"].as_array() else {
+            malformed = true;
+            continue;
+        };
+        if entries.is_empty() {
+            continue;
+        }
+        let Some(name) = text(&package["text"]) else {
+            malformed = true;
+            continue;
+        };
+        let items = package_items(package, entries);
+        if !items.is_empty() {
+            result.push(EmotePackage {
+                name: name.to_owned(),
+                cover: asset(&package["url"]),
+                items,
+            });
+        }
+    }
+    if result.is_empty() && malformed {
+        return Err(super::missing_data());
+    }
+    Ok(result)
+}
+
+fn package_items(package: &Value, entries: &[Value]) -> Vec<EmoteChoice> {
+    let kind = number(&package["type"]);
     let mut seen = BTreeSet::new();
-    list(&value["packages"])
+    entries
         .iter()
-        .flat_map(|package| list(&package["emote"]))
-        .filter_map(|entry| emote(entry, text(&entry["text"])?))
-        .filter(|emote| seen.insert(emote.token.clone()))
+        .filter_map(|entry| {
+            let token = text(&entry["text"])?;
+            if matches!(kind, Some(2 | 3)) && entry["flags"]["no_access"] == true {
+                return None;
+            }
+            let item = if kind == Some(4) {
+                EmoteChoice::Text(token.to_owned())
+            } else {
+                let mut image = emote(entry, token)?;
+                if number(&entry["meta"]["size"]).is_none() {
+                    image.size = emote_size(package);
+                }
+                EmoteChoice::Image(image)
+            };
+            seen.insert(token).then_some(item)
+        })
         .collect()
 }
 
@@ -401,6 +446,47 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn emote_packages_keep_panel_order_and_scope_duplicates_to_each_package() {
+        let packages = emote_packages(&json!({"packages": [
+            {"type": 1, "text": "小黄脸", "url": "//i0.hdslb.com/cover.png", "emote": [
+                {"text": "[doge]", "url": "invalid"},
+                {"text": "[doge]", "url": "//i0.hdslb.com/doge.png", "flags": {"no_access": true}},
+                {"text": "[doge]", "url": "//i0.hdslb.com/duplicate.png"}
+            ]},
+            {"text": "无效包", "emote": null},
+            {"type": 4, "text": "颜文字", "emote": [
+                {"text": "( ゜- ゜)つロ", "url": "( ゜- ゜)つロ"}
+            ]},
+            {"type": 3, "text": "专属", "meta": {"size": 2}, "emote": [
+                {"text": "[锁定]", "url": "//i0.hdslb.com/locked.png", "flags": {"no_access": true}},
+                {"text": "[doge]", "gif_url": "//i0.hdslb.com/large.gif"}
+            ]}
+        ]}))
+        .unwrap();
+        assert_eq!(packages.len(), 3);
+        assert_eq!(packages[0].cover.as_deref(), Some("https://i0.hdslb.com/cover.png"));
+        assert_eq!(packages[0].name, "小黄脸");
+        assert!(matches!(&packages[0].items[..], [EmoteChoice::Image(image)]
+            if image.url == "https://i0.hdslb.com/doge.png" && image.size == EmoteSize::Small));
+        assert_eq!(packages[1].items, [EmoteChoice::Text("( ゜- ゜)つロ".into())]);
+        assert!(matches!(&packages[2].items[..], [EmoteChoice::Image(image)]
+            if image.url == "https://i0.hdslb.com/large.gif" && image.size == EmoteSize::Large));
+    }
+
+    #[test]
+    fn empty_emote_panel_is_distinct_from_malformed_data() {
+        assert!(emote_packages(&json!({"packages": []})).unwrap().is_empty());
+        assert!(
+            emote_packages(&json!({"packages": [{"emote": []}]}))
+                .unwrap()
+                .is_empty()
+        );
+        for panel in [json!({}), json!({"packages": {}}), json!({"packages": [{"text": "x"}]})] {
+            assert!(matches!(emote_packages(&panel), Err(RequestError::InvalidResponse(_))));
+        }
+    }
 
     #[test]
     fn comment_emotes_prefer_animated_assets_and_skip_unusable_sources() {

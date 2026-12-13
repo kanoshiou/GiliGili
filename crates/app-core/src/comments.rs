@@ -119,6 +119,19 @@ pub enum EmoteSize {
     Large,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EmoteChoice {
+    Image(Emote),
+    Text(String),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct EmotePackage {
+    pub name: String,
+    pub cover: Option<String>,
+    pub items: Vec<EmoteChoice>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Page {
     pub items: Vec<Comment>,
@@ -469,7 +482,23 @@ pub trait Comments {
         cookie: Option<&HeaderValue>,
     ) -> Result<Replies, RequestError>;
 
-    fn comment_emotes(&self, cookie: Option<&HeaderValue>) -> Result<Vec<Emote>, RequestError>;
+    fn comment_emote_packages(
+        &self,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<EmotePackage>, RequestError>;
+
+    fn comment_emotes(&self, cookie: Option<&HeaderValue>) -> Result<Vec<Emote>, RequestError> {
+        let mut seen = HashSet::new();
+        Ok(self
+            .comment_emote_packages(cookie)?
+            .into_iter()
+            .flat_map(|package| package.items)
+            .filter_map(|item| match item {
+                EmoteChoice::Image(emote) if seen.insert(emote.token.clone()) => Some(emote),
+                _ => None,
+            })
+            .collect())
+    }
 
     fn post_comment(
         &self,

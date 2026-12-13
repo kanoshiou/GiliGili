@@ -1,3 +1,5 @@
+mod emotes;
+
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use app_core::{
@@ -10,7 +12,10 @@ use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior,
     MouseButton, ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
-    base::{Button as RowButton, GlobalState, TextSelection, input::TextareaState},
+    base::{
+        Button as RowButton, GlobalState, TextSelection,
+        input::{Escape as InputEscape, TextareaState},
+    },
     component::{
         Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -36,7 +41,7 @@ use ui_core::{
     actions::{Dismiss, OpenSpace},
     browser,
     services::CurrentSettings,
-    snapshot::Load,
+    snapshot::{Load, Read},
     shortcuts::{
         COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, SEND_COMMENT_SHORTCUT,
         SendComment,
@@ -500,7 +505,9 @@ impl CommentsView {
             .flex_col()
             .gap_3()
             .child(header)
-            .when(show_main, |body| body.child(self.editor(Destination::Main, window, cx)))
+            .when(show_main, |body| {
+                body.child(self.editor(Destination::Main, self.content_width(window), window, cx))
+            })
             .children(self.notice.as_ref().map(|notice| {
                 div()
                     .text_sm()
@@ -1368,7 +1375,12 @@ impl CommentsView {
                 .child(content)
                 .child(operations)
                 .when(self.composers.replying_to(id), |body| {
-                    body.child(self.editor(Destination::Reply(id), window, cx))
+                    body.child(self.editor(
+                        Destination::Reply(id),
+                        width - avatar - gap - tree_indent,
+                        window,
+                        cx,
+                    ))
                 })
                 .children(self.row_notice.as_ref().filter(|(target, _)| *target == id).map(
                     |(_, notice)| div().text_sm().text_color(rgb(palette.accent)).child(notice.clone()),
@@ -1417,7 +1429,13 @@ impl CommentsView {
             .accessibility_label(label)
     }
 
-    fn editor(&self, destination: Destination, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn editor(
+        &self,
+        destination: Destination,
+        width: Pixels,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let editor = destination.editor();
         let composer = &self.composers[editor];
         let busy = self.work.is_some();
@@ -1458,6 +1476,23 @@ impl CommentsView {
             .id("comment-draft")
             .when(editor == Editor::Main, |element| self.scroll.active().draft.attach(element))
             .track_focus(&composer.focus)
+            .when(composer.picker == Some(Picker::Emotes), |draft| {
+                draft
+                    .on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
+                        view.dismiss_emotes(editor, window, cx);
+                    }))
+                    .capture_action(cx.listener(move |view, _: &InputEscape, window, cx| {
+                        view.dismiss_emotes(editor, window, cx);
+                    }))
+                    .when(
+                        composer.reveal_emotes && matches!(self.composers.emotes, Read::Ready(_)),
+                        |draft| {
+                            draft
+                                .relative()
+                                .child(self.emote_reveal_marker(editor, cx).absolute().inset_0())
+                        },
+                    )
+            })
             .flex()
             .flex_col()
             .rounded_md()
@@ -1558,6 +1593,8 @@ impl CommentsView {
             .child(
                 ui::chip("pick-emotes", "", composer.picker == Some(Picker::Emotes), self.palette)
                     .icon(Icon::empty().path("iconoir/emoji-satisfied.svg").size(rem(15.)))
+                    .track_focus(&composer.emote_trigger)
+                    .aria_expanded(composer.picker == Some(Picker::Emotes))
                     .tooltip("表情")
                     .accessibility_label("表情")
                     .disabled(busy)
@@ -1620,7 +1657,7 @@ impl CommentsView {
                     .content(tools),
             )
             .children(match composer.picker {
-                Some(Picker::Emotes) => Some(self.emote_picker(editor, cx)),
+                Some(Picker::Emotes) => Some(self.emote_picker(editor, width, window, cx)),
                 Some(Picker::Users) => Some(self.user_picker(editor, cx)),
                 None => None,
             })
@@ -1639,47 +1676,6 @@ impl CommentsView {
                         .map(|report| self.report_form(report, cx)),
                 )
             })
-    }
-
-    fn emote_picker(&self, editor: Editor, cx: &Context<Self>) -> AnyElement {
-        match &self.composers[editor].emotes {
-            Some(Load::Ready(emotes)) if emotes.is_empty() => {
-                ui::notice(self.palette, "暂无可用表情", None).into_any_element()
-            }
-            Some(Load::Ready(emotes)) => nested_picker(
-                self.scroll.frame.as_ref(),
-                match editor {
-                    Editor::Main => "comment-emote-grid",
-                    Editor::Reply => "reply-emote-grid",
-                },
-                &self.composers[editor].emote_scroll,
-                rem(172.),
-                flow().children(emotes.iter().enumerate().map(|(index, emote)| {
-                    let token = emote.clone();
-                    div()
-                        .id(("emote-choice", index))
-                        .size(rem(35.))
-                        .rounded_md()
-                        .p_1()
-                        .cursor_pointer()
-                        .hover(|item| item.bg(rgb(self.palette.hover)))
-                        .child(ui::cover(Some(&emote.url), ObjectFit::Contain))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.insert_emote(editor, &token, window, cx)
-                        }))
-                })),
-            )
-            .into_any_element(),
-            Some(Load::Failed(error)) => self
-                .retry(
-                    "表情加载失败",
-                    error.to_string(),
-                    move |view, cx| view.fetch_emotes(editor, cx),
-                    cx,
-                )
-                .into_any_element(),
-            _ => ui::notice(self.palette, "正在加载表情…", None).into_any_element(),
-        }
     }
 
     fn user_picker(&self, editor: Editor, cx: &Context<Self>) -> AnyElement {

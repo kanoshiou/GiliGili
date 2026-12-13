@@ -63,6 +63,17 @@ impl Target {
         self.shift(viewport.top() + space * 0.5 - card.top());
     }
 
+    fn reveal(&self, row: Bounds<Pixels>, window: &mut Window) {
+        let viewport = self.bounds();
+        let to_top = viewport.top() - row.top();
+        let to_bottom = viewport.bottom() - row.bottom();
+        let delta = to_bottom.min(Pixels::ZERO).max(to_top);
+        if delta != Pixels::ZERO {
+            self.shift(delta);
+            window.refresh();
+        }
+    }
+
     pub(super) fn shift(&self, delta: Pixels) {
         match self {
             Self::Area(handle) => {
@@ -156,6 +167,32 @@ impl OpenReveal {
 }
 
 impl CommentsView {
+    pub(super) fn reveal_marker(
+        &self,
+        scroll: Target,
+        cx: &Context<Self>,
+        take_request: impl FnOnce(&mut Self, &Window) -> bool + 'static,
+    ) -> Canvas<()> {
+        let owner = cx.weak_entity();
+        let presentation = self.scroll.presentation;
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let offset = scroll.position();
+                window.on_next_frame(move |window, cx| {
+                    let _ = owner.update(cx, |view, _| {
+                        if view.scroll.presentation == presentation
+                            && take_request(view, window)
+                            && scroll.position() == offset
+                        {
+                            scroll.reveal(bounds, window);
+                        }
+                    });
+                });
+            },
+        )
+    }
+
     pub(super) fn track_selected_card(
         &self,
         card: Stateful<Div>,

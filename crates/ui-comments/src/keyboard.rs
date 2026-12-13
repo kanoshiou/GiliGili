@@ -1,5 +1,5 @@
 use app_core::comments::{Comment, Sort, Vote};
-use gpui_kit::{Bounds, Context, FocusHandle, Pixels, Subscription, Window, canvas, px};
+use gpui_kit::{Context, FocusHandle, Subscription, Window};
 
 use ui_core::{
     shortcuts::{CommentCommand, MovePlayerPane},
@@ -321,39 +321,12 @@ impl CommentsView {
     }
 
     pub(super) fn keyboard_reveal_marker(&self, id: Id, cx: &Context<Self>) -> gpui_kit::Canvas<()> {
-        let owner = cx.weak_entity();
-        let presentation = self.scroll.presentation;
-        let scroll = self.scroll.active().target.clone();
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let offset = scroll.position();
-                window.on_next_frame(move |window, cx| {
-                    let _ = owner.update(cx, |view, _| {
-                        if view.scroll.presentation != presentation
-                            || view.keyboard_row_to_reveal(window) != Some(id)
-                        {
-                            return;
-                        }
-                        view.keyboard.clear_reveal();
-                        if scroll.position() == offset
-                            && let Some(delta) = reveal_delta(bounds, scroll.bounds())
-                        {
-                            scroll.shift(delta);
-                            window.refresh();
-                        }
-                    });
-                });
-            },
-        )
+        self.reveal_marker(self.scroll.active().target.clone(), cx, move |view, window| {
+            if view.keyboard_row_to_reveal(window) != Some(id) {
+                return false;
+            }
+            view.keyboard.clear_reveal();
+            true
+        })
     }
-}
-
-fn reveal_delta(row: Bounds<Pixels>, viewport: Bounds<Pixels>) -> Option<Pixels> {
-    let to_top = viewport.top() - row.top();
-    if to_top > px(0.) {
-        return Some(to_top);
-    }
-    let to_bottom = viewport.bottom() - row.bottom();
-    (to_bottom < px(0.)).then_some(to_bottom.max(to_top))
 }

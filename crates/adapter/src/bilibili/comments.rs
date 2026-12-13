@@ -17,7 +17,7 @@ use reqwest::{
 
 use crate::bilibili::network::{HttpError, ResponseRead};
 
-use self::response::{album, article, dynamic, emotes, list, number, page, picture, reply};
+use self::response::{album, article, dynamic, emote_packages, list, number, page, picture, reply};
 
 use super::{API, Api, Envelope, RequestError, SITE, api_error, http_error};
 
@@ -235,24 +235,44 @@ impl Comments for Api {
         Ok(Replies { root, items, next })
     }
 
-    fn comment_emotes(&self, cookie: Option<&HeaderValue>) -> Result<Vec<Emote>, RequestError> {
+    fn comment_emote_packages(
+        &self,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<EmotePackage>, RequestError> {
         let signed_in = cookie.and_then(|cookie| cookie.to_str().ok()).is_some_and(|cookie| {
             cookie
                 .split(';')
                 .any(|field| field.trim_start().starts_with("SESSDATA="))
         });
-        let (endpoint, option) = if signed_in {
-            ("/x/emote/user/panel/web", ("web_location", "333.1245"))
-        } else {
-            ("/x/emote/package", ("ids", "1"))
-        };
-        let envelope = self.comment_get(
-            endpoint,
-            [("business", "reply".into()), (option.0, option.1.into())],
+        if signed_in {
+            let panel = required_data(self.comment_get(
+                "/x/emote/user/panel/web",
+                [("business", "reply".into()), ("web_location", "333.1245".into())],
+                SITE,
+                cookie,
+            )?)?;
+            if panel.get("packages") != Some(&Value::Null) {
+                return emote_packages(&panel);
+            }
+        }
+        const DEFAULT_PACKAGES: [u64; 4] = [1, 53, 2, 4];
+        let ids = DEFAULT_PACKAGES.map(|id| id.to_string()).join(",");
+        let mut data = required_data(self.comment_get(
+            "/x/emote/package",
+            [("business", "reply".into()), ("ids", ids)],
             SITE,
             cookie,
-        )?;
-        Ok(emotes(&required_data(envelope)?))
+        )?)?;
+        if let Some(packages) = data.get_mut("packages").and_then(Value::as_array_mut) {
+            packages.sort_by_key(|package| {
+                let id = number(&package["id"]);
+                DEFAULT_PACKAGES
+                    .iter()
+                    .position(|&value| Some(value) == id)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        emote_packages(&data)
     }
 
     fn post_comment(

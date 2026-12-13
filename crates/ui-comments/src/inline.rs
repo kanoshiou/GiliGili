@@ -86,9 +86,7 @@ impl Message {
                             padding,
                         )
                         .copy_as(emote.token.clone())
-                        .tooltip(move |palette, _, cx| {
-                            cx.new(|_| Preview { emote: emote.clone(), palette }).into()
-                        }),
+                        .tooltip(move |palette, _, cx| emote_preview(&emote, palette, cx)),
                     );
                     text.push(INLINE_OBJECT);
                 }
@@ -189,6 +187,10 @@ impl Message {
             })
             .build()
     }
+}
+
+pub(super) fn emote_preview(emote: &Emote, palette: Palette, cx: &mut App) -> gpui_kit::AnyView {
+    cx.new(|_| Preview { emote: emote.clone(), palette }).into()
 }
 
 struct Preview {
