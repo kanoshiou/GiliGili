@@ -146,6 +146,22 @@ jobs:
           install -m755 "$tests" "$APPDIR/usr/bin/playback-tests"
           "$APPDIR/usr/bin/playback-tests" --test-threads=1
 
+      - name: Verify AppImage host VA-API selection
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          probe=$(mktemp -d)
+          mkdir -p "$probe/usr/bin"
+          cp "$RUNNER_TEMP/squashfs-root/AppRun" "$probe/"
+          ln -s /usr/bin/printenv "$probe/usr/bin/giligili"
+          lib=/usr/lib/x86_64-linux-gnu
+          appdir=$("$probe/AppRun" APPDIR)
+          test "$appdir" = "$(realpath "$probe")"
+          preload=$(LD_PRELOAD='' "$probe/AppRun" LD_PRELOAD)
+          test "$preload" = "$lib/libva.so.2:$lib/libva-drm.so.2:$lib/libva-x11.so.2"
+          custom=$(LD_PRELOAD="$lib/libva.so.2" "$probe/AppRun" LD_PRELOAD)
+          test "$custom" = "$lib/libva.so.2"
+
       - name: Build Apple Silicon DMG
         if: runner.os == 'macOS'
         shell: bash
@@ -215,6 +231,11 @@ jobs:
           cd squashfs-root
           LC_ALL=C ldd -r usr/bin/giligili usr/lib/libmpv.so.2 > dependencies
           if grep -E 'not found|undefined symbol' dependencies; then exit 1; fi
+          mkdir -p probe/usr/bin
+          cp AppRun probe/
+          ln -s /usr/bin/printenv probe/usr/bin/giligili
+          preload=$(LD_PRELOAD='' probe/AppRun LD_PRELOAD)
+          test -z "$preload"
 
   arch:
     name: Arch Linux x86_64

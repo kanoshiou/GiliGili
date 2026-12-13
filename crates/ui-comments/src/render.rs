@@ -67,6 +67,10 @@ const BODY_MAX_WIDTH: Rems = rem(720.);
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
 pub(super) const INLINE_REPLY_LIMIT: usize = 12;
 
+fn sidebar_viewport(scroll: &gpui_kit::ScrollHandle, section: impl IntoElement) -> Div {
+    ui::scroll_area(scroll, div().id("player-sidebar-comments-scroll").child(section)).size_full()
+}
+
 fn nested_picker(
     frame: Option<&ui::scroll_latch::ScrollFrame<gpui_kit::ElementId>>,
     id: &'static str,
@@ -86,6 +90,14 @@ fn nested_picker(
     }
 }
 
+fn expansion_action(expanded: bool) -> (&'static str, &'static str) {
+    if expanded {
+        ("chevron-up", "收起")
+    } else {
+        ("chevron-down", "展开")
+    }
+}
+
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_toggle_replies = self.sync_keyboard(window).is_some();
@@ -96,15 +108,10 @@ impl Render for CommentsView {
             let frame = self.scroll.latch.frame();
             self.scroll.frame = Some(frame.clone());
             return frame
-                .observe(ui::scroll_area(
+                .observe(sidebar_viewport(
                     self.scroll.active().target.area(),
-                    div().id("player-sidebar-comments-scroll").child(self.section(
-                        can_toggle_replies,
-                        window,
-                        cx,
-                    )),
+                    self.section(can_toggle_replies, window, cx),
                 ))
-                .size_full()
                 .into_any_element();
         }
         let local_frame = self.scroll.page_frame.is_none().then(|| self.scroll.latch.frame());
@@ -1176,11 +1183,7 @@ impl CommentsView {
                     .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx))),
             )
             .when(long || row.folded, |bar| {
-                let (icon, label) = if expanded {
-                    ("chevron-up", "收起")
-                } else {
-                    ("chevron-down", "展开")
-                };
+                let (icon, label) = expansion_action(expanded);
                 bar.child(
                     self.action_icon("expand-comment", icon, label, false)
                         .child(label)
@@ -1982,6 +1985,55 @@ mod tests {
         scroll(ScrollSource::Wheel, TouchPhase::Moved, 10.);
         assert_eq!(grid.offset().y, px(0.));
         assert_eq!(page.offset().y, px(-40.));
+    }
+
+    #[test]
+    fn comment_expansion_uses_registered_directional_icons() {
+        use gpui_kit::AssetSource;
+        use ui::icons::Icons;
+
+        for (expanded, arrow) in [(false, IconName::ChevronDown), (true, IconName::ChevronUp)] {
+            let (icon, _) = expansion_action(expanded);
+            let path = format!("iconoir/{icon}.svg");
+            let expected = Icons.load(arrow.path().as_ref()).unwrap().unwrap();
+            assert!(Icons.load(&path).unwrap() == Some(expected), "{path}");
+        }
+    }
+
+    #[test]
+    fn cached_sidebar_viewport_follows_the_panel_instead_of_comment_width() {
+        use gpui_kit::{ScrollHandle, StyleRefinement, point, size};
+
+        struct Comments(ScrollHandle, Pixels);
+
+        impl Render for Comments {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                sidebar_viewport(&self.0, div().w(self.1).h(px(700.)))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        let scroll = ScrollHandle::new();
+        let comments = cx.update(|_, cx| cx.new(|_| Comments(scroll.clone(), px(0.))));
+        for (width, content) in [(360., 90.), (360., 560.), (270., 90.)] {
+            cx.update(|_, cx| {
+                comments.update(cx, |view, cx| {
+                    view.1 = px(content);
+                    cx.notify();
+                })
+            });
+            let panel = size(px(width), px(400.));
+            cx.draw(point(px(0.), px(0.)), panel, |_, _| {
+                div().size_full().flex().flex_col().child(
+                    comments
+                        .clone()
+                        .cached(StyleRefinement::default().min_h_0().flex_1().w_full()),
+                )
+            });
+            assert_eq!(scroll.bounds().size, panel);
+        }
     }
 
     #[test]

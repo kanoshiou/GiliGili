@@ -45,6 +45,28 @@ enum PlayerPane {
     Sidebar,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DismissAction {
+    FocusPlayer,
+    ExitFullscreen,
+    ExitTheater,
+}
+
+fn dismiss_action(
+    pane: Option<PlayerPane>,
+    editing: bool,
+    mode: Option<ExpandedPlayerMode>,
+) -> Option<DismissAction> {
+    if matches!(pane, Some(PlayerPane::Comments | PlayerPane::Sidebar)) || (pane.is_some() && editing) {
+        return Some(DismissAction::FocusPlayer);
+    }
+    match mode {
+        Some(ExpandedPlayerMode::Fullscreen) => Some(DismissAction::ExitFullscreen),
+        Some(ExpandedPlayerMode::Theater) => Some(DismissAction::ExitTheater),
+        None => None,
+    }
+}
+
 impl PlayerPane {
     fn permits_playback_shortcut(self, shortcut: Shortcut, in_theater: bool) -> bool {
         self == Self::Player
@@ -798,16 +820,16 @@ impl DetailView {
             if self.close_player_sidebar(window, cx) {
                 return true;
             }
-            let pane = self.keyboard_pane(window, cx);
-            if matches!(pane, Some(PlayerPane::Comments | PlayerPane::Sidebar))
-                || (pane.is_some() && ui_core::shortcuts::has_context(window, "Input"))
-            {
-                self.focus_keyboard_pane(PlayerPane::Player, window, cx);
-                return true;
-            }
-            match self.expanded_player_mode(window) {
-                Some(ExpandedPlayerMode::Fullscreen) => self.toggle_fullscreen(window, cx),
-                Some(ExpandedPlayerMode::Theater) => self.toggle_theater(window, cx),
+            match dismiss_action(
+                self.keyboard_pane(window, cx),
+                ui_core::shortcuts::has_context(window, "Input"),
+                self.expanded_player_mode(window),
+            ) {
+                Some(DismissAction::FocusPlayer) => {
+                    self.focus_keyboard_pane(PlayerPane::Player, window, cx)
+                }
+                Some(DismissAction::ExitFullscreen) => self.toggle_fullscreen(window, cx),
+                Some(DismissAction::ExitTheater) => self.toggle_theater(window, cx),
                 None => return false,
             }
             return true;
@@ -824,6 +846,24 @@ mod tests {
     use gpui_kit::point;
 
     use super::*;
+
+    #[test]
+    fn escape_restores_player_focus_before_exiting_theater_or_fullscreen() {
+        use DismissAction::*;
+
+        let player = Some(PlayerPane::Player);
+        for (mode, exit) in [
+            (Some(ExpandedPlayerMode::Theater), ExitTheater),
+            (Some(ExpandedPlayerMode::Fullscreen), ExitFullscreen),
+        ] {
+            for pane in [PlayerPane::Comments, PlayerPane::Sidebar] {
+                assert_eq!(dismiss_action(Some(pane), false, mode), Some(FocusPlayer));
+            }
+            assert_eq!(dismiss_action(player, true, mode), Some(FocusPlayer));
+            assert_eq!(dismiss_action(player, false, mode), Some(exit));
+        }
+        assert_eq!(dismiss_action(player, false, None), None);
+    }
 
     #[test]
     fn stats_shortcut_can_close_its_own_popover_only() {
