@@ -176,6 +176,13 @@ impl Reader {
     }
 }
 
+enum Pagination {
+    Automatic,
+    Manual,
+    Failed(RequestError),
+    RefreshFailed,
+}
+
 enum Panel {
     Comments,
     Thread(Box<Thread>),
@@ -278,6 +285,7 @@ pub struct CommentsView {
     url: Url,
     content: Load<Content>,
     page: Load<Page>,
+    pagination: Pagination,
     panel: Panel,
     section_heading: Option<SectionHeading>,
     seek_timestamp: Option<SeekTimestamp>,
@@ -332,7 +340,8 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::inline(content, url, None, ScrollHandle::new(), window, cx);
+        let anchor = CommentAnchor::parse(&url);
+        let mut view = Self::inline(content, url, anchor, ScrollHandle::new(), window, cx);
         view.scroll.page = ScrollBinding::new(Target::List(list));
         view
     }
@@ -343,25 +352,6 @@ impl CommentsView {
             Some(source),
             url,
             Load::Loading,
-            anchor,
-            ScrollHandle::new(),
-            None,
-            window,
-            cx,
-        )
-    }
-
-    pub fn page_with_content(
-        content: Content,
-        url: Url,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let anchor = CommentAnchor::parse(&url);
-        Self::new(
-            Source::from_url(&url),
-            url,
-            Load::Ready(content),
             anchor,
             ScrollHandle::new(),
             None,
@@ -436,6 +426,7 @@ impl CommentsView {
             url,
             content,
             page: Load::Loading,
+            pagination: Pagination::Automatic,
             panel: Panel::Comments,
             section_heading: None,
             seek_timestamp: None,
@@ -698,6 +689,39 @@ impl CommentsView {
         }
     }
 
+    fn next_offset(&self) -> Option<&str> {
+        let Load::Ready(page) = &self.page else {
+            return None;
+        };
+        if self.sent.active()
+            || matches!(self.panel, Panel::Blocked)
+            || matches!(self.pagination, Pagination::RefreshFailed)
+        {
+            return None;
+        }
+        page.next.as_deref()
+    }
+
+    fn prefetch_offset(&self) -> Option<&str> {
+        if self.request.is_some()
+            || self.work.is_some()
+            || !matches!(self.pagination, Pagination::Automatic)
+        {
+            return None;
+        }
+        self.next_offset()
+    }
+
+    fn append_page(&mut self, cx: &mut Context<Self>) {
+        if self.request.is_none()
+            && self.work.is_none()
+            && self.next_offset().is_some()
+            && !self.sync_reader(cx)
+        {
+            self.load_page(false, cx);
+        }
+    }
+
     fn load_page(&mut self, reset: bool, cx: &mut Context<Self>) {
         self.fetch_page(reset, None, cx);
     }
@@ -712,17 +736,18 @@ impl CommentsView {
                 self.page = Load::Loading;
             }
             None
-        } else if let Load::Ready(page) = &self.page
-            && let Some(next) = &page.next
-        {
-            Some(next.clone())
+        } else if let Some(next) = self.next_offset() {
+            Some(next.to_owned())
         } else {
             return;
         };
         let api = self.api.clone();
         let cookie = self.cookie();
         let sort = self.sort;
-        self.notice = None;
+        self.pagination = Pagination::Automatic;
+        if reset {
+            self.notice = None;
+        }
         self.request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -739,9 +764,7 @@ impl CommentsView {
                 view.request.take();
                 match (result.0, &mut view.page) {
                     (Ok(page), Load::Ready(current)) if !reset => {
-                        append_unique(&mut current.items, page.items);
-                        current.next = page.next;
-                        current.total = page.total.or(current.total);
+                        view.pagination = append_page_items(current, page);
                     }
                     (Ok(page), _) => {
                         view.history_truncated = false;
@@ -749,7 +772,13 @@ impl CommentsView {
                         view.page = Load::Ready(page);
                         view.keyboard.request_reveal();
                     }
-                    (Err(error), Load::Ready(_)) => view.notice = Some(error.to_string()),
+                    (Err(error), Load::Ready(_)) if !reset => {
+                        view.pagination = Pagination::Failed(error);
+                    }
+                    (Err(error), Load::Ready(_)) => {
+                        view.pagination = Pagination::RefreshFailed;
+                        view.notice = Some(error.to_string());
+                    }
                     (Err(error), _) => view.page = Load::Failed(error),
                 }
                 match result.1 {
@@ -1244,9 +1273,19 @@ fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool) {
     }
 }
 
-fn append_unique(current: &mut Vec<Comment>, incoming: Vec<Comment>) {
-    let mut seen: std::collections::HashSet<_> = current.iter().map(|row| row.id).collect();
-    current.extend(incoming.into_iter().filter(|row| seen.insert(row.id)));
+fn append_page_items(current: &mut Page, incoming: Page) -> Pagination {
+    let previous = current.items.len();
+    let mut seen: std::collections::HashSet<_> = current.items.iter().map(|row| row.id).collect();
+    current
+        .items
+        .extend(incoming.items.into_iter().filter(|row| seen.insert(row.id)));
+    current.next = incoming.next;
+    current.total = incoming.total.or(current.total);
+    if current.items.len() == previous && current.next.is_some() {
+        Pagination::Manual
+    } else {
+        Pagination::Automatic
+    }
 }
 
 fn scroll_to(anchor: &Anchor, window: &mut Window, cx: &mut App) {
@@ -1278,6 +1317,27 @@ fn guest_visible(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_append_pauses_prefetch_without_losing_the_next_cursor() {
+        let mut page = Page {
+            items: vec![],
+            next: Some("first".into()),
+            total: Some(42),
+        };
+        let empty = Page {
+            items: vec![],
+            next: Some("second".into()),
+            total: None,
+        };
+        assert!(matches!(append_page_items(&mut page, empty), Pagination::Manual));
+        assert_eq!(page.next.as_deref(), Some("second"));
+        assert_eq!(page.total, Some(42));
+        let end = Page { items: vec![], next: None, total: Some(40) };
+        append_page_items(&mut page, end);
+        assert!(page.next.is_none());
+        assert_eq!(page.total, Some(40));
+    }
 
     #[test]
     fn cached_comments_keep_the_current_row_and_at_most_fifty_rows() {

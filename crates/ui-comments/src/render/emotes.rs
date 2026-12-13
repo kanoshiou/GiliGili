@@ -115,7 +115,7 @@ impl CommentsView {
                 .justify_center()
                 .accessibility_label(package.name.clone())
                 .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                .when(active, |button| button.bg(rgb(palette.accent).opacity(0.15)))
+                .when(active, |button| button.bg(palette.accent_fill(0.15)))
                 .map(|button| match &package.cover {
                     Some(url) => button.child(
                         div()
@@ -135,7 +135,7 @@ impl CommentsView {
         div()
             .min_w_0()
             .border_t_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .child(
                 div()
                     .px_2()
@@ -162,7 +162,7 @@ impl CommentsView {
                     .mt_1()
                     .p_1()
                     .border_t_1()
-                    .border_color(rgb(palette.border))
+                    .border_color(palette.panel_border())
                     .child(FilterBar::scrolling(bar_id, palette).filters(tabs)),
             )
             .into_any_element()

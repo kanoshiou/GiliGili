@@ -1,21 +1,25 @@
-use std::sync::Arc;
+use std::{num::NonZeroU64, sync::Arc};
 
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
     article::{Article, ArticleBlock, ArticleImage, ArticleSource, ArticleSpan, TextKind},
-    comments::{Content, Picture},
+    comments::Picture,
     dynamics::{DynamicAction, DynamicId},
     links::{CommentAnchor, SpaceLink},
+    space::relations::{RelationEdit, RelationshipChange},
     video::VideoAccount,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, ListState,
-    ListAlignment, Subscription, Task, Window,
+    Anchor, AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit,
+    ListState, ListOffset, ListAlignment, Subscription, Task, Window,
+    accesskit::Role,
+    assets::IconName,
     base::text::TextView,
     component::{
-        Disableable, Selectable, WindowExt,
+        Disableable, WindowExt,
         button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -23,6 +27,7 @@ use gpui_kit::{
 };
 use url::Url;
 
+use ui_core::preferences::{CommentPrefs, InteractionPrefs};
 use ui_core::snapshot::Read;
 use ui_core::accounts::AccountChanges;
 use crate::{
@@ -36,8 +41,11 @@ use crate::{
     ui::{self, Palette},
 };
 
+const COLUMN: f32 = 700.;
+const GUTTER: f32 = 24.;
+
 pub(crate) enum ArticleEvent {
-    Comments(app_core::comments::Source, Content, Url),
+    Loaded,
     Dynamic(DynamicId),
     SignIn,
 }
@@ -55,15 +63,28 @@ struct Reading {
     rows: ListState,
 }
 
+impl Reading {
+    fn comments_row(&self) -> usize {
+        self.article.blocks.len() + 2
+    }
+
+    fn scroll_to_comments(&self) {
+        self.rows.scroll_to(ListOffset {
+            item_ix: self.comments_row(),
+            offset_in_item: px(0.),
+        });
+    }
+}
+
 pub(crate) struct ArticleView {
     api: Application,
     source: ArticleSource,
     opening: Option<CommentAnchor>,
-    active: bool,
     account_revision: u64,
     reader: Result<Reader, RequestError>,
     page: Read<Reading>,
-    _comment_events: Option<Subscription>,
+    following: Read<bool>,
+    comments: Option<(Entity<CommentsView>, Subscription)>,
     work: Option<Task<()>>,
     editor: Option<(Entity<ComposerView>, Subscription)>,
     notice: Option<String>,
@@ -83,11 +104,11 @@ impl ArticleView {
             api: crate::application(cx),
             source,
             opening,
-            active: false,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             reader: Reader::selected(&crate::application(cx)),
             page: Read::Idle,
-            _comment_events: None,
+            following: Read::Idle,
+            comments: None,
             work: None,
             editor: None,
             notice: None,
@@ -103,26 +124,46 @@ impl ArticleView {
     }
 
     pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
-        self.active = true;
         self.account_changed(cx);
-        self.open_anchor(cx);
+        if let Some((comments, _)) = &self.comments {
+            comments.update(cx, |comments, cx| comments.activate(cx));
+        }
     }
 
-    pub(crate) fn deactivate(&mut self) {
-        self.active = false;
+    pub(crate) fn title(&self) -> String {
+        self.article().map_or_else(
+            || match self.source {
+                ArticleSource::Opus(_) => "动态详情".into(),
+                ArticleSource::Read(_) => "专栏".into(),
+            },
+            Article::display_title,
+        )
     }
 
-    pub(crate) fn track_comments(&mut self, comments: &Entity<CommentsView>, cx: &mut Context<Self>) {
-        self._comment_events =
-            Some(cx.subscribe(comments, |view, _, event: &CommentCountChanged, cx| {
-                if let Read::Ready(reading) = &mut view.page
-                    && reading.article.subject == Some(event.subject)
-                    && let Some(count) = &mut reading.article.comments
-                {
-                    *count = event.change.apply(*count);
-                    cx.notify();
-                }
-            }));
+    fn init_comments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Read::Ready(reading) = &self.page else { return };
+        let Some(content) = reading.article.comment_content() else {
+            return;
+        };
+        let url = reading.article.source.url();
+        let anchor = self.opening.take();
+        if anchor.is_some() {
+            reading.scroll_to_comments();
+        }
+        let url = anchor.map_or_else(|| url.clone(), |anchor| anchor.url(&url));
+        let comments =
+            cx.new(|cx| CommentsView::inline_in_list(content, url, reading.rows.clone(), window, cx));
+        let events = cx.subscribe(&comments, |view, _, event: &CommentCountChanged, cx| {
+            if let Read::Ready(reading) = &mut view.page
+                && reading.article.subject == Some(event.subject)
+                && let Some(count) = &mut reading.article.comments
+            {
+                *count = event.change.apply(*count);
+                cx.notify();
+            }
+        });
+        self.comments = Some((comments, events));
+        cx.notify();
     }
 
     pub(crate) fn account_changed(&mut self, cx: &mut Context<Self>) {
@@ -148,7 +189,23 @@ impl ArticleView {
         }
     }
 
-    pub(crate) fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
+    pub(crate) fn set_layout(
+        &mut self,
+        width: f32,
+        palette: Palette,
+        prefs: &CommentPrefs,
+        interactions: InteractionPrefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.comments.is_none() && self.article().is_some_and(|a| a.subject.is_some()) {
+            self.init_comments(window, cx);
+        }
+        if let Some((comments, _)) = &self.comments {
+            comments.update(cx, |comments, cx| {
+                comments.set_layout(column_width(width), palette, prefs, interactions, cx)
+            });
+        }
         if self.width != width || self.palette != palette {
             self.width = width;
             self.palette = palette;
@@ -159,13 +216,19 @@ impl ArticleView {
         }
     }
 
-    pub(crate) fn is_editing(&self) -> bool {
+    pub(crate) fn has_overlay(&self, cx: &gpui_kit::App) -> bool {
         self.editor.is_some()
+            || self
+                .comments
+                .as_ref()
+                .is_some_and(|(view, _)| view.read(cx).has_panel())
     }
 
-    pub(crate) fn dismiss_editor(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((editor, _)) = &self.editor else {
-            return false;
+            return self.comments.as_ref().is_some_and(|(view, _)| {
+                view.update(cx, |comments, cx| comments.dismiss_panel(window, cx))
+            });
         };
         if !editor.read(cx).is_submitting() {
             self.editor.take();
@@ -175,6 +238,8 @@ impl ArticleView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.comments = None;
+        self.following = Read::Idle;
         let api = self.api.clone();
         let source = self.source;
         let cookie = self.reader.as_ref().ok().and_then(Reader::cookie).cloned();
@@ -203,12 +268,16 @@ impl ArticleView {
                                 _ => None,
                             })
                             .unzip();
-                        let rows =
-                            ListState::new(article.blocks.len() + 1, ListAlignment::Top, px(480.));
+                        let rows = ListState::new(
+                            article.blocks.len() + 2 + usize::from(article.subject.is_some()),
+                            ListAlignment::Top,
+                            px(480.),
+                        );
                         Reading { article, photos: photos.into(), image_blocks, rows }
                     })
                     .into();
-                view.open_anchor(cx);
+                view.load_following(cx);
+                cx.emit(ArticleEvent::Loaded);
                 cx.notify();
             });
         });
@@ -220,33 +289,6 @@ impl ArticleView {
         match &self.page {
             Read::Ready(reading) => Some(&reading.article),
             _ => None,
-        }
-    }
-
-    pub(crate) fn comment_content(&self) -> Option<Content> {
-        self.article()?.comment_content()
-    }
-
-    fn open_anchor(&mut self, cx: &mut Context<Self>) {
-        if self.active
-            && self.article().is_some()
-            && let Some(anchor) = self.opening.take()
-        {
-            self.open_comments(Some(anchor), cx);
-        }
-    }
-
-    fn open_comments(&self, anchor: Option<CommentAnchor>, cx: &mut Context<Self>) {
-        if let Some(article) = self.article()
-            && let Some(content) = article.comment_content()
-        {
-            let url = article.source.url();
-            let url = anchor.map_or_else(|| url.clone(), |anchor| anchor.url(&url));
-            let source = match article.source {
-                ArticleSource::Read(id) => app_core::comments::Source::Article(id),
-                ArticleSource::Opus(id) => app_core::comments::Source::Dynamic(id),
-            };
-            cx.emit(ArticleEvent::Comments(source, content, url));
         }
     }
 
@@ -329,11 +371,7 @@ impl ArticleView {
         let target = RepostTarget {
             id,
             author: article.author.clone(),
-            title: if article.title == "图文" {
-                article.summary.clone()
-            } else {
-                article.title.clone()
-            },
+            title: article.title.as_ref().unwrap_or(&article.summary).clone(),
             cover: article.cover.clone(),
             comment_subject: article.subject.filter(|_| !article.comments_closed),
         };
@@ -372,134 +410,289 @@ impl ArticleView {
         cx.notify();
     }
 
-    fn toolbar(&self) -> Div {
-        let source = self.article().map_or(self.source, |article| article.source);
-        let url = source.url();
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(ui::feedback::copy_button(
-                "article-copy-link",
-                "复制链接",
-                url.to_string(),
-                |button| button.secondary(),
-            ))
-            .child(
-                Button::new("article-browser")
-                    .secondary()
-                    .label("网页打开")
-                    .on_click(move |_, _, cx| crate::browser::open(source.url().as_str(), cx)),
-            )
-            .when_some(self.article().and_then(Article::share_card), |bar, share| {
-                bar.child(Button::new("article-share").secondary().label("分享至私信").on_click(
-                    move |_, window, cx| {
-                        window.dispatch_action(Box::new(ShareMessage(share.clone())), cx)
-                    },
-                ))
-            })
+    fn load_following(&mut self, cx: &mut Context<Self>) {
+        let Some(uid) = self.article().and_then(|a| a.author.as_ref()).map(|a| a.id) else {
+            return;
+        };
+        let Ok(reader) = &self.reader else {
+            return;
+        };
+        let Some(writer) = &reader.writer else {
+            self.following = Read::Ready(false);
+            return;
+        };
+        let account = writer.session.account().mid;
+        if account == uid {
+            return;
+        }
+        let api = self.api.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.space_client()?.relationship(account, uid) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.following = match result {
+                    Ok(relation) if relation.blocked() => Read::Idle,
+                    Ok(relation) => Read::Ready(relation.follows()),
+                    Err(error) => Read::Failed(error),
+                };
+                cx.notify();
+            });
+        });
+        self.following = Read::Loading { _task: task };
+        cx.notify();
     }
 
-    fn interactions(&self, article: &Article, cx: &Context<Self>) -> impl IntoElement {
+    fn toggle_follow(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) {
+        let Read::Ready(follows) = self.following else {
+            return;
+        };
+        let Some(writer) = self.writer(cx) else { return };
+        let account = writer.session.account().mid;
+        let api = self.api.clone();
+        let change = if follows {
+            RelationshipChange::Unfollow
+        } else {
+            RelationshipChange::Follow
+        };
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = api.space_client()?;
+                    if client.uid() != Some(account) {
+                        return Err(RequestError::Unavailable("主账号已切换，请重试。".into()));
+                    }
+                    client.edit_relations(account, RelationEdit::Relationship(uid, change))
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.following = result.map(|()| !follows).into();
+                if matches!(view.following, Read::Ready(_)) {
+                    DynamicsView::note_change(cx);
+                }
+                cx.notify();
+            });
+        });
+        self.following = Read::Loading { _task: task };
+        cx.notify();
+    }
+
+    fn follow_button(&self, uid: NonZeroU64, cx: &Context<Self>) -> Option<Button> {
+        let button = Button::new("article-follow").flex_none();
+        Some(match &self.following {
+            Read::Idle => return None,
+            Read::Loading { .. } => button.ghost().label("处理中…").disabled(true),
+            Read::Failed(error) => button
+                .ghost()
+                .label("重查关注状态")
+                .tooltip(error.to_string())
+                .on_click(cx.listener(|view, _, _, cx| view.load_following(cx))),
+            Read::Ready(follows) => button
+                .when(*follows, |b| b.secondary().label("已关注").tooltip("取消关注"))
+                .when(!*follows, |b| b.primary().icon(IconName::Plus).label("关注"))
+                .on_click(cx.listener(move |view, _, _, cx| view.toggle_follow(uid, cx))),
+        })
+    }
+
+    fn more(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let source = self.article().map_or(self.source, |a| a.source);
+        let share = self.article().and_then(Article::share_card);
+        let dynamic = match self.source {
+            ArticleSource::Opus(id) if self.article().and_then(Article::column_id).is_none() => {
+                Some(DynamicId(id))
+            }
+            _ => None,
+        };
+        let view = cx.weak_entity();
+        ui::page::more_button("article-more").dropdown_menu_with_anchor(
+            Anchor::TopRight,
+            move |menu, _, _| {
+                menu.item(ui::feedback::copy_text_item("复制链接", source.url().to_string()))
+                    .item(
+                        PopupMenuItem::new("网页打开")
+                            .on_click(move |_, _, cx| crate::browser::open(source.url().as_str(), cx)),
+                    )
+                    .when_some(share.clone(), |menu, share| {
+                        menu.item(PopupMenuItem::new("分享至私信").on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(ShareMessage(share.clone())), cx)
+                        }))
+                    })
+                    .when_some(dynamic, |menu, id| {
+                        let view = view.clone();
+                        menu.item(PopupMenuItem::new("查看动态").on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |_, cx| cx.emit(ArticleEvent::Dynamic(id)));
+                        }))
+                    })
+            },
+        )
+    }
+
+    fn interactions(&self, article: &Article, cx: &Context<Self>) -> Div {
         let busy = self.work.is_some();
+        let action = |id: &'static str, icon, label: &'static str, count: Option<u64>, selected| {
+            let count = count.map_or_else(String::new, |n| n.to_string());
+            ui::chip(id, count.clone(), selected, self.palette)
+                .icon(icon)
+                .tooltip(label)
+                .accessibility_label(format!("{label} {count}"))
+        };
         div()
-            .id("article-interactions")
             .flex()
-            .flex_wrap()
+            .flex_col()
             .gap_2()
-            .when(article.subject.is_some(), |bar| {
+            .child(
+                div()
+                    .id("article-interactions")
+                    .flex()
+                    .flex_wrap()
+                    .gap_4()
+                    .border_t_1()
+                    .border_color(self.palette.panel_border())
+                    .pt_3()
+                    .when_some(article.dynamic.zip(article.likes), |bar, (id, likes)| {
+                        let label = if likes.active { "取消点赞" } else { "点赞" };
+                        bar.child(
+                            action("article-like", IconName::ThumbsUp, label, likes.count, likes.active)
+                                .disabled(busy)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.update_article(Update::Like(!likes.active, id), cx);
+                                })),
+                        )
+                    })
+                    .when_some(article.dynamic.zip(article.forwards), |bar, (id, forwards)| {
+                        bar.child(
+                            action("article-repost", IconName::Repeat2, "转发", Some(forwards), false)
+                                .on_click(
+                                    cx.listener(move |view, _, window, cx| view.repost(id, window, cx)),
+                                ),
+                        )
+                    })
+                    .when(article.subject.is_some(), |bar| {
+                        bar.child(
+                            action(
+                                "article-comments",
+                                IconName::MessageCircle,
+                                "评论",
+                                article.comments,
+                                false,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Read::Ready(reading) = &view.page {
+                                    reading.scroll_to_comments();
+                                    cx.notify();
+                                }
+                            })),
+                        )
+                    })
+                    .when_some(article.favorites, |bar, favorite| {
+                        let source = article.source;
+                        let label = if favorite.active { "取消收藏" } else { "收藏" };
+                        bar.child(
+                            action(
+                                "article-favorite",
+                                IconName::Star,
+                                label,
+                                favorite.count,
+                                favorite.active,
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.update_article(Update::Favorite(!favorite.active, source), cx);
+                            })),
+                        )
+                    }),
+            )
+            .when_some(self.notice.as_ref(), |bar, notice| {
                 bar.child(
-                    Button::new("article-comments")
-                        .secondary()
-                        .label(count_label("评论", article.comments))
-                        .on_click(cx.listener(|view, _, _, cx| view.open_comments(None, cx))),
-                )
-            })
-            .when_some(article.dynamic.zip(article.likes), |bar, (id, likes)| {
-                let label = if likes.active { "取消点赞" } else { "点赞" };
-                bar.child(
-                    Button::new("article-like")
-                        .secondary()
-                        .selected(likes.active)
-                        .label(count_label(label, likes.count))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.update_article(Update::Like(!likes.active, id), cx);
-                        })),
-                )
-            })
-            .when_some(article.dynamic.zip(article.forwards), |bar, (id, forwards)| {
-                bar.child(
-                    Button::new("article-repost")
-                        .secondary()
-                        .label(count_label("转发", Some(forwards)))
-                        .on_click(cx.listener(move |view, _, window, cx| view.repost(id, window, cx))),
-                )
-            })
-            .when_some(article.favorites, |bar, favorite| {
-                let source = article.source;
-                let label = if favorite.active { "取消收藏" } else { "收藏" };
-                bar.child(
-                    Button::new("article-favorite")
-                        .secondary()
-                        .selected(favorite.active)
-                        .label(count_label(label, favorite.count))
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.update_article(Update::Favorite(!favorite.active, source), cx);
-                        })),
+                    div()
+                        .text_sm()
+                        .text_color(rgb(self.palette.accent))
+                        .child(notice.clone()),
                 )
             })
     }
 
     fn document(&self, reading: &Reading, cx: &Context<Self>) -> Div {
         let article = &reading.article;
-
+        let author = article.author.as_ref();
         div()
             .flex()
             .flex_col()
             .gap_4()
             .child(
                 div()
-                    .text_2xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(article.title.clone()),
-            )
-            .child(
-                div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .gap_3()
-                    .when_some(article.author.as_ref(), |row, author| {
-                        let author_link = SpaceLink::home(author.id);
-                        row.child(
-                            Button::new("article-author")
-                                .ghost()
-                                .label(author.name.clone())
-                                .on_click(move |_, window, cx| {
-                                    window.dispatch_action(Box::new(OpenSpace(author_link)), cx)
-                                }),
-                        )
-                    })
-                    .when_some(article.published.as_ref(), |row, published| {
-                        row.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(self.palette.muted))
-                                .child(published.clone()),
-                        )
-                    }),
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("article-author")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .when_some(author, |row, author| {
+                                let link = SpaceLink::home(author.id);
+                                let accent = rgb(self.palette.accent);
+                                row.role(Role::Link)
+                                    .focusable()
+                                    .hover(move |row| row.text_color(accent))
+                                    .focus_visible(move |row| row.text_color(accent).underline())
+                                    .tab_stop(true)
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        window.dispatch_action(Box::new(OpenSpace(link)), cx)
+                                    })
+                                    .child(ui_account::avatar(
+                                        author.avatar.as_ref(),
+                                        px(40.),
+                                        self.palette,
+                                    ))
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .when_some(author, |col, author| {
+                                        col.child(
+                                            div()
+                                                .truncate()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(author.name.clone()),
+                                        )
+                                    })
+                                    .when_some(article.published.as_ref(), |col, time| {
+                                        col.child(
+                                            div()
+                                                .truncate()
+                                                .text_sm()
+                                                .text_color(rgb(self.palette.muted))
+                                                .child(time.clone()),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .children(author.and_then(|a| self.follow_button(a.id, cx)))
+                    .child(self.more(cx)),
             )
-            .child(self.interactions(article, cx))
-            .child(div().w_full().h(px(1.)).bg(rgb(self.palette.border)))
+            .child(div().w_full().h(px(1.)).bg(self.palette.panel_border()))
     }
 
     fn document_row(&self, row: usize, cx: &Context<Self>) -> Option<AnyElement> {
         let Read::Ready(reading) = &self.page else {
             return None;
         };
-        let content = if let Some(index) = row.checked_sub(1) {
+        let footer = row + 1 == reading.comments_row();
+        let content = if row == reading.comments_row() {
+            self.comments.as_ref()?.0.clone().into_any_element()
+        } else if footer {
+            self.interactions(&reading.article, cx).into_any_element()
+        } else if let Some(index) = row.checked_sub(1) {
             match reading.article.blocks.get(index)? {
                 ArticleBlock::Text { kind, spans } => text_block(index, *kind, spans, self.palette),
                 ArticleBlock::Image(image) => {
@@ -509,7 +702,7 @@ impl ArticleView {
                     .my_2()
                     .w_full()
                     .h(px(1.))
-                    .bg(rgb(self.palette.border))
+                    .bg(self.palette.panel_border())
                     .into_any_element(),
             }
         } else {
@@ -518,19 +711,18 @@ impl ArticleView {
         Some(
             div()
                 .w_full()
-                .max_w(px(808.))
+                .max_w(px(COLUMN + 2. * GUTTER))
                 .mx_auto()
-                .px_6()
-                .when(row == 0, |row| row.pt_6())
-                .when(row == reading.article.blocks.len(), |row| row.pb_6())
-                .when(row != reading.article.blocks.len(), |row| row.pb_4())
+                .px(px(GUTTER))
+                .when(row == 0, |row| row.pt(px(28.)))
+                .pb(px(if row == reading.comments_row() { 28. } else { 18. }))
                 .child(content)
                 .into_any_element(),
         )
     }
 
     fn image(&self, index: usize, image: &ArticleImage, cx: &Context<Self>) -> AnyElement {
-        let available = (self.width - 56.).clamp(100., 760.);
+        let available = column_width(self.width);
         let (width, height) = match image.size {
             Some((width, height)) => {
                 let ratio = height as f32 / width as f32;
@@ -547,9 +739,9 @@ impl ArticleView {
             .w(px(width))
             .h(px(height))
             .max_w_full()
-            .rounded_lg()
+            .mx_auto()
             .overflow_hidden()
-            .child(ui::fitted_image(&image.still, ObjectFit::Contain))
+            .child(ui::display_cover(Some(&image.still), ObjectFit::Contain, px(8.)))
             .on_click(cx.listener(move |view, _, window, cx| {
                 if let Read::Ready(reading) = &view.page {
                     OpenLightbox {
@@ -590,53 +782,28 @@ impl Render for ArticleView {
                         .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
                 ),
         };
-        let dynamic = match (&self.page, self.source) {
-            (Read::Failed(_), ArticleSource::Opus(id)) => Some(DynamicId(id)),
-            (Read::Ready(reading), ArticleSource::Opus(id)) if reading.article.column_id().is_none() => {
-                Some(DynamicId(id))
-            }
-            _ => None,
-        };
         div()
             .id("article-reader")
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(palette.surface))
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(self.toolbar().when_some(dynamic, |bar, id| {
-                        bar.child(Button::new("article-dynamic").secondary().label("查看动态").on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(ArticleEvent::Dynamic(id))),
-                        ))
-                    }))
-                    .when_some(self.notice.as_ref(), |bar, notice| {
-                        bar.child(
-                            div()
-                                .mt_2()
-                                .text_sm()
-                                .text_color(rgb(palette.accent))
-                                .child(notice.clone()),
-                        )
-                    }),
-            )
+            .bg(palette.reading_surface().unwrap_or_else(|| rgb(palette.surface)))
             .child(if matches!(self.page, Read::Ready(_)) {
                 body
             } else {
-                body.max_w(px(808.)).mx_auto().px_6().py_6()
+                body.when(matches!(self.page, Read::Failed(_)), |body| body.child(self.more(cx)))
+                    .max_w(px(COLUMN + 2. * GUTTER))
+                    .mx_auto()
+                    .px(px(GUTTER))
+                    .py_6()
             })
             .into_any_element()
     }
 }
 
-fn count_label(label: &str, count: Option<u64>) -> String {
-    count.map_or_else(|| label.into(), |count| format!("{label} {count}"))
+fn column_width(width: f32) -> f32 {
+    (width - 2. * GUTTER).clamp(1., COLUMN)
 }
 
 fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Palette) -> AnyElement {
@@ -678,7 +845,15 @@ fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Pale
     }
     html.push_str(close);
     div()
-        .text_color(rgb(palette.ink))
+        .text_size(px(16.))
+        .line_height(px(29.))
+        .text_color(rgb(palette.ink).opacity(
+            if palette.is_dark() && !matches!(kind, TextKind::Heading) {
+                0.88
+            } else {
+                1.
+            },
+        ))
         .child(
             TextView::html(("article-text", index), html).on_link_click(|link, _, window, cx| {
                 if let Ok(url) = Url::parse(link) {

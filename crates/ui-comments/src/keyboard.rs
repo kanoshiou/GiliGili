@@ -291,10 +291,7 @@ impl CommentsView {
         {
             return Some(Section::Replies(thread.root));
         }
-        if !self.sent.active()
-            && next.is_none()
-            && matches!(&self.page, Load::Ready(page) if page.next.is_some())
-        {
+        if next.is_none() && self.next_offset().is_some() {
             return Some(Section::Feed);
         }
         None

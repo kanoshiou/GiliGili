@@ -4,7 +4,7 @@ use gpui_kit::{
     assets::IconName,
     base::{LayoutDirection, LogicalStyledExt, Tabs},
     component::{
-        ActiveTheme, Disableable, Icon, TITLE_BAR_HEIGHT, TitleBar, button::ButtonVariants, input::Input,
+        Disableable, Icon, TITLE_BAR_HEIGHT, TitleBar, button::ButtonVariants, input::Input,
     },
     div,
     prelude::*,
@@ -213,10 +213,10 @@ impl MainView {
         let inset = px(TITLEBAR_START_INSET);
         let titlebar = titlebar
             .h(px(TOP_HEIGHT * self.settings.scale()))
-            .bg(rgb(palette.chrome))
+            .bg(palette.chrome_fill())
             .border_b_1()
-            .border_color(rgb(palette.border))
-            .window_controls_divider(rgb(palette.border));
+            .border_color(palette.chrome_divider())
+            .window_controls_divider(palette.panel_border());
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             titlebar.pl(inset)
         } else {
@@ -323,6 +323,7 @@ impl MainView {
                         dynamics.toolbar_tabs(view)
                     })
                 }
+                Route::Article { view, .. } => TitleBarCenter::Article(view.read(cx).title()),
                 Route::Detail { view, .. } => {
                     TitleBarCenter::PlaybackTitle(PlaybackTitle::Video(view.read(cx).playback_title()))
                 }
@@ -440,7 +441,7 @@ impl MainView {
                     palette,
                     cx,
                 ))
-                .when(enabled, |button| button.bg(rgb(palette.accent).opacity(0.14)))
+                .when(enabled, |button| button.bg(palette.accent_fill(0.14)))
                 .toggled(enabled)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let mode = cx.global::<Incognito>().toggled();
@@ -488,6 +489,7 @@ enum TitleBarCenter {
     },
     SearchInput(TitleBarSearch),
     TopicSearch(TitleBarSearch),
+    Article(String),
     PlaybackTitle(PlaybackTitle),
     ComposerTitle(&'static str),
     Plain,
@@ -700,6 +702,20 @@ impl TitleBarSpec {
                                 .child(title),
                         )
                 }),
+            TitleBarCenter::Article(title) => {
+                let span = theater::title_span(true, window_center, center_left, center_right)
+                    .unwrap_or((center_left, (center_right - center_left).max(0.)));
+                let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
+                Some(theater::title(
+                    (title, None),
+                    span,
+                    scale,
+                    palette,
+                    titlebar_controls,
+                    font_family.to_owned().into(),
+                    window,
+                ))
+            }
             TitleBarCenter::PlaybackTitle(title) => theater::title_span(
                 titlebar,
                 window_center,
@@ -779,8 +795,8 @@ impl TitleBarSpec {
                                 .p(px(SEGMENT_INSET * scale))
                                 .gap(px(SEGMENT_INSET * scale))
                                 .rounded(px(8. * scale))
-                                .bg(cx.theme().tab_bar_segmented)
-                                .children(tabs.into_iter().map(|tab| tab.segment(scale, palette, cx)))
+                                .bg(palette.segmented_background())
+                                .children(tabs.into_iter().map(|tab| tab.segment(scale, palette)))
                                 .into_any_element()
                         }),
                 )
@@ -809,9 +825,9 @@ impl TitleBarSpec {
             .h(px(TOP_HEIGHT * requested_scale))
             .px(px(inset))
             .when(!titlebar, |row| {
-                row.bg(rgb(palette.chrome))
+                row.bg(palette.chrome_fill())
                     .border_b_1()
-                    .border_color(rgb(palette.border))
+                    .border_color(palette.chrome_divider())
             })
             .child(
                 div()

@@ -55,7 +55,7 @@ impl ArticleSource {
 #[derive(Clone, Debug)]
 pub struct Article {
     pub source: ArticleSource,
-    pub title: String,
+    pub title: Option<String>,
     pub author: Option<Person>,
     pub published: Option<String>,
     pub blocks: Vec<ArticleBlock>,
@@ -91,10 +91,30 @@ impl Toggle {
 }
 
 impl Article {
+    fn content_title(&self) -> &str {
+        self.title.as_deref().unwrap_or(match self.source {
+            ArticleSource::Read(_) => "专栏",
+            ArticleSource::Opus(_) => "图文",
+        })
+    }
+
+    pub fn display_title(&self) -> String {
+        if self.title.is_some() || matches!(self.source, ArticleSource::Read(_)) {
+            return self.content_title().to_owned();
+        }
+        if let Some(author) = &self.author {
+            let name = author.name.trim();
+            if !name.is_empty() && name != author.id.to_string() {
+                return format!("{name} 的动态");
+            }
+        }
+        "动态详情".into()
+    }
+
     pub fn comment_content(&self) -> Option<Content> {
         Some(Content {
             subject: self.subject?,
-            title: self.title.clone(),
+            title: self.content_title().to_owned(),
             owner: self.author.as_ref().map(|author| author.id),
             description: self.summary.clone(),
             episodes: Vec::new(),
@@ -113,14 +133,14 @@ impl Article {
             Some(Subject { kind: SubjectKind::Album, .. }) => (
                 ShareSource::Album { id: self.album_id?, author: self.author.clone()? },
                 if self.summary.is_empty() {
-                    self.title.clone()
+                    self.content_title().to_owned()
                 } else {
                     self.summary.clone()
                 },
             ),
             _ => (
                 self.column_id().map_or(ShareSource::Dynamic, ShareSource::Article),
-                self.title.clone(),
+                self.content_title().to_owned(),
             ),
         };
         Some(ShareCard {

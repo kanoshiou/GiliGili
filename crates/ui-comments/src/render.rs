@@ -32,7 +32,7 @@ use gpui_kit::{
 use url::Url;
 
 use super::{
-    CommentsView, Id, Panel, Thread, ThreadMode,
+    CommentsView, Id, Pagination, Panel, Thread, ThreadMode,
     compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin},
     format,
     sent::{Filter, Sent},
@@ -71,6 +71,15 @@ const COMMENTS_MAX_WIDTH: Pixels = px(900.);
 const BODY_MAX_WIDTH: Rems = rem(720.);
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
 pub(super) const INLINE_REPLY_LIMIT: usize = 12;
+
+fn prefetch_comments(rows: Div, append: impl FnOnce(&mut App) + Clone + 'static) -> Div {
+    ui::page::on_list_near_bottom(
+        rows,
+        ui::page::PaginationTrigger::HalfViewportBeforeBottom,
+        px(0.),
+        append,
+    )
+}
 
 fn sidebar_viewport(scroll: &gpui_kit::ScrollHandle, section: impl IntoElement) -> Div {
     ui::scroll_area(scroll, div().id("player-sidebar-comments-scroll").child(section)).size_full()
@@ -130,6 +139,7 @@ impl Render for CommentsView {
 
         let shell = div()
             .id("content-comments")
+            .when_some(self.palette.reading_surface(), |shell, fill| shell.bg(fill))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -392,7 +402,7 @@ impl CommentsView {
                         })),
                 )
                 .when(!in_sidebar, |controls| {
-                    controls.child(div().w(px(1.)).h(rem(14.)).bg(rgb(self.palette.border)))
+                    controls.child(div().w(px(1.)).h(rem(14.)).bg(self.palette.panel_border()))
                 })
                 .child(
                     ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
@@ -598,7 +608,7 @@ impl CommentsView {
                 Load::Ready(_) => None,
             },
         };
-        div()
+        let rows = div()
             .flex()
             .flex_col()
             .children(
@@ -629,24 +639,48 @@ impl CommentsView {
                     },
                     cx,
                 ))
-            })
-            .when(
-                !self.sent.active() && matches!(&self.page, Load::Ready(page) if page.next.is_some()),
-                |rows| {
-                    rows.child(self.more_button(
-                        "more-comments",
-                        "加载更多评论",
-                        self.request.is_some(),
-                        |view, cx| {
-                            if !view.sync_reader(cx) {
-                                view.load_page(false, cx);
-                            }
-                        },
-                        cx,
-                    ))
-                },
-            )
-            .into_any_element()
+            });
+        let Some(offset) = self.next_offset() else {
+            return rows.into_any_element();
+        };
+        let rows = match &self.pagination {
+            Pagination::Failed(error) => {
+                rows.child(self.retry("更多评论加载失败", error.to_string(), Self::append_page, cx))
+            }
+            Pagination::Manual => rows.child(self.more_button(
+                "more-comments",
+                "加载更多评论",
+                false,
+                Self::append_page,
+                cx,
+            )),
+            _ if self.request.is_some() => rows.child(
+                div()
+                    .pt_2()
+                    .text_center()
+                    .text_sm()
+                    .text_color(rgb(self.palette.muted))
+                    .child("正在加载更多评论…"),
+            ),
+            _ if self.prefetch_offset().is_some() => {
+                let owner = cx.weak_entity();
+                let offset = offset.to_owned();
+                let subject = self.subject();
+                let sort = self.sort;
+                prefetch_comments(rows, move |cx| {
+                    let _ = owner.update(cx, |view, cx| {
+                        if view.subject() == subject
+                            && view.sort == sort
+                            && view.prefetch_offset() == Some(offset.as_str())
+                        {
+                            view.append_page(cx);
+                        }
+                    });
+                })
+            }
+            _ => rows,
+        };
+        rows.into_any_element()
     }
 
     pub(super) fn feed_row(
@@ -686,13 +720,13 @@ impl CommentsView {
             .w_full()
             .child(content.when(has_replies, |content| content.mb(rem(COMMENT_PADDING))))
             .when(separated, |item| {
-                item.child(div().ml(REPLY_INDENT).h(px(1.)).bg(rgb(self.palette.border)))
+                item.child(div().ml(REPLY_INDENT).h(px(1.)).bg(self.palette.panel_border()))
             })
             .into_any_element()
     }
 
     fn thread_guide(&self, cx: &Context<Self>) -> impl IntoElement {
-        let border = rgb(self.palette.border).opacity(0.7);
+        let border = self.palette.panel_border().opacity(0.7);
         let accent = rgb(self.palette.accent);
         div()
             .id("collapse-thread-guide")
@@ -761,7 +795,7 @@ impl CommentsView {
                     view.open_thread_from_list(root, window, cx);
                 })),
         );
-        let border = rgb(self.palette.border);
+        let border = self.palette.panel_border();
         div()
             .id(("inline-replies", root.get()))
             .min_w_0()
@@ -783,7 +817,7 @@ impl CommentsView {
                                 .rounded_md()
                                 .border_1()
                                 .border_color(border)
-                                .bg(rgb(self.palette.surface)),
+                                .bg(self.palette.surface_fill()),
                         )
                         .child(measurement.absolute().inset_0())
                         .on_action(cx.listener(move |view, _: &Dismiss, window, cx| {
@@ -914,7 +948,7 @@ impl CommentsView {
                     .when(!empty, |status| status.absolute().bottom_0().right_3())
                     .rounded_sm()
                     .px_2()
-                    .bg(rgb(self.palette.surface))
+                    .bg(self.palette.surface_fill())
                     .text_xs()
                     .text_color(rgb(self.palette.muted))
                     .child(if thread.time_list() {
@@ -1027,7 +1061,7 @@ impl CommentsView {
             .when(self.keyboard_row_to_reveal(window) == Some(id), |card| {
                 card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
             })
-            .when(selected, |card| card.rounded_md().bg(rgb(palette.accent).opacity(0.12)))
+            .when(selected, |card| card.rounded_md().bg(palette.accent_fill(0.12)))
             .when(selected && self.pending_reveal == Some(id), |card| {
                 self.track_selected_card(card, id, cx)
             })
@@ -1036,7 +1070,7 @@ impl CommentsView {
             .gap(gap)
             .py(rem(if is_reply { 8. } else { COMMENT_PADDING }))
             .when(self.can_open_replies(row), |card| card.pb_0())
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .when(depth > 0, |card| card.ml(TREE_INDENT).border_l_1().pl(TREE_PADDING))
             .child(
                 div()
@@ -1076,24 +1110,23 @@ impl CommentsView {
                         .px_1()
                         .rounded_sm()
                         .border_1()
-                        .border_color(accent.opacity(0.24))
-                        .bg(accent.opacity(0.08))
+                        .border_color(palette.accent_fill(0.24))
+                        .bg(palette.accent_fill(0.08))
                         .text_xs()
                         .text_color(accent)
                         .child("UP"),
                 )
             })
             .when(row.author.vip, |bar| {
-                bar.child(div().text_xs().text_color(muted).child("大会员"))
+                bar.child(ui::caption(palette).text_xs().child("大会员"))
             })
             .when(row.author_liked, |bar| {
                 bar.child(ui::badge(palette, "UP 主点赞", None, false))
             })
             .child(
-                div()
+                ui::caption(palette)
                     .id("comment-time")
                     .text_xs()
-                    .text_color(muted)
                     .font_features(ui::tabular_numbers())
                     .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
                     .child(format!("· {}", format::timestamp_label(row.posted_at))),
@@ -1390,7 +1423,7 @@ impl CommentsView {
     }
 
     fn row_button(&self, id: impl Into<gpui_kit::ElementId>) -> RowButton {
-        let hover = rgb(self.palette.hover);
+        let hover = self.palette.hover_fill();
         let accent = rgb(self.palette.accent);
         RowButton::new(id)
             .h_6()
@@ -1419,8 +1452,9 @@ impl CommentsView {
         let label: gpui_kit::SharedString = label.to_owned().into();
         let accent = rgb(self.palette.accent);
         self.row_button(id)
+            .when(self.palette.has_wallpaper(), |button| button.font_weight(FontWeight::MEDIUM))
             .text_color(rgb(self.palette.muted))
-            .when(active, |button| button.bg(accent.opacity(0.15)).text_color(accent))
+            .when(active, |button| button.bg(self.palette.accent_fill(0.15)).text_color(accent))
             .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(15.)))
             .tooltip({
                 let label = label.clone();
@@ -1497,12 +1531,12 @@ impl CommentsView {
             .flex_col()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if focused {
-                self.palette.accent
+            .border_color(if focused {
+                rgb(self.palette.accent)
             } else {
-                self.palette.border
-            }))
-            .bg(rgb(self.palette.surface))
+                self.palette.panel_border()
+            })
+            .bg(self.palette.control_fill())
             .child(
                 div()
                     .key_context(COMMENT_INPUT_CONTEXT)
@@ -1581,7 +1615,7 @@ impl CommentsView {
             .px_2()
             .py_1()
             .border_t_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .child(
                 self.action_icon("pick-pictures", "image", "添加图片，也可直接粘贴", false)
                     .disabled(
@@ -1746,7 +1780,7 @@ impl CommentsView {
             .flex_col()
             .p_3()
             .gap_2()
-            .bg(rgb(self.palette.background))
+            .bg(self.palette.field_fill())
             .rounded_md()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("举报评论"))
             .child(flow().children(causes.map(|(reason, label)| {
@@ -1921,6 +1955,62 @@ mod tests {
         component::{Root, input::Paste},
     };
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn comments_prefetch_with_half_a_viewport_left_in_both_scroll_containers() {
+        use gpui_kit::{ListAlignment, ListState, ScrollHandle, point, size};
+
+        struct Feed {
+            in_list: bool,
+            height: Pixels,
+            loaded: Rc<Cell<bool>>,
+        }
+
+        impl Render for Feed {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let height = self.height;
+                let signal = self.loaded.clone();
+                let rows = move || {
+                    let signal = signal.clone();
+                    prefetch_comments(div().w_full().child(div().h(height)), move |_| {
+                        signal.set(true);
+                    })
+                    .into_any_element()
+                };
+                if self.in_list {
+                    let state = ListState::new(1, ListAlignment::Top, px(480.));
+                    list(state, move |_, _, _| rows()).size_full().into_any_element()
+                } else {
+                    div()
+                        .id("comments")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&ScrollHandle::new())
+                        .child(rows())
+                        .into_any_element()
+                }
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        for in_list in [false, true] {
+            for (height, expected) in [(601., false), (600., true), (240., true)] {
+                let loaded = Rc::new(Cell::new(false));
+                let feed = cx.update(|_, cx| {
+                    cx.new(|_| Feed {
+                        in_list,
+                        height: px(height),
+                        loaded: loaded.clone(),
+                    })
+                });
+                cx.draw(point(px(0.), px(0.)), size(px(360.), px(400.)), |_, _| {
+                    feed.clone().into_any_element()
+                });
+                assert_eq!(loaded.get(), expected, "in_list={in_list} height={height}");
+            }
+        }
+    }
 
     #[test]
     fn emote_picker_keeps_each_scroll_gesture_in_its_starting_view() {

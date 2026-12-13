@@ -147,7 +147,7 @@ fn read_document(data: &Value, info: Option<&Value>, id: NonZeroU64) -> Result<A
         .or_else(|| body::cover(&blocks));
     Ok(Article {
         source,
-        title: text(&data["title"]).unwrap_or("专栏").into(),
+        title: text(&data["title"]).map(str::to_owned),
         author: person(&data["author"]),
         published: publish_time(&data["publish_time"]),
         blocks,
@@ -206,7 +206,7 @@ fn opus_document(item: &Value, id: NonZeroU64) -> Result<Article, RequestError> 
     let cover = body::cover(&blocks);
     Ok(Article {
         source,
-        title: title.unwrap_or("图文").into(),
+        title: title.map(str::to_owned),
         author: person(author),
         published: publish_time(&author["pub_ts"]),
         blocks,
@@ -331,6 +331,25 @@ mod tests {
     }
 
     #[test]
+    fn opus_title_never_uses_the_first_paragraph() {
+        let mut item = json!({"modules": [
+            {"module_content": {"paragraphs": [
+                {"text": {"nodes": [{"word": {"words": "正文开头不应出现在顶栏"}}]}}
+            ]}},
+            {"module_title": {"text": "  "}},
+            {"module_author": {"mid": 20}}
+        ]});
+        let title = |item: &Value| opus_document(item, NonZeroU64::MIN).unwrap().display_title();
+        assert_eq!(title(&item), "动态详情");
+        item["modules"][2]["module_author"]["name"] = json!("叶子Agizt");
+        assert_eq!(title(&item), "叶子Agizt 的动态");
+        item["modules"][1]["module_title"]["text"] = json!("图文");
+        assert_eq!(title(&item), "图文");
+        item["modules"][1]["module_title"]["text"] = json!("解封了 聊聊后续规划");
+        assert_eq!(title(&item), "解封了 聊聊后续规划");
+    }
+
+    #[test]
     fn image_text_uses_an_album_share() {
         let id = NonZeroU64::new(700).unwrap();
         let article = opus_document(
@@ -350,6 +369,7 @@ mod tests {
             id,
         )
         .unwrap();
+        assert_eq!(article.display_title(), "作者 的动态");
         let share = article.share_card().unwrap();
         let ShareSource::Album { id, author } = share.source else {
             panic!("expected an album share");

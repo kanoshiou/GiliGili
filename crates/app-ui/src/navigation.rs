@@ -16,10 +16,9 @@ use std::{
 };
 
 use app_core::comments::Source as CommentSource;
-use gpui_kit::{App, Entity, Subscription, WeakEntity};
+use gpui_kit::{App, Entity, Subscription};
 
 use crate::{
-    article_view::ArticleView,
     browse_nav::{BrowseSubpage, LiveTab},
     detail::{DetailView, DetailVisit},
 };
@@ -97,7 +96,6 @@ pub(crate) enum ArchivedRoute {
 pub(crate) struct CommentsVisit {
     pub source: CommentSource,
     pub url: url::Url,
-    pub article: Option<WeakEntity<ArticleView>>,
 }
 
 impl Route {
@@ -515,7 +513,6 @@ mod tests {
         let visit = Rc::new(CommentsVisit {
             source: CommentSource::Dynamic(std::num::NonZeroU64::MIN),
             url: url::Url::parse("https://t.bilibili.com/1").unwrap(),
-            article: None,
         });
         history.archive(archived_id, ArchivedRoute::Comments(visit.clone()));
         assert!(history.travel(-1));

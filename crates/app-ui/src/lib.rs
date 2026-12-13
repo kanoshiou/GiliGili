@@ -25,7 +25,7 @@ use std::{
 use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode, ScrollEvent, ScrollHandle,
-    Subscription, Task, WeakEntity, Window, WindowVisibility,
+    Subscription, Task, Window, WindowVisibility,
     base::input::{Escape as InputEscape, InputEvent, InputState},
     canvas,
     component::WindowExt,
@@ -871,16 +871,7 @@ impl MainView {
                 return;
             }
             match event {
-                ArticleEvent::Comments(source, content, url) => {
-                    view.push_route(Departure::Other, window, cx, |_, window, cx| {
-                        let route = Self::comments_route(Rc::new(CommentsVisit {
-                            source: *source,
-                            url: url.clone(),
-                            article: Some(article.downgrade()),
-                        }), Some(content.clone()), window, cx);
-                        (route, None)
-                    });
-                }
+                ArticleEvent::Loaded => cx.notify(),
                 ArticleEvent::Dynamic(id) => {
                     view.open_dynamics(DynamicsScreen::Post(DetailTarget::Dynamic(*id)), window, cx)
                 }
@@ -906,31 +897,13 @@ impl MainView {
             return;
         }
         self.push_route(Departure::Other, window, cx, |_, window, cx| {
-            let route = Self::comments_route(
-                Rc::new(CommentsVisit { source, url, article: None }),
-                None,
-                window,
-                cx,
-            );
+            let route = Self::comments_route(Rc::new(CommentsVisit { source, url }), window, cx);
             (route, None)
         });
     }
 
-    fn comments_route(
-        visit: Rc<CommentsVisit>,
-        content: Option<app_core::comments::Content>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Route {
-        let article = visit.article.as_ref().and_then(WeakEntity::upgrade);
-        let content = content.or_else(|| article.as_ref()?.read(cx).comment_content());
-        let view = cx.new(|cx| match content {
-            Some(content) => CommentsView::page_with_content(content, visit.url.clone(), window, cx),
-            None => CommentsView::page(visit.source, visit.url.clone(), window, cx),
-        });
-        if let Some(article) = article {
-            article.update(cx, |article, cx| article.track_comments(&view, cx));
-        }
+    fn comments_route(visit: Rc<CommentsVisit>, window: &mut Window, cx: &mut Context<Self>) -> Route {
+        let view = cx.new(|cx| CommentsView::page(visit.source, visit.url.clone(), window, cx));
         Route::Comments { view, visit }
     }
 
@@ -1509,7 +1482,6 @@ impl MainView {
         self.stop_card_previews(Some(window), cx);
         self.close_gallery(Some(window), cx);
         match self.history.current() {
-            Route::Article { view, .. } => view.update(cx, |article, _| article.deactivate()),
             Route::Space { view, .. } => view.update(cx, |space, _| space.deactivate()),
             _ => {
                 if let Some(view) = self.mine_profile() {
@@ -1741,7 +1713,7 @@ impl MainView {
 
     fn dismiss_route_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.history.current() {
-            Route::Article { view, .. } => view.update(cx, |article, cx| article.dismiss_editor(cx)),
+            Route::Article { view, .. } => view.update(cx, |article, cx| article.dismiss(window, cx)),
             Route::Dynamics { view, .. } => view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx)),
             _ => false,
         }
@@ -1882,7 +1854,7 @@ impl MainView {
                     delayed = from_history;
                     self.live_route(visit, snapshot, window, cx)
                 }
-                ArchivedRoute::Comments(visit) => Self::comments_route(visit, None, window, cx),
+                ArchivedRoute::Comments(visit) => Self::comments_route(visit, window, cx),
                 ArchivedRoute::Inactive(visit) => {
                     if let Some(page) = visit.page()
                         && let Some(home) = self.history.retained_page(page)
@@ -2180,7 +2152,16 @@ impl Render for MainView {
                 comments.into_any_element()
             }
             Route::Article { view, .. } => {
-                view.update(cx, |article, cx| article.set_layout(width, palette, cx));
+                view.update(cx, |article, cx| {
+                    article.set_layout(
+                        width,
+                        palette,
+                        &self.settings.comments,
+                        self.settings.interactions,
+                        window,
+                        cx,
+                    )
+                });
                 view.into_any_element()
             }
             Route::PgcReviews(view) => {
