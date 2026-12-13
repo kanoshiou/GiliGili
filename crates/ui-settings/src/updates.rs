@@ -38,6 +38,16 @@ impl Global for AppUpdate {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(AppUpdate::default());
+    if supports_automatic_check() && cx.global::<crate::CurrentSettings>().0.auto_check_updates {
+        start_check(cx);
+    }
+}
+
+pub(super) fn supports_automatic_check() -> bool {
+    #[cfg(windows)]
+    return matches!(platform::package::is_packaged(), Ok(false));
+    #[cfg(not(windows))]
+    true
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -333,20 +343,22 @@ impl Card {
                             .min_w(rems(12.))
                             .max_w_full()
                             .child(about::logo())
-                            .child(div().min_w_0().child(title).child(status)),
+                            .child(div().min_w_0().child(title)),
                     )
-                    .children(percent)
-                    .when(self.cancel.is_some() || self.action.is_some(), |row| {
-                        row.child(
-                            div()
-                                .ml_auto()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .children(self.cancel)
-                                .children(self.action),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .ml_auto()
+                            .max_w_full()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .items_center()
+                            .gap_2()
+                            .child(status.min_w_0().max_w_full())
+                            .children(percent)
+                            .children(self.cancel)
+                            .children(self.action),
+                    ),
             )
             .children(progress)
     }
@@ -395,6 +407,10 @@ pub fn check(cx: &mut App) {
         return;
     }
 
+    start_check(cx);
+}
+
+fn start_check(cx: &mut App) {
     if !matches!(
         cx.global::<AppUpdate>().0,
         State::Idle | State::Checked { .. } | State::Cancelled(_) | State::Failed { .. }

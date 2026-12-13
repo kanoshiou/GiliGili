@@ -12,7 +12,10 @@ use gpui_kit::{
 };
 
 use ui_core::playback::PlaybackTitlePlacement;
-use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+use ui_core::{
+    actions::{FocusSettingsSearch, OpenSettings},
+    navigation::{SettingsCategory, SettingsSection as Section},
+};
 
 use crate::{
     Back, Forward, MainView, Search, Settings,
@@ -43,6 +46,20 @@ const SEGMENT_INSET: f32 = 3.;
 const COLLAPSED_TABS: f32 = 96.;
 const SEARCH_MIN_WIDTH: f32 = 168.;
 const SEARCH_MAX_WIDTH: f32 = 560.;
+const SETTINGS_SEARCH_WIDTH: f32 = 212.;
+
+fn tabs_width(tabs: &[ToolbarTab]) -> f32 {
+    tabs.iter().map(ToolbarTab::width).sum::<f32>() + SEGMENT_INSET * (tabs.len() + 1) as f32
+}
+
+fn settings_search_width(available: f32, tabs: f32) -> f32 {
+    let reserved = if available >= tabs + SEARCH_MIN_WIDTH {
+        tabs
+    } else {
+        COLLAPSED_TABS
+    };
+    (available - reserved).clamp(SEARCH_MIN_WIDTH, SETTINGS_SEARCH_WIDTH)
+}
 
 fn scroll_reselected_home_tab(route: &Route, tab: HomeTab, click_count: usize) -> bool {
     let Route::List(Page::Home(active), state) = route else {
@@ -111,9 +128,24 @@ fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
 impl MainView {
     pub(crate) fn toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
         match self.title_bar_page(cx).center {
-            TitleBarCenter::Tabs(tabs) => tabs,
+            TitleBarCenter::Tabs(tabs) | TitleBarCenter::Settings { tabs, .. } => tabs,
             _ => Vec::new(),
         }
+    }
+
+    fn settings_toolbar_tabs(&self, active: Section, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        SettingsCategory::ALL
+            .into_iter()
+            .map(|category| {
+                ToolbarTab::new(
+                    category.label(),
+                    active.category() == category,
+                    cx.listener(move |view, _, window, cx| {
+                        view.select_settings_section(category.target(active), window, cx);
+                    }),
+                )
+            })
+            .collect()
     }
 
     fn home_toolbar_tabs(&self, tab: HomeTab, cx: &Context<Self>) -> Vec<ToolbarTab> {
@@ -214,7 +246,29 @@ impl MainView {
                         spec.refresh.refreshing =
                             account.borrow().as_ref().is_some_and(|page| page.refreshing(cx));
                     }
-                    if let Some(browse) = BrowseTitleBar::for_page(*page) {
+                    if let (Page::Settings(active), crate::PageContent::Settings(visit)) =
+                        (*page, &state.content)
+                    {
+                        let search = visit.search_input().cloned().map(|input| {
+                            Box::new(move |scale, palette: Palette, _: &Window, _: &App| {
+                                ui::page::titlebar_search_input(&input, scale, palette)
+                                    .cleanable(false)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .size(px(14. * scale))
+                                            .text_color(rgb(palette.muted)),
+                                    )
+                                    .accessibility_id("settings-search")
+                            }) as TitleBarSearch
+                        });
+                        TitleBarCenter::Settings {
+                            tabs: self.settings_toolbar_tabs(
+                                self.settings_detail().map_or(active, |detail| detail.section()),
+                                cx,
+                            ),
+                            search,
+                        }
+                    } else if let Some(browse) = BrowseTitleBar::for_page(*page) {
                         let tabs = match browse {
                             BrowseTitleBar::Home(tab) => {
                                 spec.refresh.refreshed = Self::home_refresh_unchanged(state, tab, cx);
@@ -296,12 +350,13 @@ impl MainView {
             None => TitleBarMode::Page,
         };
         spec.configure_actions(mode, |action, refresh| {
-            Self::title_bar_button(action, refresh, palette, cx)
+            self.title_bar_button(action, refresh, palette, cx)
         });
         spec
     }
 
     fn title_bar_button(
+        &self,
         action: TitleBarAction,
         refresh: RefreshState,
         palette: Palette,
@@ -309,6 +364,28 @@ impl MainView {
     ) -> ToolbarButton {
         let id = action.id();
         let button = match action {
+            TitleBarAction::FindSettings | TitleBarAction::CloseSettingsSearch => {
+                let expanded = action == TitleBarAction::CloseSettingsSearch;
+                let (icon, label) = if expanded {
+                    (IconName::X, "关闭设置搜索")
+                } else {
+                    (IconName::Search, "搜索设置")
+                };
+                icon_button(id, icon, label, TOOLBAR_BUTTON)
+                    .when_some(self.current_settings_visit(), |button, visit| {
+                        button.track_focus(visit.search_trigger())
+                    })
+                    .when(!expanded, |button| {
+                        button.tooltip_with_action(label, &FocusSettingsSearch, Some("Settings"))
+                    })
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if expanded {
+                            view.close_settings_search(window, cx);
+                        } else {
+                            view.focus_settings_search(window, cx);
+                        }
+                    }))
+            }
             TitleBarAction::SearchSettings => {
                 icon_button(id, IconName::Settings, "搜索设置", TOOLBAR_BUTTON)
                     .custom(
@@ -316,7 +393,7 @@ impl MainView {
                             .hover(ui::browse::filter_fill(palette).into()),
                     )
                     .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_settings(OpenSettings::Section(Section::Search), window, cx);
+                        view.open_settings(OpenSettings::Section(Section::Content), window, cx);
                     }))
             }
             TitleBarAction::Search => icon_button(id, IconName::Search, "搜索", TOOLBAR_BUTTON)
@@ -405,6 +482,10 @@ type TitleBarSearch = Box<dyn FnOnce(f32, Palette, &Window, &App) -> Input>;
 
 enum TitleBarCenter {
     Tabs(Vec<ToolbarTab>),
+    Settings {
+        tabs: Vec<ToolbarTab>,
+        search: Option<TitleBarSearch>,
+    },
     SearchInput(TitleBarSearch),
     TopicSearch(TitleBarSearch),
     PlaybackTitle(PlaybackTitle),
@@ -486,6 +567,8 @@ enum TitleBarMode {
 enum TitleBarAction {
     Search,
     SearchSettings,
+    FindSettings,
+    CloseSettingsSearch,
     Refresh,
     Incognito,
 }
@@ -495,6 +578,8 @@ impl TitleBarAction {
         match self {
             Self::Search => "global-search",
             Self::SearchSettings => "search-settings",
+            Self::FindSettings => "find-settings",
+            Self::CloseSettingsSearch => "close-settings-search",
             Self::Refresh => "global-refresh",
             Self::Incognito => "global-incognito",
         }
@@ -510,10 +595,17 @@ impl TitleBarSpec {
         let mut button = |action| build(action, self.refresh);
         match mode {
             TitleBarMode::Page => {
-                let search_settings = matches!(self.center, TitleBarCenter::SearchInput(_));
+                let search = match &self.center {
+                    TitleBarCenter::SearchInput(_) => TitleBarAction::SearchSettings,
+                    TitleBarCenter::Settings { search: None, .. } => TitleBarAction::FindSettings,
+                    TitleBarCenter::Settings { search: Some(_), .. } => {
+                        TitleBarAction::CloseSettingsSearch
+                    }
+                    _ => TitleBarAction::Search,
+                };
                 self.actions.extend(PAGE_ACTIONS.map(|action| {
-                    button(if search_settings && action == TitleBarAction::Search {
-                        TitleBarAction::SearchSettings
+                    button(if action == TitleBarAction::Search {
+                        search
                     } else {
                         action
                     })
@@ -537,7 +629,7 @@ impl TitleBarSpec {
         window: &Window,
         cx: &Context<MainView>,
     ) -> (Stateful<Div>, PlaybackTitlePlacement) {
-        let Self { center, actions, can_back, can_forward, .. } = self;
+        let Self { mut center, actions, can_back, can_forward, .. } = self;
         let requested_scale = settings.scale();
         let title_search = center.is_search();
         let titlebar_controls = titlebar && cfg!(target_os = "windows");
@@ -550,9 +642,19 @@ impl TitleBarSpec {
         let width = viewport - start - end;
         let content_center = (viewport + sidebar.unwrap_or_default()) / 2. - start;
         let left = HISTORY_BUTTONS_WIDTH;
-        let right = actions.iter().map(ToolbarButton::width).sum::<f32>()
+        let action_width = actions.iter().map(ToolbarButton::width).sum::<f32>()
             + actions.len().saturating_sub(1) as f32 * TOOLBAR_GAP;
+        let settings_page = matches!(center, TitleBarCenter::Settings { .. });
         let center_inset = TOOLBAR_INSET + TOOLBAR_GAP;
+        let settings_input = match &mut center {
+            TitleBarCenter::Settings { tabs, search } => search.take().map(|input| {
+                let available =
+                    width / requested_scale - left - action_width - 2. * center_inset - TOOLBAR_GAP;
+                (input, settings_search_width(available, tabs_width(tabs)))
+            }),
+            _ => None,
+        };
+        let right = action_width + settings_input.as_ref().map_or(0., |(_, width)| width + TOOLBAR_GAP);
         let window_center = viewport / 2. - start;
         let scale_limit = if title_search {
             let reserve = center_inset + SEARCH_MIN_WIDTH / 2.;
@@ -560,15 +662,15 @@ impl TitleBarSpec {
                 .min((width - window_center) / (right + reserve))
                 .max(0.)
         } else {
-            let minimum = 2. * center_inset
-                + left
-                + right
-                + if matches!(&center, TitleBarCenter::Tabs(tabs) if !tabs.is_empty()) {
+            let minimum_center = match &center {
+                TitleBarCenter::Tabs(tabs) | TitleBarCenter::Settings { tabs, .. }
+                    if !tabs.is_empty() =>
+                {
                     COLLAPSED_TABS
-                } else {
-                    0.
-                };
-            width / minimum
+                }
+                _ => 0.,
+            };
+            width / (2. * center_inset + left + right + minimum_center)
         };
         let scale = requested_scale.min(scale_limit);
         let inset = TOOLBAR_INSET * scale;
@@ -598,32 +700,32 @@ impl TitleBarSpec {
                                 .child(title),
                         )
                 }),
-            TitleBarCenter::PlaybackTitle(title) => {
-                theater::title_span(titlebar, window_center, center_left, center_right).and_then(
-                    |span| {
-                        let title = match title {
-                            PlaybackTitle::Video(title) => (title, None),
-                            PlaybackTitle::Live(title, status)
-                                if theater::live_title_fits(span.1, scale) =>
-                            {
-                                (title, status)
-                            }
-                            PlaybackTitle::Live(..) => return None,
-                        };
-                        let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
-                        title_placement = PlaybackTitlePlacement::TitleBar;
-                        Some(theater::title(
-                            title,
-                            span,
-                            scale,
-                            palette,
-                            titlebar_controls,
-                            font_family.to_owned().into(),
-                            window,
-                        ))
-                    },
-                )
-            }
+            TitleBarCenter::PlaybackTitle(title) => theater::title_span(
+                titlebar,
+                window_center,
+                center_left,
+                center_right,
+            )
+            .and_then(|span| {
+                let title = match title {
+                    PlaybackTitle::Video(title) => (title, None),
+                    PlaybackTitle::Live(title, status) if theater::live_title_fits(span.1, scale) => {
+                        (title, status)
+                    }
+                    PlaybackTitle::Live(..) => return None,
+                };
+                let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
+                title_placement = PlaybackTitlePlacement::TitleBar;
+                Some(theater::title(
+                    title,
+                    span,
+                    scale,
+                    palette,
+                    titlebar_controls,
+                    font_family.to_owned().into(),
+                    window,
+                ))
+            }),
             TitleBarCenter::SearchInput(search) | TitleBarCenter::TopicSearch(search) => {
                 let search = search(scale, palette, window, cx);
                 let available = 2. * (window_center - center_left).min(center_right - window_center);
@@ -640,11 +742,13 @@ impl TitleBarSpec {
                         .child(div().w_full().when(titlebar, |input| input.occlude()).child(search)),
                 )
             }
-            TitleBarCenter::Tabs(tabs) if !tabs.is_empty() => {
-                let tabs_width = (tabs.iter().map(ToolbarTab::width).sum::<f32>()
-                    + SEGMENT_INSET * (tabs.len() + 1) as f32)
-                    * scale;
-                let available = 2. * (content_center - center_left).min(center_right - content_center);
+            TitleBarCenter::Tabs(tabs) | TitleBarCenter::Settings { tabs, .. } if !tabs.is_empty() => {
+                let tabs_width = tabs_width(&tabs) * scale;
+                let available = if settings_page {
+                    center_right - center_left
+                } else {
+                    2. * (content_center - center_left).min(center_right - content_center)
+                };
                 let collapsed = tabs_width > available;
                 let center_width = if collapsed {
                     COLLAPSED_TABS * scale
@@ -681,7 +785,7 @@ impl TitleBarSpec {
                         }),
                 )
             }
-            TitleBarCenter::Tabs(_) | TitleBarCenter::Plain => None,
+            TitleBarCenter::Tabs(_) | TitleBarCenter::Settings { .. } | TitleBarCenter::Plain => None,
         };
         let history_button = |id, icon, label, direction, action: &dyn Action| {
             ToolbarButton::icon(
@@ -730,7 +834,16 @@ impl TitleBarSpec {
                     .flex()
                     .items_center()
                     .gap(px(gap))
-                    .when(titlebar_controls || (titlebar && title_search), |actions| actions.occlude())
+                    .when(
+                        titlebar_controls || (titlebar && (title_search || settings_input.is_some())),
+                        |actions| actions.occlude(),
+                    )
+                    .children(settings_input.map(|(input, search_width)| {
+                        div()
+                            .flex_none()
+                            .w(px(search_width * scale))
+                            .child(input(scale, palette, window, cx))
+                    }))
                     .children(actions.into_iter().map(|action| action.render(scale))),
             );
         (toolbar, title_placement)
@@ -789,6 +902,35 @@ mod tests {
             assert!(matches!(&spec.center, TitleBarCenter::Tabs(tabs) if tabs[0].is_selected()));
             assert_eq!(actions(&mut spec, TitleBarMode::Page), expected);
         }
+    }
+
+    #[test]
+    fn settings_search_uses_the_right_action_slot_and_keeps_the_other_actions() {
+        for (search, expected) in
+            [(None, "find-settings"), (Some(search_input()), "close-settings-search")]
+        {
+            let mut settings = spec(TitleBarCenter::Settings { tabs: Vec::new(), search }, Vec::new());
+            assert_eq!(
+                actions(&mut settings, TitleBarMode::Page),
+                [expected, "global-refresh", "global-incognito"]
+            );
+        }
+    }
+
+    #[test]
+    fn settings_search_reserves_the_categories_before_collapsing_to_the_menu() {
+        let tabs =
+            SettingsCategory::ALL.map(|category| ToolbarTab::new(category.label(), false, |_, _, _| {}));
+        let width = tabs_width(&tabs);
+        assert_eq!(settings_search_width(width + SEARCH_MIN_WIDTH, width), SEARCH_MIN_WIDTH);
+        assert_eq!(
+            settings_search_width(width + SETTINGS_SEARCH_WIDTH * 2., width),
+            SETTINGS_SEARCH_WIDTH
+        );
+        assert_eq!(
+            settings_search_width(COLLAPSED_TABS + SEARCH_MIN_WIDTH, width),
+            SEARCH_MIN_WIDTH
+        );
     }
 
     #[test]

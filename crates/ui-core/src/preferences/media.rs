@@ -8,7 +8,7 @@ use app_core::streams::{
 };
 use media_core::playlist::EndBehavior;
 
-use media_core::playback::{Buffer, HardwareDecode, OutputOptions, SuperResolution, VideoSync, Volume};
+use media_core::playback::{Buffer, HardwareDecode, OutputOptions, SuperResolution, Volume};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,7 +24,7 @@ impl NetworkProfile {
 
     pub const CHOICES: &'static [(Self, &'static str)] = &[
         #[cfg(target_os = "linux")]
-        (Self::Automatic, "自动切换"),
+        (Self::Automatic, "按网络区分"),
         Self::REGULAR_CHOICE,
         (Self::Cellular, "仅蜂窝"),
     ];
@@ -131,7 +131,7 @@ impl Default for StreamPrefs {
         Self {
             video_quality: VideoQualityPreference::Automatic,
             audio: AudioQualityPreference::Automatic,
-            codecs: Codec::ALL.to_vec(),
+            codecs: Codec::default().preference_order().to_vec(),
             live: LiveQualityPreference::Automatic,
         }
     }
@@ -188,7 +188,6 @@ pub struct MediaPrefs {
     #[serde(deserialize_with = "SavedStreamPrefs::cellular")]
     pub cellular: StreamPrefs,
     pub network: NetworkProfile,
-    pub guest_1080: bool,
     pub hardware: HardwareDecode,
     pub bangumi_super_resolution: SuperResolution,
     pub cdn_host: Option<String>,
@@ -196,9 +195,7 @@ pub struct MediaPrefs {
     pub live_display: LiveDisplay,
     pub vod_buffer: Buffer,
     pub live_buffer: Buffer,
-    pub sync: VideoSync,
     pub volume: Volume,
-    pub wheel_volume: bool,
     pub audio_end: EndBehavior,
     pub system_media: SystemMedia,
     pub home_mini_player: bool,
@@ -340,7 +337,6 @@ impl Default for MediaPrefs {
             regular: StreamPrefs::default(),
             cellular: StreamPrefs::cellular(),
             network: NetworkProfile::Automatic,
-            guest_1080: true,
             hardware: HardwareDecode::Auto,
             bangumi_super_resolution: SuperResolution::Off,
             cdn_host: None,
@@ -348,9 +344,7 @@ impl Default for MediaPrefs {
             live_display: LiveDisplay::default(),
             vod_buffer: Buffer::VOD,
             live_buffer: Buffer::LIVE,
-            sync: VideoSync::Audio,
             volume: Volume::default(),
-            wheel_volume: true,
             audio_end: EndBehavior::Advance,
             system_media: SystemMedia::default(),
             home_mini_player: false,
@@ -382,6 +376,15 @@ impl Default for SystemMedia {
 }
 
 impl MediaPrefs {
+    pub fn has_custom_buffers(&self) -> bool {
+        self.vod_buffer != Buffer::VOD || self.live_buffer != Buffer::LIVE
+    }
+
+    pub fn reset_buffers(&mut self) {
+        self.vod_buffer = Buffer::VOD;
+        self.live_buffer = Buffer::LIVE;
+    }
+
     pub fn stream_profile(&self) -> &StreamPrefs {
         if self.network.is_cellular() {
             &self.cellular
@@ -394,7 +397,6 @@ impl MediaPrefs {
         OutputOptions {
             hardware: self.hardware,
             super_resolution,
-            sync: self.sync,
             buffer: if live { self.live_buffer } else { self.vod_buffer },
             volume: self.volume,
         }
@@ -487,6 +489,13 @@ mod tests {
         AudioQuality, AudioQualityPreference, CdnKind, LiveQuality, LiveQualityPreference, MediaChange,
         MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
     };
+
+    #[test]
+    fn obsolete_guest_quality_switch_does_not_override_playback() {
+        let prefs: MediaPrefs = serde_json::from_str(r#"{"guest_1080":false}"#).unwrap();
+        assert_eq!(prefs, MediaPrefs::default());
+        assert!(serde_json::to_value(prefs).unwrap().get("guest_1080").is_none());
+    }
 
     #[test]
     fn playback_layouts_are_independent_and_default_to_standard() {
@@ -623,12 +632,14 @@ mod tests {
     #[test]
     fn obsolete_window_audio_preferences_are_ignored() {
         let prefs: MediaPrefs = serde_json::from_str(
-            r#"{"wheel_volume":false,"window_wheel_volume":true,"window_audio":"mix"}"#,
+            r#"{"sync":"desync","wheel_volume":false,"window_wheel_volume":true,"window_audio":"mix"}"#,
         )
         .unwrap();
-        assert!(!prefs.wheel_volume);
+        assert_eq!(prefs, MediaPrefs::default());
         assert!(prefs.scroll_mini_player);
         let saved = serde_json::to_value(prefs).unwrap();
+        assert!(saved.get("sync").is_none());
+        assert!(saved.get("wheel_volume").is_none());
         assert!(saved.get("window_wheel_volume").is_none());
         assert!(saved.get("window_audio").is_none());
     }

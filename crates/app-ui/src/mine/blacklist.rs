@@ -22,7 +22,11 @@ use tempfile::NamedTempFile;
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 use ui_library::user_card::{UserCard, UserCardGrid, UserSelection};
 
-use ui_core::accounts::AccountChanges;
+use ui_core::{
+    accounts::{AccountChanges, numeric_uid},
+    preferences::changes::{DataRestored, SearchSettingsChanged},
+    services::DataWork,
+};
 use crate::{
     LocalHistory, MainView,
     navigation::{MineTab, Page, Route, Subpage},
@@ -43,10 +47,12 @@ pub(crate) enum BlacklistTab {
     #[default]
     Local,
     Platform,
+    Search,
 }
 
 enum Tab {
     Local,
+    Search(Result<Vec<NonZeroU64>, String>),
     Platform { revision: u64, list: PlatformList },
 }
 
@@ -59,10 +65,12 @@ enum PlatformList {
 pub(crate) struct Blacklist {
     tab: Tab,
     input: Entity<InputState>,
+    search_input: Entity<InputState>,
+    search_error: Option<String>,
     notice: Option<String>,
     selection: UserSelection,
     dialog: Option<Task<()>>,
-    _input_events: Subscription,
+    _subscriptions: [Subscription; 4],
 }
 
 impl Blacklist {
@@ -73,19 +81,37 @@ impl Blacklist {
                 view.import_blacklist_input(window, cx);
             }
         });
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入 UID"));
+        let search_events =
+            cx.subscribe_in(&search_input, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.add_search_block(window, cx),
+                InputEvent::Change => {
+                    view.blacklist.search_error = None;
+                    cx.notify();
+                }
+                _ => {}
+            });
         Self {
+            search_input,
+            search_error: None,
             tab: Tab::Local,
             input,
             notice: None,
             selection: UserSelection::default(),
             dialog: None,
-            _input_events: input_events,
+            _subscriptions: [
+                input_events,
+                search_events,
+                cx.observe_global::<DataRestored>(MainView::refresh_search_blocks),
+                cx.observe_global::<SearchSettingsChanged>(MainView::refresh_search_blocks),
+            ],
         }
     }
 
     pub(super) fn tab(&self) -> BlacklistTab {
         match self.tab {
             Tab::Local => BlacklistTab::Local,
+            Tab::Search(_) => BlacklistTab::Search,
             Tab::Platform { .. } => BlacklistTab::Platform,
         }
     }
@@ -113,6 +139,10 @@ impl MainView {
             BlacklistTab::Local => {
                 self.blacklist.tab = Tab::Local;
                 cx.notify();
+            }
+            BlacklistTab::Search => {
+                self.blacklist.search_error = None;
+                self.load_search_blocks(cx);
             }
             BlacklistTab::Platform => self.show_platform_blacklist(window, cx),
         }
@@ -178,6 +208,7 @@ impl MainView {
             [
                 ("blacklist-local", "本地", BlacklistTab::Local),
                 ("blacklist-platform", "平台", BlacklistTab::Platform),
+                ("blacklist-search", "仅搜索", BlacklistTab::Search),
             ]
             .map(|(id, label, target)| {
                 underline_tab(id, label, tab == target, palette).on_click(cx.listener(
@@ -251,7 +282,62 @@ impl MainView {
                 if self.blacklist.selection.is_active() {
                     feedback = self.local_blacklist_feedback(palette);
                 }
-                self.local_blacklist(width, palette, window, cx)
+                self.blocked_users(
+                    self.home_feeds.local_blocks.keys().copied().collect(),
+                    width,
+                    palette,
+                    window,
+                    cx,
+                )
+            }
+            Tab::Search(result) => {
+                let busy = DataWork::busy(cx);
+                let input = &self.blacklist.search_input;
+                header = header
+                    .tool(
+                        Input::new(input)
+                            .accessibility_id("search-block-uid")
+                            .cleanable(true)
+                            .small()
+                            .w(rems(12.))
+                            .max_w_full()
+                            .disabled(busy),
+                    )
+                    .tool(
+                        Button::new("add-search-block")
+                            .primary()
+                            .small()
+                            .label("添加")
+                            .disabled(busy || input.read(cx).value().trim().is_empty())
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.add_search_block(window, cx)),
+                            ),
+                    );
+                feedback = Some(
+                    div().text_sm().text_color(rgb(palette.muted)).child(
+                        self.blacklist
+                            .search_error
+                            .clone()
+                            .unwrap_or_else(|| "仅在搜索结果中隐藏这些用户及其发布的内容".into()),
+                    ),
+                );
+                match result {
+                    Ok(users) => self.blocked_users(users.clone(), width, palette, window, cx),
+                    Err(error) => div()
+                        .child(empty_state(
+                            IconName::CircleAlert,
+                            "无法读取搜索黑名单",
+                            Some(error),
+                            palette,
+                        ))
+                        .child(
+                            Button::new("retry-search-blocks")
+                                .secondary()
+                                .small()
+                                .label("重试")
+                                .on_click(cx.listener(|view, _, _, cx| view.load_search_blocks(cx))),
+                        ),
+                }
             }
             Tab::Platform { list, .. } => match list {
                 PlatformList::SignIn => div()
@@ -362,19 +448,92 @@ impl MainView {
             })
     }
 
-    fn local_blacklist(&self, width: f32, palette: Palette, window: &Window, cx: &Context<Self>) -> Div {
-        let users: Vec<_> = self.home_feeds.local_blocks.keys().copied().collect();
+    fn refresh_search_blocks(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.blacklist.tab, Tab::Search(_)) {
+            self.load_search_blocks(cx)
+        }
+    }
+
+    fn load_search_blocks(&mut self, cx: &mut Context<Self>) {
+        let result = cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.search_blocked_users().map_err(|e| e.to_string()));
+        if let Err(error) = &result {
+            crate::local_data(cx).record_error("无法读取搜索黑名单", error);
+        }
+        self.blacklist.tab = Tab::Search(result);
+        cx.notify();
+    }
+
+    fn add_search_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.blacklist.search_input.read(cx).value();
+        let Some(uid) = numeric_uid(value.trim()) else {
+            self.blacklist.search_error = Some("请输入有效的数字 UID。".into());
+            cx.notify();
+            return;
+        };
+        if self.set_search_block(uid, true, cx) {
+            self.blacklist
+                .search_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    fn set_search_block(&mut self, uid: NonZeroU64, blocked: bool, cx: &mut Context<Self>) -> bool {
+        if DataWork::busy(cx) || !matches!(self.blacklist.tab, Tab::Search(_)) {
+            return false;
+        }
+        self.blacklist.search_error = match cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.set_search_user_blocked(uid, blocked).map_err(|e| e.to_string()))
+        {
+            Ok(()) => {
+                cx.set_global(SearchSettingsChanged::new(None));
+                None
+            }
+            Err(error) => {
+                crate::local_data(cx).record_error("无法更新搜索黑名单", &error);
+                Some(format!("无法更新搜索黑名单。{error}"))
+            }
+        };
+        cx.notify();
+        self.blacklist.search_error.is_none()
+    }
+
+    fn blocked_users(
+        &self,
+        users: Vec<NonZeroU64>,
+        width: f32,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let tab = self.blacklist.tab();
+        let search = tab == BlacklistTab::Search;
         let view = cx.weak_entity();
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .when(!self.blacklist.selection.is_active(), |body| {
+            .when(!search && !self.blacklist.selection.is_active(), |body| {
                 body.children(self.local_blacklist_feedback(palette))
             })
             .when(users.is_empty(), |body| {
-                body.h_full()
-                    .child(empty_state(IconName::Shield, "本地黑名单为空", None, palette).flex_1())
+                body.h_full().child(
+                    empty_state(
+                        IconName::Shield,
+                        if search {
+                            "搜索黑名单为空"
+                        } else {
+                            "本地黑名单为空"
+                        },
+                        None,
+                        palette,
+                    )
+                    .flex_1(),
+                )
             })
             .when(!users.is_empty(), |body| {
                 body.child(UserCardGrid::new(width, window).render(
@@ -382,15 +541,12 @@ impl MainView {
                     window,
                     move |rows, window, cx| {
                         view.update(cx, |view, cx| {
-                            if view.blacklist.tab() != BlacklistTab::Local {
+                            if view.blacklist.tab() != tab {
                                 return Vec::new();
                             }
                             rows.render(|index| {
                                 let uid = users[index];
-                                let Some(name) = view.home_feeds.local_blocks.get(&uid) else {
-                                    return div().into_any_element();
-                                };
-                                view.local_block_card(uid, name, palette, window, cx).into_any_element()
+                                view.blocked_user_card(uid, palette, window, cx).into_any_element()
                             })
                         })
                         .unwrap_or_default()
@@ -406,19 +562,23 @@ impl MainView {
             .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone()))
     }
 
-    fn local_block_card(
+    fn blocked_user_card(
         &self,
         uid: NonZeroU64,
-        name: &str,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let uid_label = format!("UID {uid}");
-        let has_nickname = name != uid_label;
-        let card = UserCard::new(("local-block", uid.get()), name.to_owned(), palette)
-            .when(has_nickname, |card| card.subtitle(uid_label));
-        if self.blacklist.selection.is_active() {
+        let search = matches!(self.blacklist.tab, Tab::Search(_));
+        let name = if search {
+            &uid_label
+        } else {
+            self.home_feeds.local_blocks.get(&uid).unwrap_or(&uid_label)
+        };
+        let card = UserCard::new(("blocked-user", uid.get()), name.to_owned(), palette)
+            .when(name != &uid_label, |card| card.subtitle(uid_label));
+        if !search && self.blacklist.selection.is_active() {
             return card.selectable(
                 Checkbox::new(("select-local-block", uid.get()))
                     .disabled(self.blacklist.dialog.is_some())
@@ -431,11 +591,18 @@ impl MainView {
                 cx,
             );
         }
+        let remove = if search {
+            icon_button("remove-search-block", IconName::ShieldOff, "解除搜索屏蔽")
+                .disabled(DataWork::busy(cx))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.set_search_block(uid, false, cx);
+                }))
+        } else {
+            icon_button("remove-local-block", IconName::ShieldOff, "解除本地屏蔽")
+                .on_click(cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx)))
+        };
         card.link(
-            RowActions::in_group(UserCard::HOVER_GROUP).child(
-                icon_button("remove-local-block", IconName::ShieldOff, "解除本地屏蔽")
-                    .on_click(cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx))),
-            ),
+            RowActions::in_group(UserCard::HOVER_GROUP).child(remove),
             cx.listener(move |view, _, window, cx| view.open_space(SpaceLink::home(uid), window, cx)),
             window,
             cx,

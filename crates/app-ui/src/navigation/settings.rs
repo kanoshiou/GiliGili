@@ -1,8 +1,8 @@
 use gpui_kit::{Context, Entity, Window};
 use ui_core::{actions::OpenSettings, navigation::SettingsSection};
-use ui_settings::{SettingsEvent, SettingsView};
+use ui_settings::{SettingsEvent, SettingsView, SettingsVisit};
 
-use super::{Destination, MineTab, Page, Route};
+use super::{Destination, MineTab, Subpage, Page, Route};
 use crate::{MainView, PageContent};
 
 impl MainView {
@@ -17,13 +17,18 @@ impl MainView {
             SettingsEvent::SelectSection(section) => self.select_settings_section(section, window, cx),
             SettingsEvent::OpenShortcutSearch => {
                 self.select_settings_section(SettingsSection::Shortcuts, window, cx);
-                self.focus_settings_search(window, cx);
+                self.settings_view
+                    .update(cx, |view, cx| view.focus_shortcut_search(window, cx));
             }
             SettingsEvent::SetIncognito(mode) => self.set_incognito(mode, window, cx),
             SettingsEvent::ChooseRecommendationSource(source) => {
                 self.choose_recommendation_source(source, window, cx);
             }
             SettingsEvent::OpenBlacklist => self.open_page(Page::Mine(MineTab::Blacklist), window, cx),
+            SettingsEvent::OpenDetail(detail) => {
+                self.open_subpage(Subpage::Settings(detail), window, cx)
+            }
+            SettingsEvent::Back => self.travel(-1, window, cx),
         }
     }
 
@@ -45,7 +50,7 @@ impl MainView {
         }
     }
 
-    fn select_settings_section(
+    pub(super) fn select_settings_section(
         &mut self,
         section: SettingsSection,
         window: &mut Window,
@@ -57,17 +62,52 @@ impl MainView {
         let PageContent::Settings(visit) = &page.content else {
             return;
         };
-        visit.reset_search(window, cx);
+        if *current == section && self.settings_detail().is_some() {
+            self.travel(-1, window, cx);
+            return;
+        }
         if *current == section {
+            visit.reset_search(window, cx);
             cx.notify();
             return;
         }
-        page.resume_focus.replace(visit.navigation_focus(window, cx));
         self.open_page(Page::Settings(section), window, cx);
     }
 
-    pub(crate) fn focus_settings_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.settings_view
-            .update(cx, |settings, cx| settings.focus_search(window, cx))
+    pub(crate) fn current_settings_visit(&self) -> Option<&SettingsVisit> {
+        match &self.current_page()?.content {
+            PageContent::Settings(visit) => Some(visit),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn settings_detail(&self) -> Option<ui_settings::SettingsDetail> {
+        match self.history.subpage() {
+            Some(Subpage::Settings(detail)) => Some(detail),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn focus_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settings_detail().is_some() {
+            self.travel(-1, window, cx);
+        }
+        let Some(visit) = self.current_settings_visit() else {
+            return false;
+        };
+        visit.focus_search(window, cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn close_settings_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self
+            .current_settings_visit()
+            .is_some_and(|visit| visit.close_search(window, cx))
+        {
+            return false;
+        }
+        cx.notify();
+        true
     }
 }

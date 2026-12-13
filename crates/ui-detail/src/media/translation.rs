@@ -106,7 +106,6 @@ impl DetailView {
         let bvid = video.detail.bvid.clone();
         let episode = self.mode.season().and_then(|season| season.playback_episode());
         let episode_restriction = self.mode.season().and_then(|season| season.episode().restriction);
-        let guest_1080 = self.media_prefs.guest_1080;
         let api = self.api.clone();
         self.media.translation.request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
@@ -119,7 +118,6 @@ impl DetailView {
                         episode,
                         episode_restriction,
                         account,
-                        guest_1080,
                         translation: Some(translation),
                     }
                     .fetch(api.streams())

@@ -1,12 +1,12 @@
 use app_core::streams::{
-    AudioQuality, AudioQualityPreference, LiveQuality, LiveQualityPreference, VideoQuality,
+    AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference, VideoQuality,
     VideoQualityPreference,
 };
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, Stateful,
+    App, ClickEvent, Context, Div, Stateful, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable,
+        Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -18,39 +18,66 @@ use crate::{
     SettingsView,
     preferences::media::{MediaPrefs, NetworkProfile, StreamPrefs},
 };
-use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, Volume};
+use media_core::playback::{Buffer, HardwareDecode, SuperResolution, Volume};
 
-use crate::ui::settings::control_border;
+use crate::ui::settings::{SECTION_GAP, SettingRow, hint, section};
 
 use super::{
     Card, choice,
-    controls::{SELECT_WIDTH, step_control},
-    sections::PlaybackPanel,
+    controls::step_control,
+    watching::{WatchRows, Row},
     segmented,
 };
 
-type MediaRow = (Card, &'static str, &'static str, AnyElement);
-
-const NETWORK_STRATEGY: &str = "网络策略";
+pub(super) const ENGINE: &str = "编码、解码与缓冲";
+const HARDWARE: &str = "硬件解码模式";
 const VIDEO_QUALITY: &str = "默认画质";
 const AUDIO_QUALITY: &str = "默认音质";
 const LIVE_QUALITY: &str = "直播默认画质";
-const CODEC_ORDER: &str = "首选编码顺序";
+const CODEC: &str = "首选编码";
+const DECODING: &str = "编码与解码";
+const BUFFERING: &str = "网络缓冲";
+const RESET_BUFFERS: &str = "恢复默认缓冲设置";
+const CODEC_CHOICES: [Codec; 3] = [Codec::Av1, Codec::Hevc, Codec::Avc];
+
+fn codec_choice(codec: Codec) -> (Codec, &'static str) {
+    let label = match codec {
+        Codec::Av1 => "AV1 优先",
+        Codec::Hevc => "HEVC 优先",
+        Codec::Avc => "AVC 兼容",
+    };
+    (codec, label)
+}
+
+fn codec_help(profile: &StreamPrefs) -> String {
+    let order = profile
+        .codecs
+        .iter()
+        .map(|codec| codec.label())
+        .collect::<Vec<_>>()
+        .join(" → ");
+    format!(
+        "同一画质下，按 {order} 的顺序选择可用编码。\n播放 AV1 卡顿时，可改用 HEVC。较旧的设备可选 AVC。"
+    )
+}
 
 #[derive(Clone, Copy)]
 struct BufferLabels {
     title: &'static str,
+    help: &'static str,
     size: &'static str,
     duration: &'static str,
 }
 
 const VOD_BUFFER: BufferLabels = BufferLabels {
     title: "点播缓冲",
+    help: "网络不稳定时可增加预读时长。缓冲大小限制预读数据量，调大后可能占用更多内存。",
     size: "点播缓冲大小",
     duration: "点播缓冲时长",
 };
 const LIVE_BUFFER: BufferLabels = BufferLabels {
     title: "直播缓冲",
+    help: "直播频繁卡顿时可适当增加缓冲。缓冲过大可能增加内存占用和直播延迟。",
     size: "直播缓冲大小",
     duration: "直播缓冲时长",
 };
@@ -64,108 +91,102 @@ pub(super) enum StreamPreset {
 
 impl StreamPreset {
     const ALL: [(Self, &'static str); 2] = [(Self::Regular, "常规网络"), (Self::Cellular, "蜂窝网络")];
+
+    fn for_network(network: NetworkProfile, selected: Self) -> Self {
+        match network.selected_choice().0 {
+            NetworkProfile::Automatic => selected,
+            NetworkProfile::Regular => Self::Regular,
+            NetworkProfile::Cellular => Self::Cellular,
+        }
+    }
+
+    fn profile(self, prefs: &MediaPrefs) -> &StreamPrefs {
+        match self {
+            Self::Regular => &prefs.regular,
+            Self::Cellular => &prefs.cellular,
+        }
+    }
+
+    fn profile_mut(self, prefs: &mut MediaPrefs) -> &mut StreamPrefs {
+        match self {
+            Self::Regular => &mut prefs.regular,
+            Self::Cellular => &mut prefs.cellular,
+        }
+    }
+
+    fn summary(self, prefs: &MediaPrefs) -> String {
+        let hardware = match prefs.hardware {
+            HardwareDecode::Off => "软件解码",
+            HardwareDecode::Auto => "自动硬解",
+            HardwareDecode::AutoCopy => "兼容硬解",
+        };
+        let codec = self.profile(prefs).codecs.first().copied().unwrap_or_default();
+        let (_, label) = codec_choice(codec);
+        format!("{label} · {hardware}")
+    }
 }
 
 pub(super) fn matches_quality(title: &str, query: &str) -> bool {
-    StreamPreset::ALL.iter().any(|(_, label)| label.contains(query))
-        || title == NETWORK_STRATEGY
-            && [VIDEO_QUALITY, AUDIO_QUALITY, LIVE_QUALITY, CODEC_ORDER]
+    title == ENGINE
+        && [
+            DECODING,
+            BUFFERING,
+            RESET_BUFFERS,
+            "首选编码顺序",
+            HARDWARE,
+            "硬解",
+            "软件解码",
+            "播放引擎",
+            "高级",
+            "解码缓冲",
+            "解码与网络缓冲",
+        ]
+        .into_iter()
+        .chain(CODEC_CHOICES.map(|codec| codec_choice(codec).1))
+        .chain(
+            [VOD_BUFFER, LIVE_BUFFER]
                 .into_iter()
-                .any(|label| label.contains(query))
-}
-
-pub(super) fn matches_advanced(title: &str, query: &str) -> bool {
-    [VOD_BUFFER, LIVE_BUFFER].into_iter().any(|labels| {
-        title == labels.title
-            && [labels.size, labels.duration]
-                .into_iter()
-                .any(|label| label.contains(query))
-    })
+                .flat_map(|labels| [labels.title, labels.size, labels.duration]),
+        )
+        .any(|label| label.to_lowercase().contains(query))
 }
 
 impl SettingsView {
-    pub(super) fn audio_rows(&self, cx: &Context<Self>) -> [MediaRow; 2] {
-        const WHEEL_VOLUME: &str = "鼠标滚轮调节音量";
-        let prefs = &self.settings.media;
-        [
-            (
-                Card::PlaybackBehavior,
-                WHEEL_VOLUME,
-                "适用于已打开的音量浮层、全屏和画中画。",
-                self.settings_toggle(
-                    "wheel-volume",
-                    WHEEL_VOLUME,
-                    prefs.wheel_volume,
-                    |settings| &mut settings.media.wheel_volume,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackBehavior,
+    pub(super) fn volume_limit_row(&self, cx: &Context<Self>) -> Row {
+        (
+            Card::PlaybackBehavior,
+            "最高音量",
+            "",
+            Self::stepper(
+                "volume-limit",
                 "最高音量",
-                "",
-                Self::stepper(
-                    "volume-limit",
-                    "最高音量",
-                    |settings| &mut settings.media.volume.limit,
-                    prefs.volume.limit,
-                    Volume::LIMIT_RANGE,
-                    "%",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-        ]
+                |settings| &mut settings.media.volume.limit,
+                self.settings.media.volume.limit,
+                Volume::LIMIT_RANGE,
+                "%",
+                cx,
+            )
+            .into_any_element(),
+        )
     }
 
-    pub(super) fn quality_rows(
-        &self,
-        panel: &Entity<PlaybackPanel>,
-        cx: &Context<Self>,
-    ) -> Vec<MediaRow> {
+    pub(super) fn quality_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
         let prefs = &self.settings.media;
-        let preset = panel.read(cx).preset;
-        let panel = panel.clone();
-        let mut rows = vec![(
-            Card::PlaybackQuality,
-            NETWORK_STRATEGY,
-            if cfg!(target_os = "linux") {
-                "根据 NetworkManager 报告的计量连接自动切换。"
-            } else {
-                ""
-            },
-            div()
-                .min_w_0()
-                .max_w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap_2()
-                .child(
-                    choice(
-                        "media-network",
-                        NETWORK_STRATEGY,
-                        NetworkProfile::CHOICES.iter().copied(),
-                        prefs.network.selected_choice(),
-                        |view, value, window, cx| {
-                            view.edit_settings(window, cx, |settings| settings.media.network = value)
-                        },
-                        cx,
-                    )
-                    .dropdown(rems(8.)),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .max_w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_sm().child("编辑预设"))
-                        .child(segmented(
+        let preset = StreamPreset::for_network(prefs.network, rows.panel.read(cx).preset);
+        let card = Card::PlaybackQuality;
+        if prefs.network.selected_choice().0 == NetworkProfile::Automatic {
+            let panel = rows.panel.clone();
+            let label = "编辑预设";
+            if rows.matches(card, label)
+                || [ENGINE, VIDEO_QUALITY, LIVE_QUALITY, AUDIO_QUALITY]
+                    .iter()
+                    .any(|title| rows.matches(card, title))
+            {
+                rows.push(
+                    card,
+                    crate::ui::settings::SettingRow::new(
+                        label,
+                        segmented(
                             "media-preset",
                             StreamPreset::ALL,
                             preset,
@@ -174,33 +195,19 @@ impl SettingsView {
                                 cx.notify();
                             },
                             cx,
-                        )),
-                )
-                .into_any_element(),
-        )];
-        let (profile, access): (&StreamPrefs, fn(&mut MediaPrefs) -> &mut StreamPrefs) = match preset {
-            StreamPreset::Regular => (&prefs.regular, |prefs| &mut prefs.regular),
-            StreamPreset::Cellular => (&prefs.cellular, |prefs| &mut prefs.cellular),
-        };
-        rows.extend(profile_rows(preset, profile, access, cx));
-        rows.extend([
+                        ),
+                    )
+                    .render(cx)
+                    .id(label),
+                );
+            }
+        }
+        rows.extend(profile_rows(preset, preset.profile(prefs), cx), cx);
+        rows.add(
             (
-                Card::PlaybackQuality,
-                "免登录 1080P",
-                "",
-                self.settings_toggle(
-                    "guest-1080",
-                    "免登录 1080P",
-                    prefs.guest_1080,
-                    |settings| &mut settings.media.guest_1080,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackQuality,
+                card,
                 "番剧默认超分辨率",
-                "硬件解码设为自动或兼容模式时可用。普通视频默认关闭，可在播放时单独开启。",
+                "硬件解码设为自动或兼容模式时可用",
                 segmented(
                     "default-super-resolution",
                     SuperResolution::ALL.map(|mode| (mode, mode.label())),
@@ -214,65 +221,99 @@ impl SettingsView {
                 )
                 .into_any_element(),
             ),
-        ]);
-        rows
+            cx,
+        );
+        if rows.matches(card, ENGINE) {
+            let entry =
+                crate::SettingsDetail::Engine.entry(hint(preset.summary(prefs), cx).truncate(), cx);
+            rows.push(card, div().id("playback-engine").child(entry));
+        }
     }
 
-    pub(super) fn advanced_rows(&self, cx: &Context<Self>) -> Vec<MediaRow> {
+    pub(super) fn engine_controls(&self, preset: StreamPreset, cx: &Context<Self>) -> Div {
         let prefs = &self.settings.media;
-        vec![
-            (
-                Card::PlaybackAdvanced,
-                "硬件解码模式",
-                "",
-                segmented(
-                    "hardware-decode",
-                    HardwareDecode::ALL.map(|mode| (mode, mode.label())),
-                    prefs.hardware,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.media.hardware = value)
-                    },
-                    cx,
-                )
-                .into_any_element(),
+        let preset = StreamPreset::for_network(prefs.network, preset);
+        let profile = preset.profile(prefs);
+        let codec = segmented(
+            "preferred-codec",
+            CODEC_CHOICES.map(codec_choice),
+            profile.codecs.first().copied().unwrap_or_default(),
+            move |view, value, window, cx| {
+                view.edit_settings(window, cx, |settings| {
+                    preset.profile_mut(&mut settings.media).codecs = value.preference_order().to_vec();
+                });
+            },
+            cx,
+        );
+        let hardware = segmented(
+            "hardware-decode",
+            HardwareDecode::ALL.map(|mode| (mode, mode.label())),
+            prefs.hardware,
+            |view, value, window, cx| {
+                view.edit_settings(window, cx, |settings| settings.media.hardware = value)
+            },
+            cx,
+        );
+        let decoding = [
+            SettingRow::new(CODEC, codec).help(codec_help(profile)),
+            SettingRow::new(HARDWARE, hardware).help(
+                "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
             ),
-            (
-                Card::PlaybackAdvanced,
-                "音视频同步方式",
-                "",
-                segmented(
-                    "video-sync",
-                    VideoSync::ALL,
-                    prefs.sync,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.media.sync = value)
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackAdvanced,
+        ];
+        let buffers = [
+            SettingRow::new(
                 VOD_BUFFER.title,
-                "",
-                buffer_control(VOD_BUFFER, prefs.vod_buffer, |prefs| &mut prefs.vod_buffer, cx)
-                    .into_any_element(),
-            ),
-            (
-                Card::PlaybackAdvanced,
+                buffer_control(VOD_BUFFER, prefs.vod_buffer, |prefs| &mut prefs.vod_buffer, cx),
+            )
+            .help(VOD_BUFFER.help),
+            SettingRow::new(
                 LIVE_BUFFER.title,
-                "",
-                buffer_control(LIVE_BUFFER, prefs.live_buffer, |prefs| &mut prefs.live_buffer, cx)
-                    .into_any_element(),
-            ),
-            (
-                Card::PlaybackAdvanced,
-                "视频 CDN 测速",
-                "",
-                self.cdn_test_control(cx).into_any_element(),
-            ),
-        ]
+                buffer_control(LIVE_BUFFER, prefs.live_buffer, |prefs| &mut prefs.live_buffer, cx),
+            )
+            .help(LIVE_BUFFER.help),
+        ];
+        let reset = buffer_reset(
+            prefs,
+            cx.listener(|view, _, window, cx| {
+                view.edit_settings(window, cx, |settings| settings.media.reset_buffers());
+            }),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(SECTION_GAP)
+            .child(section(
+                DECODING,
+                Some(hint("修改后下次播放生效", cx).into_any_element()),
+                decoding.map(|row| row.render(cx)),
+                cx,
+            ))
+            .child(section(
+                BUFFERING,
+                Some(reset.into_any_element()),
+                buffers.map(|row| row.render(cx)),
+                cx,
+            ))
     }
+}
+
+fn buffer_reset(
+    prefs: &MediaPrefs,
+    reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div().h(rems(22. / 14.)).when(prefs.has_custom_buffers(), |slot| {
+        slot.child(
+            Button::new("reset-buffers")
+                .ghost()
+                .small()
+                .h_full()
+                .icon(IconName::RotateCcw)
+                .label("恢复默认")
+                .accessibility_label(RESET_BUFFERS)
+                .debug_selector(|| RESET_BUFFERS.into())
+                .on_click(reset),
+        )
+    })
 }
 
 fn buffer_control(
@@ -331,12 +372,7 @@ fn buffer_control(
         ))
 }
 
-fn profile_rows(
-    preset: StreamPreset,
-    profile: &StreamPrefs,
-    access: fn(&mut MediaPrefs) -> &mut StreamPrefs,
-    cx: &Context<SettingsView>,
-) -> [MediaRow; 4] {
+fn profile_rows(preset: StreamPreset, profile: &StreamPrefs, cx: &Context<SettingsView>) -> [Row; 3] {
     let preset_id: usize = match preset {
         StreamPreset::Regular => 0,
         StreamPreset::Cellular => 1,
@@ -355,7 +391,27 @@ fn profile_rows(
                 (profile.video_quality, profile.video_quality.label()),
                 move |view, value, window, cx| {
                     view.edit_settings(window, cx, |settings| {
-                        access(&mut settings.media).video_quality = value;
+                        preset.profile_mut(&mut settings.media).video_quality = value;
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        ),
+        (
+            Card::PlaybackQuality,
+            LIVE_QUALITY,
+            "",
+            choice(
+                ("live-quality", preset_id),
+                LIVE_QUALITY,
+                std::iter::once(LiveQualityPreference::Automatic)
+                    .chain(LiveQuality::ALL.iter().copied().map(LiveQualityPreference::Fixed))
+                    .map(|value| (value, value.label())),
+                (profile.live, profile.live.label()),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        preset.profile_mut(&mut settings.media).live = value;
                     })
                 },
                 cx,
@@ -379,89 +435,12 @@ fn profile_rows(
                 (profile.audio, audio_label(profile.audio)),
                 move |view, value, window, cx| {
                     view.edit_settings(window, cx, |settings| {
-                        access(&mut settings.media).audio = value;
+                        preset.profile_mut(&mut settings.media).audio = value;
                     })
                 },
                 cx,
             )
             .into_any_element(),
-        ),
-        (
-            Card::PlaybackQuality,
-            LIVE_QUALITY,
-            "",
-            choice(
-                ("live-quality", preset_id),
-                LIVE_QUALITY,
-                std::iter::once(LiveQualityPreference::Automatic)
-                    .chain(LiveQuality::ALL.iter().copied().map(LiveQualityPreference::Fixed))
-                    .map(|value| (value, value.label())),
-                (profile.live, profile.live.label()),
-                move |view, value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        access(&mut settings.media).live = value;
-                    })
-                },
-                cx,
-            )
-            .into_any_element(),
-        ),
-        (
-            Card::PlaybackQuality,
-            CODEC_ORDER,
-            "优先使用排在前面的视频编码",
-            div()
-                .id(("codec-order", preset_id))
-                .flex()
-                .flex_col()
-                .w(SELECT_WIDTH)
-                .max_w_full()
-                .children(profile.codecs.iter().enumerate().map(|(index, &codec)| {
-                    let size = profile.codecs.len();
-                    div()
-                        .id(("codec", index))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .h(rems(24. / 14.))
-                        .when(index > 0, |row| row.border_t_1().border_color(control_border(cx)))
-                        .child(
-                            div()
-                                .w_4()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child((index + 1).to_string()),
-                        )
-                        .child(div().flex_1().text_sm().child(codec.label()))
-                        .children(
-                            [(-1, IconName::ArrowUp, "上移"), (1, IconName::ArrowDown, "下移")].map(
-                                |(step, icon, label)| {
-                                    let target =
-                                        index.checked_add_signed(step).filter(|&target| target < size);
-                                    let action = format!("{label} {}", codec.label());
-                                    Button::new(label)
-                                        .ghost()
-                                        .icon(icon)
-                                        .size(rems(22. / 14.))
-                                        .disabled(target.is_none())
-                                        .tooltip(action.clone())
-                                        .accessibility_label(action)
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            if let Some(target) = target {
-                                                view.edit_settings(window, cx, |settings| {
-                                                    access(&mut settings.media)
-                                                        .codecs
-                                                        .swap(index, target)
-                                                });
-                                            }
-                                        }))
-                                },
-                            ),
-                        )
-                }))
-                .into_any_element(),
         ),
     ]
 }
@@ -476,5 +455,116 @@ fn audio_label(preference: AudioQualityPreference) -> String {
         }
         Some(quality) => quality.label().to_owned(),
         None => code.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_summary_uses_the_edited_profiles_codec_and_shared_decoder() {
+        let mut prefs = MediaPrefs::default();
+        StreamPreset::Cellular.profile_mut(&mut prefs).codecs =
+            vec![Codec::Av1, Codec::Hevc, Codec::Avc];
+        assert_eq!(StreamPreset::Cellular.summary(&prefs), "AV1 优先 · 自动硬解");
+        assert_eq!(StreamPreset::Regular.summary(&prefs), "AVC 兼容 · 自动硬解");
+        prefs.hardware = HardwareDecode::Off;
+        assert_eq!(StreamPreset::Cellular.summary(&prefs), "AV1 优先 · 软件解码");
+        assert!(matches_quality(ENGINE, "av1"));
+        assert!(matches_quality(ENGINE, "硬件解码"));
+        assert!(!matches_quality(ENGINE, "音视频同步"));
+    }
+
+    #[test]
+    fn help_reflects_saved_order_until_a_preset_is_selected() {
+        let mut profile = StreamPrefs {
+            codecs: vec![Codec::Av1, Codec::Avc, Codec::Hevc],
+            ..StreamPrefs::default()
+        };
+        assert!(codec_help(&profile).contains("AV1 → AVC → HEVC"));
+        profile.codecs = Codec::Hevc.preference_order().to_vec();
+        assert!(codec_help(&profile).contains("HEVC → AVC → AV1"));
+        assert!(!matches_quality(ENGINE, "常规网络"));
+        assert!(matches_quality(ENGINE, "首选编码顺序"));
+    }
+
+    #[test]
+    fn hidden_profile_selector_never_edits_a_stale_network_preset() {
+        use StreamPreset::{Cellular, Regular};
+        assert_eq!(StreamPreset::for_network(NetworkProfile::Regular, Cellular), Regular);
+        assert_eq!(StreamPreset::for_network(NetworkProfile::Cellular, Regular), Cellular);
+        let automatic = StreamPreset::for_network(NetworkProfile::Automatic, Cellular);
+        assert_eq!(
+            automatic,
+            if cfg!(target_os = "linux") {
+                Cellular
+            } else {
+                Regular
+            }
+        );
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod interaction_tests {
+    use super::*;
+    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
+
+    #[derive(Default)]
+    struct Buffers(MediaPrefs);
+
+    impl Render for Buffers {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let reset = buffer_reset(
+                &self.0,
+                cx.listener(|view, _, _, cx| {
+                    view.0.reset_buffers();
+                    cx.notify();
+                }),
+            );
+            div().w(px(720.)).child(section(
+                BUFFERING,
+                Some(reset.into_any_element()),
+                [SettingRow::new(VOD_BUFFER.title, div()).render(cx)],
+                cx,
+            ))
+        }
+    }
+
+    #[test]
+    fn buffer_reset_only_appears_for_changes_and_leaves_decoder_and_codec_intact() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let buffers = app.update(|cx| cx.new(|_| Buffers::default()));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(buffers.clone(), window, cx));
+        cx.run_until_parked();
+        let row = cx.debug_bounds(VOD_BUFFER.title).unwrap();
+        assert!(cx.debug_bounds(RESET_BUFFERS).is_none());
+        for live in [true, false] {
+            buffers.update(cx, |view, cx| {
+                view.0.hardware = HardwareDecode::Off;
+                view.0.regular.codecs = Codec::Av1.preference_order().to_vec();
+                if live {
+                    view.0.live_buffer.seconds += 1;
+                } else {
+                    view.0.vod_buffer.mib += 8;
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds(VOD_BUFFER.title).unwrap(), row);
+            let reset = cx.debug_bounds(RESET_BUFFERS).unwrap();
+            cx.simulate_click(reset.center(), Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(RESET_BUFFERS).is_none());
+            cx.read(|cx| {
+                let prefs = &buffers.read(cx).0;
+                assert_eq!(prefs.vod_buffer, Buffer::VOD);
+                assert_eq!(prefs.live_buffer, Buffer::LIVE);
+                assert_eq!(prefs.hardware, HardwareDecode::Off);
+                assert_eq!(prefs.regular.codecs, Codec::Av1.preference_order());
+            });
+        }
     }
 }

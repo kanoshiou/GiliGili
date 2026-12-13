@@ -722,16 +722,20 @@ fn status_panel(
 pub enum DialogSize {
     Small,
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    Uninstall,
     Large,
 }
 
 impl DialogSize {
+    const PADDING: f32 = 24.;
+
+    pub fn content_width(self, window: &Window) -> f32 {
+        (f32::from(self.width(window)) - Self::PADDING * 2.).max(0.)
+    }
+
     fn width(self, window: &Window) -> Pixels {
         let width = match self {
             Self::Small => 420.,
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Self::Uninstall => 440.,
             Self::Large => 720.,
         };
         px(width).min((window.viewport_size().width - px(48.)).max(px(1.)))
@@ -739,7 +743,7 @@ impl DialogSize {
 }
 
 fn dialog_surface<E: Styled>(surface: E) -> E {
-    surface.p(px(24.)).rounded(px(6.)).border_1()
+    surface.p(px(DialogSize::PADDING)).rounded(px(6.)).border_1()
 }
 
 pub fn dialog(dialog: Dialog, window: &Window, size: DialogSize) -> Dialog {

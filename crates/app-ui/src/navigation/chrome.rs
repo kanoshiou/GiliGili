@@ -32,7 +32,7 @@ pub(crate) use theater::TheaterView;
 pub(crate) use titlebar::TOP_HEIGHT;
 pub(crate) use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab};
 
-use super::{Destination, PrimaryNavigationPosition, SidebarSlot};
+use super::{Destination, PrimaryNavigationPosition};
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
 use ui_core::accounts::AccountChanges;
@@ -273,20 +273,8 @@ impl MainView {
         let scale = self.settings.scale();
         let horizontal_inset = (Sidebar::rail_width(scale) - SIDEBAR_BUTTON_SIZE * scale) / 2.;
         let SidebarLayout { width, label_reveal, resizable } = layout;
-        let destinations = self
-            .settings
-            .navigation
-            .destinations
-            .iter()
-            .filter(|entry| entry.visible)
-            .map(|entry| entry.item);
         let main = self.settings.navigation.primary_destinations();
-        let tools = destinations
-            .clone()
-            .filter(|destination| destination.sidebar_slot() == SidebarSlot::Utilities)
-            .chain(
-                destinations.filter(|destination| destination.sidebar_slot() == SidebarSlot::Profile),
-            );
+        let tools = self.settings.navigation.sidebar_tools();
         let sidebar =
             div()
                 .flex()

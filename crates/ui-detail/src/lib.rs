@@ -862,7 +862,6 @@ impl DetailView {
                 };
                 Some((bvid, cid))
             });
-        let guest_1080 = self.media_prefs.guest_1080;
         let handle = window.window_handle();
         self.metadata_request = Some(cx.spawn(async move |view, cx| {
             let executor = cx.background_executor().clone();
@@ -884,7 +883,6 @@ impl DetailView {
                                 episode: None,
                                 episode_restriction: None,
                                 account: account.clone(),
-                                guest_1080,
                                 translation: None,
                             },
                             api.clone(),
@@ -1219,7 +1217,6 @@ impl DetailView {
                                 cid: selected_cid,
                                 episode,
                                 episode_restriction,
-                                guest_1080: prefs.guest_1080,
                                 translation: translation
                                     .filter(|(uid, _)| *uid == account.uid)
                                     .map(|(_, language)| language),

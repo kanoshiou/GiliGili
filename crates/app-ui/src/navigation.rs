@@ -28,8 +28,7 @@ pub(crate) use inactive::InactiveRoute;
 pub(crate) use returning::PlaybackReturn;
 pub(crate) use snapshots::{PageSnapshot, PageSnapshotCache};
 pub(crate) use ui_core::navigation::{
-    Destination, HomeTab, Library, MessageTab, MineTab, Page, PrimaryNavigationPosition, SidebarSlot,
-    VisitKey,
+    Destination, HomeTab, Library, MessageTab, MineTab, Page, PrimaryNavigationPosition, VisitKey,
 };
 
 use ui_kit::ui::ImageClaimScope;
@@ -229,6 +228,7 @@ pub struct History {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Subpage {
+    Settings(ui_settings::SettingsDetail),
     Browse(crate::browse_nav::BrowseSubpage),
     Search(app_core::search::Category),
     Dynamics(crate::dynamics_view::FeedTab),
@@ -239,6 +239,7 @@ pub(crate) enum Subpage {
 impl Subpage {
     fn belongs_to(&self, route: &Route) -> bool {
         match (self, route) {
+            (Self::Settings(_), Route::List(Page::Settings(_), _)) => true,
             (Self::Browse(tab), Route::List(page, _)) => *page == tab.page(),
             (Self::Search(_), Route::List(Page::Section(Destination::Search), _)) => true,
             (Self::Mine(tab), Route::List(Page::Mine(page), _)) => *page == tab.page(),
@@ -669,6 +670,27 @@ mod tests {
         history.push(home(HomeTab::Recommend));
         assert_tab(&history, 0);
         assert!(history.route_at_offset(1).is_none());
+    }
+
+    #[test]
+    fn settings_details_share_the_parent_view_and_follow_history() {
+        let page = Page::Settings(ui_core::navigation::SettingsSection::Playback);
+        let root = PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+        let mut history = History::new(root.clone());
+        let detail = Subpage::Settings(ui_settings::SettingsDetail::Engine);
+        assert!(detail.belongs_to(&root));
+        assert!(!detail.belongs_to(&PageState::list(
+            Page::Mine(MineTab::Blacklist),
+            ScrollHandle::new(),
+            PageContent::Plain
+        )));
+        history.push_at(root.clone(), Some(detail.clone()));
+        assert!(history.travel(-1));
+        assert!(history.subpage().is_none());
+        assert!(history.current().same_view(&root));
+        assert!(history.travel(1));
+        assert!(history.subpage() == Some(detail));
+        assert!(history.current().same_view(&root));
     }
 
     #[test]

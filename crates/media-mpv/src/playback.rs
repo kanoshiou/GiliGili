@@ -23,7 +23,7 @@ use libmpv2::{
 use media_core::{
     playback::{
         AudioGate, Backend, Command, Mode, Options, Phase, Player, Reporter, StartupStage, StartupTrace,
-        Status, SubtitleFile, Updates, VideoSync,
+        Status, SubtitleFile, Updates,
         stream::{PositionSample, Retry, START_TIMEOUT, StreamError, StreamEvent, StreamState},
     },
     source::{AudioCandidates, LocalTracks, MediaCandidate, Source, TrackVolume},
@@ -428,11 +428,7 @@ fn run(
         init.set_property("user-agent", user_agent)?;
         init.set_option("volume-max", f64::from(output.volume.limit))?;
         init.set_property("volume", f64::from(output.volume.level))?;
-        let sync = match output.sync {
-            VideoSync::Audio => "audio",
-            VideoSync::Desync => "desync",
-        };
-        init.set_property("video-sync", sync)?;
+        init.set_property("video-sync", "audio")?;
         #[cfg(target_os = "macos")]
         if !audio_only {
             init.set_option("video-timing-offset", VIDEO_RENDER_LEAD.as_secs_f64())?;

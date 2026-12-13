@@ -4,9 +4,9 @@ use std::io;
 
 use app_core::backup::{UninstallData, UninstallScope};
 use gpui_kit::{
-    App, Div, FocusHandle, WeakEntity, Window,
+    App, Div, Context, Entity, WeakEntity, Window,
     component::{
-        ActiveTheme, Disableable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
     },
@@ -20,49 +20,23 @@ use super::updates::AppUpdate;
 use crate::{
     local_data,
     ui::{
-        self, DialogSize,
-        settings::{CONTROL_RADIUS, control_border, hint},
+        self,
+        settings::{section, hint},
     },
 };
 
 pub(super) const TITLE: &str = "卸载 GiliGili";
 pub(super) const BUTTON_LABEL: &str = "卸载应用";
 
-pub(super) fn description(removal: Removal) -> &'static str {
-    match removal {
-        Removal::Trash => "将应用移至废纸篓，可选择清理本地数据",
-        Removal::Reveal => "在访达中定位应用以手动移除，并可选择清理本地数据",
-        Removal::Installer => "启动 Windows 卸载程序，可选择清理本地数据",
-        Removal::Package => "由 Windows 移除当前用户的应用包，可选择清理本地数据",
-        Removal::AppImage => "定位 AppImage，可清理本地数据和本应用创建的桌面关联",
-    }
-}
-
-pub(super) fn button(target: Target, cx: &App) -> Button {
-    Button::new("uninstall-app")
-        .danger()
-        .outline()
-        .small()
-        .label(BUTTON_LABEL)
-        .disabled(busy(cx))
-        .on_click(move |_, window, cx| {
-            if !busy(cx) {
-                open(target.clone(), window, cx);
-            }
-        })
-}
-
 fn busy(cx: &App) -> bool {
     DataWork::busy(cx) || AppUpdate::installing(cx)
 }
 
-struct Dialog {
+pub(super) struct Uninstall {
     target: Target,
     scope: UninstallScope,
     sizes: Option<Sizes>,
     handoff: Handoff,
-    cancel: FocusHandle,
-    submit: FocusHandle,
 }
 
 struct Sizes {
@@ -76,15 +50,12 @@ enum Handoff {
     Failed(String),
 }
 
-fn open(target: Target, window: &mut Window, cx: &mut App) {
-    let cancel = cx.focus_handle().tab_stop(true);
-    let state = cx.new(|cx| Dialog {
+pub(super) fn load(target: Target, cx: &mut App) -> Entity<Uninstall> {
+    let state = cx.new(|_| Uninstall {
         target,
         scope: UninstallScope::default(),
         sizes: None,
         handoff: Handoff::Ready,
-        cancel: cancel.clone(),
-        submit: cx.focus_handle().tab_stop(true),
     });
     let loading = state.downgrade();
     let local = local_data(cx);
@@ -103,13 +74,21 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
     })
     .detach();
 
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let model = state.read(cx);
-        let starting = matches!(model.handoff, Handoff::Starting);
+    state
+}
+
+impl Uninstall {
+    pub(super) fn starting(&self) -> bool {
+        matches!(self.handoff, Handoff::Starting)
+    }
+}
+
+impl Render for Uninstall {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = &*self;
+        let starting = model.starting();
+        let state = cx.entity();
         let submit = state.downgrade();
-        let keyboard_submit = submit.clone();
-        let submit_focus = model.submit.clone();
-        let cancel_focus = model.cancel.clone();
         let (intro, action, removal_label) = match model.target.removal() {
             Removal::Trash => (
                 format!("退出后将 {} 移至废纸篓，并清理勾选的数据。", model.target.name()),
@@ -183,79 +162,38 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
                 ),
             ]
         };
-        let dialog = ui::dialog(dialog, window, DialogSize::Uninstall)
-            .title(TITLE)
-            .close_button(!starting)
-            .overlay_closable(false)
-            .keyboard(!starting)
-            .on_ok(move |_, window, cx| {
-                if submit_focus.is_focused(window) {
-                    start(&keyboard_submit, cx);
-                }
-                cancel_focus.is_focused(window)
-            })
-            .child(div().text_sm().child(intro));
-        let dialog = dialog
-            .child(
-                div()
-                    .mt_3()
-                    .rounded(CONTROL_RADIUS)
-                    .border_1()
-                    .border_color(control_border(cx))
-                    .children(options.into_iter().enumerate().map(|(index, row)| {
-                        row.when(index > 0, |row| {
-                            row.border_t_1().border_color(control_border(cx))
-                        })
-                    })),
-            );
-        let note = div()
-            .min_h(px(33.))
-            .pt_2()
-            .when(model.scope.configuration, |note| {
-                note.child(hint("清理后无法恢复，可在「数据」页先导出 ZIP 备份。", cx))
-            });
-        dialog
-            .child(
-                note
-                    .when(busy(cx), |note| {
-                        note.child(hint("请等待更新或数据操作完成后再卸载。", cx))
-                    })
-                    .when_some(
-                        match &model.handoff {
-                            Handoff::Failed(error) => Some(error),
-                            _ => None,
-                        },
-                        |note, error| {
-                            note.child(hint(error.clone(), cx).text_color(cx.theme().danger))
-                        },
-                    ),
-            )
-            .footer(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("cancel-uninstall")
-                            .label("取消")
-                            .track_focus(&model.cancel)
-                            .disabled(starting)
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("confirm-uninstall")
-                            .danger()
-                            .track_focus(&model.submit)
-                            .label(if starting { "正在准备" } else { action })
-                            .disabled(starting || busy(cx))
-                            .on_click(move |_, _, cx| start(&submit, cx)),
-                    ),
-            )
-    });
-    window.defer(cx, move |window, cx| window.focus(&cancel, cx));
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_sm().child(intro))
+            .child(section("移除内容", None, options, cx));
+        let note = div().min_h(px(33.)).pt_2().when(model.scope.configuration, |note| {
+            note.child(hint("清理后无法恢复，可在「数据」页先导出 ZIP 备份。", cx))
+        });
+        page.child(
+            note.when(busy(cx), |note| note.child(hint("请等待更新或数据操作完成后再卸载。", cx)))
+                .when_some(
+                    match &model.handoff {
+                        Handoff::Failed(error) => Some(error),
+                        _ => None,
+                    },
+                    |note, error| note.child(hint(error.clone(), cx).text_color(cx.theme().danger)),
+                ),
+        )
+        .child(
+            div().flex().justify_end().child(
+                Button::new("confirm-uninstall")
+                    .danger()
+                    .label(if starting { "正在准备" } else { action })
+                    .disabled(starting || busy(cx))
+                    .on_click(move |_, _, cx| start(&submit, cx)),
+            ),
+        )
+    }
 }
 
-fn start(state: &WeakEntity<Dialog>, cx: &mut App) {
+fn start(state: &WeakEntity<Uninstall>, cx: &mut App) {
     let _ = state.update(cx, |model, cx| {
         if busy(cx) || matches!(model.handoff, Handoff::Starting) {
             return;

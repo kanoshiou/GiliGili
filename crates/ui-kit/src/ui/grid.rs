@@ -147,34 +147,25 @@ impl CardGrid {
 struct GridFit {
     minimum: u16,
     scale: f32,
-    wide: bool,
 }
 
 const BROWSE_COLUMN_HYSTERESIS: f32 = 28.;
 
 impl GridFit {
     fn new(minimum: u16, settings: &Settings) -> Self {
-        Self {
-            minimum,
-            scale: settings.scale(),
-            wide: settings.wide_layout,
-        }
+        Self { minimum, scale: settings.scale() }
     }
 
     fn layout(self, width: f32, previous: Option<u16>) -> CardGrid {
         let gap = CARD_GAP * self.scale;
-        let columns = if self.wide {
-            let stride = f32::from(self.minimum) * self.scale + gap;
-            let columns = ((width + gap) / stride).floor().clamp(1., f32::from(u16::MAX)) as u16;
-            if previous.is_some_and(|count| count > columns)
-                && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
-            {
-                columns + 1
-            } else {
-                columns
-            }
+        let stride = f32::from(self.minimum) * self.scale + gap;
+        let columns = ((width + gap) / stride).floor().clamp(1., f32::from(u16::MAX)) as u16;
+        let columns = if previous.is_some_and(|count| count > columns)
+            && width > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
+        {
+            columns + 1
         } else {
-            1
+            columns
         };
         CardGrid::fit(width, gap, columns)
     }
@@ -323,6 +314,24 @@ mod tests {
     }
 
     #[test]
+    fn density_reflows_browsing_and_search_together() {
+        use ui_core::preferences::CardDensity;
+
+        let mut settings = Settings::default();
+        let mut columns = BrowseColumns::default();
+        for (density, browse, search) in [
+            (CardDensity::Compact, 6, 5),
+            (CardDensity::Standard, 5, 4),
+            (CardDensity::Spacious, 4, 3),
+        ] {
+            settings.set_card_density(density);
+            assert_eq!(columns.layout(1280., &settings).columns, browse);
+            assert_eq!(CardGrid::list(1280., &settings).columns, search);
+            assert_eq!(CardGrid::list(240., &settings).columns, 1);
+        }
+    }
+
+    #[test]
     fn browse_columns_reset_when_fit_settings_change() {
         let mut settings = Settings::default();
         let mut columns = BrowseColumns::default();
@@ -337,10 +346,8 @@ mod tests {
         assert_eq!(columns.layout(1423., &settings).columns, 4);
         assert_eq!(columns.layout(1422., &settings).columns, 3);
         assert_eq!(columns.layout(1464., &settings).columns, 4);
-        settings.wide_layout = false;
-        assert_eq!(columns.layout(1464., &settings).columns, 1);
-        settings.wide_layout = true;
-        assert_eq!(columns.layout(1450., &settings).columns, 3);
+        assert_eq!(columns.layout(320., &settings).columns, 1);
+        assert_eq!(columns.layout(1464., &settings).columns, 4);
     }
 }
 

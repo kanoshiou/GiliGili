@@ -10,7 +10,7 @@ use std::{
 };
 
 use media_core::{
-    playback::{Backend, Buffer, HardwareDecode, Mode, Options, OutputOptions, Phase, Start, VideoSync},
+    playback::{Backend, Buffer, HardwareDecode, Mode, Options, OutputOptions, Phase, Start},
     source::{AudioCandidates, Media, MediaCandidate, Source},
 };
 use media_mpv::MpvBackend;
@@ -58,7 +58,6 @@ fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()
                 output: OutputOptions {
                     hardware: HardwareDecode::Off,
                     super_resolution: Default::default(),
-                    sync: VideoSync::Audio,
                     buffer: Buffer::VOD,
                     volume: Default::default(),
                 },

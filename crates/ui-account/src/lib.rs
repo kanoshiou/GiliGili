@@ -1,4 +1,5 @@
 mod login;
+pub mod privacy;
 
 use std::{
     collections::BTreeMap,
@@ -8,7 +9,7 @@ use std::{
 
 use app_core::{
     Application, RequestError,
-    accounts::{Account, Accounts, Buvid, Identity, LoginMethod, LoginTarget, Purpose},
+    accounts::{Account, Accounts, Buvid, Identity, LoginTarget, Purpose},
     snapshots,
     space::account::{Membership, MembershipTier, ProfileSummary},
 };
@@ -37,7 +38,7 @@ use ui_core::{
 };
 use ui_kit::ui::{
     self, DialogSize, Palette,
-    settings::{SECTION_GAP, SettingRow, SettingsChoice, hint, row_inset, section},
+    settings::{Entry, detail_entry, child_rows, SECTION_GAP, SettingsChoice, hint, row_inset, section},
 };
 
 use login::LoginIntent;
@@ -72,6 +73,30 @@ impl SavedAccounts {
         Purpose::ALL
             .into_iter()
             .map(|purpose| (purpose, self.selected(purpose)))
+    }
+
+    fn scenario_summary(&self) -> String {
+        let main = self.selected(Purpose::Main);
+        if main == Identity::Guest {
+            return "尚未设置主账号".into();
+        }
+        let mut overrides = self.assignments().filter(|(_, id)| *id != main);
+        let Some((purpose, id)) = overrides.next() else {
+            return "全部跟随主账号".into();
+        };
+        let count = 1 + overrides.count();
+        if count > 1 {
+            return format!("{count} 个场景未跟随主账号");
+        }
+        let label = match purpose {
+            Purpose::Playback => "取流",
+            _ => purpose.label(),
+        };
+        if id == Identity::Guest && purpose != Purpose::Recommendations {
+            format!("{label}未指定")
+        } else {
+            format!("{label}使用 {}", self.label(id))
+        }
     }
 
     pub fn label(&self, identity: Identity) -> String {
@@ -337,6 +362,7 @@ struct AccountProfile {
 pub struct AccountView {
     saved: Result<SavedAccounts, String>,
     profiles: BTreeMap<NonZeroU64, AccountProfile>,
+    scenarios_open: bool,
     profiles_revision: u64,
     palette: Palette,
     row_notice: Option<(NonZeroU64, String, bool)>,
@@ -352,6 +378,7 @@ impl AccountView {
         let mut view = Self {
             saved: Self::read_saved(cx),
             profiles: BTreeMap::new(),
+            scenarios_open: false,
             profiles_revision: Self::profiles_revision(cx),
             palette: Palette::current(window, cx),
             row_notice: None,
@@ -712,29 +739,19 @@ impl AccountView {
 
     fn account_row(
         &self,
-        account: Option<&Account>,
+        account: &Account,
         main: Identity,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let identity = account.map_or(Identity::Guest, |account| Identity::Saved(account.mid));
+        let identity = Identity::Saved(account.mid);
         let summary = self.summary(identity);
         let url = summary.and_then(|summary| summary.avatar.as_ref());
-        let name = account.map_or(ANONYMOUS, |account| account.name.as_str()).to_owned();
-        let details = match account {
-            Some(account) => {
-                let uid = account.mid;
-                let session = match account.method {
-                    LoginMethod::App => "App 会话",
-                    LoginMethod::Cookie => "Web 会话",
-                };
-                match summary.and_then(|profile| profile.level) {
-                    Some(level) => format!("UID {uid} · Lv.{level} · {session}"),
-                    None => format!("UID {uid} · {session}"),
-                }
-            }
-            None => "未登录 · 浏览公开内容".to_owned(),
-        };
+        let membership = membership_label(membership_status(summary));
+        let level = summary
+            .and_then(|profile| profile.level)
+            .map_or_else(String::new, |level| format!(" · Lv.{level}"));
+        let details = format!("UID {}{level} · {membership}", account.mid);
         let busy = self.pending.is_some();
         let weak = cx.weak_entity();
         let more = Button::new("account-actions")
@@ -744,16 +761,13 @@ impl AccountView {
             .tooltip("账号操作")
             .accessibility_label("账号操作")
             .dropdown_menu_with_anchor(Anchor::TopRight, {
-                let account = account.cloned();
+                let account = account.clone();
                 move |menu, _, _| {
                     let device = weak.clone();
                     let menu =
                         menu.item(PopupMenuItem::new("设备标识").on_click(move |_, window, cx| {
                             let _ = device.update(cx, |view, cx| view.edit_device(identity, window, cx));
                         }));
-                    let Some(account) = account.as_ref() else {
-                        return menu;
-                    };
                     let menu = if main != identity {
                         let promote = weak.clone();
                         menu.item(PopupMenuItem::new("设为主账号").on_click(move |_, _, cx| {
@@ -817,12 +831,16 @@ impl AccountView {
                                 div()
                                     .min_w_0()
                                     .flex()
-                                    .flex_col()
-                                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
-                                    .child(hint(details, cx).truncate())
-                                    .children(account.map(|_| {
-                                        hint(membership_label(membership_status(summary)), cx).truncate()
-                                    })),
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x_3()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(account.name.clone()),
+                                    )
+                                    .child(hint(details, cx).truncate()),
                             ),
                     )
                     .child(
@@ -832,26 +850,22 @@ impl AccountView {
                             .gap_2()
                             .flex_none()
                             .children(
-                                (account.is_some() && identity == main)
+                                (identity == main)
                                     .then(|| ui::badge(palette, "主账号", Some(palette.info), true)),
                             )
                             .child(more),
                     ),
             )
-            .children(
-                account
-                    .and_then(|account| {
-                        self.row_notice.as_ref().filter(|(uid, _, _)| *uid == account.mid)
-                    })
-                    .map(|(_, text, error)| {
-                        ui::badge(
-                            palette,
-                            text.clone(),
-                            Some(if *error { palette.danger } else { palette.success }),
-                            true,
-                        )
-                    }),
-            )
+            .children(self.row_notice.as_ref().filter(|(uid, _, _)| *uid == account.mid).map(
+                |(_, text, error)| {
+                    ui::badge(
+                        palette,
+                        text.clone(),
+                        Some(if *error { palette.danger } else { palette.success }),
+                        true,
+                    )
+                },
+            ))
             .when(self.device == Some(identity), |row| {
                 row.child(
                     div()
@@ -928,47 +942,94 @@ impl Render for AccountView {
                     .child(div().text_size(rems(12. / 14.)).child("添加账号"))
                     .disabled(self.pending.is_some())
                     .on_click(|_, window, cx| open_add_account(window, cx));
-                let account_rows = accounts.iter().map(Some).chain([None]).map(|account| {
-                    let id = account.map_or_else(
-                        || ElementId::from("guest-account"),
-                        |account| ("saved-account", account.mid.get()).into(),
-                    );
-                    div().id(id).child(self.account_row(account, main, palette, cx))
+                if accounts.is_empty() {
+                    return root.child(section(
+                        "账号管理",
+                        Some(add_account.into_any_element()),
+                        [row_inset().child(hint("添加账号后可分场景指定账号", cx))],
+                        cx,
+                    ));
+                }
+                let account_rows = accounts.iter().map(|account| {
+                    div()
+                        .id(("saved-account", account.mid.get()))
+                        .child(self.account_row(account, main, palette, cx))
+                        .into_any_element()
                 });
-                let options = std::iter::once(AccountOption {
-                    identity: Identity::Guest,
-                    name: ANONYMOUS.into(),
-                    avatar_url: None,
-                    membership: None,
-                    palette,
-                })
-                .chain(accounts.iter().map(|account| {
-                    let identity = Identity::Saved(account.mid);
-                    AccountOption {
-                        identity,
-                        name: account.name.clone().into(),
-                        avatar_url: self.summary(identity).and_then(|profile| profile.avatar.clone()),
-                        membership: Some(membership_label(membership_status(self.summary(identity)))),
-                        palette,
-                    }
-                }))
-                .collect::<Vec<_>>();
-                let purposes = snapshot.assignments().map(|(purpose, current)| {
-                    SettingRow::new(
-                        purpose.label(),
-                        self.purpose_picker(
-                            purpose,
-                            snapshot.label(current),
-                            options.clone(),
-                            current,
-                            cx,
-                        ),
+                let entry = detail_entry(
+                    "分场景指定账号",
+                    hint(snapshot.scenario_summary(), cx).truncate(),
+                    Entry::Disclosure(self.scenarios_open),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.scenarios_open = !view.scenarios_open;
+                    cx.notify();
+                }));
+                let scenarios = div().child(entry).when(self.scenarios_open, |group| {
+                    let options = accounts
+                        .iter()
+                        .map(|account| {
+                            let identity = Identity::Saved(account.mid);
+                            AccountOption {
+                                identity,
+                                name: account.name.clone().into(),
+                                avatar_url: self
+                                    .summary(identity)
+                                    .and_then(|profile| profile.avatar.clone()),
+                                membership: Some(membership_label(membership_status(
+                                    self.summary(identity),
+                                ))),
+                                palette,
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let purposes = snapshot
+                        .assignments()
+                        .filter(|(purpose, _)| *purpose != Purpose::Main)
+                        .map(|(purpose, current)| {
+                            let mut options = options.clone();
+                            if purpose == Purpose::Recommendations {
+                                options.push(AccountOption {
+                                    identity: Identity::Guest,
+                                    name: ANONYMOUS.into(),
+                                    avatar_url: None,
+                                    membership: None,
+                                    palette,
+                                });
+                            }
+
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .min_w(rems(13.))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_sm().child(purpose.label()))
+                                .child(self.purpose_picker(
+                                    purpose,
+                                    if current == Identity::Guest && purpose != Purpose::Recommendations
+                                    {
+                                        "未指定".into()
+                                    } else {
+                                        snapshot.label(current)
+                                    },
+                                    options,
+                                    current,
+                                    cx,
+                                ))
+                                .child(hint(purpose.description(), cx))
+                        });
+                    group.child(
+                        child_rows(cx).child(row_inset().flex().flex_wrap().gap_3().children(purposes)),
                     )
-                    .description(Some(purpose.description().into_any_element()))
-                    .render(cx)
                 });
-                root.child(section("已保存账号", Some(add_account.into_any_element()), account_rows, cx))
-                    .child(section("账号用途", None, purposes, cx))
+                root.child(section(
+                    "账号管理",
+                    Some(add_account.into_any_element()),
+                    account_rows.chain([scenarios.into_any_element()]),
+                    cx,
+                ))
             }
             Err(error) => {
                 root.child(ui::status(palette, ui::Notice::Error, "无法读取账号", Some(error)))
@@ -999,6 +1060,21 @@ mod tests {
     use ui_core::snapshot::fixtures::Snapshots;
 
     use super::*;
+
+    #[test]
+    fn scenario_summary_only_names_overrides() {
+        let mut saved = SavedAccounts {
+            accounts: vec![],
+            assignments: [Identity::Saved(NonZeroU64::MIN); Purpose::ALL.len()],
+        };
+        assert_eq!(saved.scenario_summary(), "全部跟随主账号");
+        saved.assignments[Purpose::Playback.index()] = Identity::Saved(NonZeroU64::new(2).unwrap());
+        assert_eq!(saved.scenario_summary(), "取流使用 UID 2");
+        saved.assignments[Purpose::Recommendations.index()] = Identity::Guest;
+        assert_eq!(saved.scenario_summary(), "2 个场景未跟随主账号");
+        saved.assignments[Purpose::History.index()] = Identity::Guest;
+        assert_eq!(saved.scenario_summary(), "3 个场景未跟随主账号");
+    }
 
     fn summary() -> ProfileSummary {
         ProfileSummary {

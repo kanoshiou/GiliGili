@@ -1,16 +1,16 @@
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, IntoElement, SharedString, Window,
+    App, Context, Div, ElementId, Entity, Focusable, IntoElement, SharedString, Subscription, Window,
     assets::IconName,
-    base::input::InputState,
+    base::input::{InputEvent, InputState},
     component::{
-        ActiveTheme, Disableable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
         switch::Switch,
     },
     div,
     prelude::*,
-    rems,
+    rems, rgb, transparent_black,
 };
 
 use crate::{
@@ -19,15 +19,37 @@ use crate::{
     ui::{
         self, Palette,
         settings::{
-            CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, action_flow, control_border, hint, inset_input,
-            settings_switch,
+            CONTROL_HEIGHT, CONTROL_RADIUS, SettingRow, RowLayout, action_flow, control_border, hint,
+            inset_input, settings_switch,
         },
     },
 };
 
-pub(super) use ui_kit::ui::settings::{
-    Choice, SELECT_WIDTH, choice, segmented_control, segmented_control_with_clicks,
-};
+pub(super) use ui_kit::ui::settings::{SELECT_WIDTH, choice, segmented_control};
+
+pub(super) fn divided_rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
+            div()
+                .min_w_0()
+                .when(index > 0, |item| item.border_t_1().border_color(control_border(cx)))
+                .child(row)
+        }))
+}
+
+pub(super) fn disclosure_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    expanded: bool,
+) -> Button {
+    Button::new(id)
+        .small()
+        .ghost()
+        .label(label)
+        .aria_expanded(expanded)
+        .icon(ui::settings::disclosure_icon(expanded))
+}
 
 pub(super) fn toggle_group() -> Div {
     action_flow().min_w_0().max_w_full().justify_end().gap_1()
@@ -43,26 +65,181 @@ pub(super) fn toggle_chip(
     ui::chip(id, label, selected, palette)
         .secondary()
         .outline()
+        .rounded(gpui_kit::px(ui::settings::CONTROL_RADIUS_PX))
         .h(CONTROL_HEIGHT)
         .flex_none()
         .accessibility_label(accessible_label)
         .toggled(selected)
-        .when(selected, |button| button.icon(IconName::Check))
+        .when(selected, |button| {
+            button
+                .icon(IconName::Check)
+                .bg(rgb(palette.accent).opacity(0.14))
+                .border_color(transparent_black())
+        })
+}
+
+pub(super) fn removable_chip(id: impl Into<ElementId>, label: &str, accessible_label: String) -> Button {
+    Button::new(id)
+        .secondary()
+        .outline()
+        .rounded_full()
+        .small()
+        .max_w_full()
+        .child(div().min_w_0().truncate().child(label.to_owned()))
+        .child(gpui_kit::component::Icon::new(IconName::X).size(rems(12. / 14.)))
+        .accessibility_label(accessible_label)
 }
 
 pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: &App) -> Input {
     inset_input(state, cx).suffix(hint(unit, cx).pr_2())
 }
 
-pub(super) fn field(label: impl IntoElement, help: Option<&'static str>, input: Input, cx: &App) -> Div {
+fn stepper_frame(
+    id: &'static str,
+    width: gpui_kit::Rems,
+    minus: Button,
+    value: impl IntoElement,
+    plus: Button,
+    cx: &App,
+) -> Div {
+    div().flex().child(
+        div()
+            .id(id)
+            .w(width)
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(control_border(cx))
+            .rounded(CONTROL_RADIUS)
+            .bg(ui::settings::input_surface(cx))
+            .child(minus)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .border_x_1()
+                    .border_color(control_border(cx))
+                    .child(value),
+            )
+            .child(plus),
+    )
+}
+
+fn step_button(label: &'static str, name: &'static str, icon: IconName) -> Button {
+    Button::new(name)
+        .ghost()
+        .size(rems(2.))
+        .flex_none()
+        .icon(icon)
+        .tooltip(format!("{name}{label}"))
+        .accessibility_label(format!("{name}{label}"))
+}
+
+fn stepper_input(
+    state: &Entity<InputState>,
+    unit: &'static str,
+    id: &'static str,
+    busy: bool,
+    cx: &App,
+) -> Div {
+    let value = state.read(cx).value();
+    let focus = state.read(cx).focus_handle(cx);
     div()
-        .min_w_0()
         .flex()
-        .flex_col()
+        .items_center()
+        .justify_center()
         .gap_1()
-        .child(div().text_size(LABEL_SIZE).child(label))
-        .children(help.map(|help| hint(help, cx)))
-        .child(input.w_full())
+        .cursor_text()
+        .when(!busy, |row| {
+            row.on_mouse_down(gpui_kit::MouseButton::Left, move |_, window, cx| focus.focus(window, cx))
+        })
+        .child(
+            div()
+                .relative()
+                .min_w_0()
+                .h(CONTROL_HEIGHT)
+                .debug_selector(move || format!("{id}-value"))
+                .child(
+                    div()
+                        .invisible()
+                        .text_sm()
+                        .whitespace_nowrap()
+                        .px(gpui_kit::px(1.))
+                        .child(if value.is_empty() { "0".into() } else { value }),
+                )
+                .child(
+                    inset_input(state, cx)
+                        .accessibility_id(id)
+                        .absolute()
+                        .inset_0()
+                        .px_0()
+                        .text_sm()
+                        .text_center()
+                        .appearance(false)
+                        .disabled(busy),
+                ),
+        )
+        .child(hint(unit, cx).flex_none().debug_selector(move || format!("{id}-unit")))
+}
+
+pub(super) fn editable_stepper(
+    label: &'static str,
+    state: &Entity<InputState>,
+    unit: &'static str,
+    id: &'static str,
+    bounds: (bool, bool),
+    change: impl Fn(&mut SettingsView, bool, &mut Window, &mut Context<SettingsView>) + Copy + 'static,
+    cx: &Context<SettingsView>,
+) -> Div {
+    let busy = ui_core::services::DataWork::busy(cx);
+    let adjust = |increase, name, icon, at_limit| {
+        step_button(label, name, icon)
+            .disabled(busy || at_limit)
+            .on_click(cx.listener(move |view, _, window, cx| change(view, increase, window, cx)))
+    };
+    stepper_frame(
+        label,
+        rems(10.5),
+        adjust(false, "减小", IconName::Minus, bounds.0),
+        stepper_input(state, unit, id, busy, cx),
+        adjust(true, "增大", IconName::Plus, bounds.1),
+        cx,
+    )
+}
+
+pub(super) fn editor_row(
+    label: &'static str,
+    help: &'static str,
+    control: impl IntoElement,
+    error: Option<&str>,
+    cx: &App,
+) -> Div {
+    SettingRow::new(label, control)
+        .help(help)
+        .layout(RowLayout::Editor)
+        .status(error.map(|error| {
+            hint(error.to_owned(), cx)
+                .text_color(cx.theme().danger)
+                .into_any_element()
+        }))
+        .render(cx)
+}
+
+pub(super) fn commit_input(
+    input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+    change: impl Fn(&mut SettingsView) + 'static,
+    commit: impl Fn(&mut SettingsView, &mut Window, &mut Context<SettingsView>) + 'static,
+) -> Subscription {
+    cx.subscribe_in(input, window, move |view, _, event, window, cx| match event {
+        InputEvent::Change => {
+            change(view);
+            cx.notify();
+        }
+        InputEvent::PressEnter { .. } | InputEvent::Blur => commit(view, window, cx),
+        _ => {}
+    })
 }
 
 pub(super) fn segmented<T: Copy + Eq + 'static, const N: usize>(
@@ -144,38 +321,118 @@ pub(super) fn step_control(
             value.saturating_sub(step).max(minimum)
         };
         let change = change.clone();
-        Button::new(name)
-            .ghost()
-            .size(rems(2.))
-            .flex_none()
-            .icon(icon)
+        step_button(label, name, icon)
             .disabled(next == value)
-            .accessibility_label(format!("{name}{label}"))
             .on_click(cx.listener(move |view, _, window, cx| change(view, next, window, cx)))
     };
-    let control = div()
-        .id(id)
-        .w(rems(124. / 14.))
-        .flex()
-        .items_center()
-        .border_1()
-        .border_color(control_border(cx))
-        .rounded(CONTROL_RADIUS)
-        .bg(cx.theme().background)
-        .child(adjust(false, "减小", IconName::Minus))
-        .child(
+    stepper_frame(
+        id,
+        rems(124. / 14.),
+        adjust(false, "减小", IconName::Minus),
+        div()
+            .text_sm()
+            .text_center()
+            .whitespace_nowrap()
+            .line_height(rems(2.))
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(display),
+        adjust(true, "增大", IconName::Plus),
+        cx,
+    )
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use ui_kit::ui::settings::{Entry, child_rows, detail_entry};
+    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
+
+    const ENTRY_WIDTH: f32 = 600.;
+
+    struct Durations(Vec<Entity<InputState>>);
+
+    impl Render for Durations {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
-                .flex_1()
-                .min_w_0()
-                .text_sm()
-                .text_center()
-                .whitespace_nowrap()
-                .border_x_1()
-                .border_color(control_border(cx))
-                .line_height(rems(2.))
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(display),
-        )
-        .child(adjust(true, "增大", IconName::Plus));
-    div().flex().child(control)
+                .w(px(86.))
+                .children(self.0.iter().zip(["zero", "decimal"]).map(|(input, id)| {
+                    stepper_input(input, "秒", id, false, cx).debug_selector(move || id.into())
+                }))
+        }
+    }
+
+    #[test]
+    fn stepper_centers_value_and_unit_together() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let inputs = ["0", "0.25"].map(|value| {
+                cx.new(|cx| {
+                    let mut input = InputState::new(window, cx);
+                    input.set_value(value, window, cx);
+                    input
+                })
+            });
+            let view = cx.new(|_| Durations(inputs.to_vec()));
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        for (id, value_id, unit_id) in [
+            ("zero", "zero-value", "zero-unit"),
+            ("decimal", "decimal-value", "decimal-unit"),
+        ] {
+            let row = cx.debug_bounds(id).unwrap();
+            let number = cx.debug_bounds(value_id).unwrap();
+            let unit = cx.debug_bounds(unit_id).unwrap();
+            let gap = unit.left() - number.right();
+            assert!(gap >= px(0.) && gap <= px(5.), "{gap:?}");
+            assert!(((number.left() + unit.right()) / 2. - row.center().x).abs() <= px(1.));
+        }
+    }
+
+    struct Entries(bool);
+
+    impl Render for Entries {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(ENTRY_WIDTH))
+                .child(detail_entry("编码、解码与缓冲", hint("AV1 优先 · 自动硬解", cx), Entry::Page))
+                .child(
+                    detail_entry("分场景指定账号", hint("展开", cx), Entry::Disclosure(self.0))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.0 = !view.0;
+                            cx.notify();
+                        })),
+                )
+                .when(self.0, |entries| {
+                    entries.child(
+                        child_rows(cx).child(SettingRow::new("观看记录", hint("主账号", cx)).render(cx)),
+                    )
+                })
+        }
+    }
+
+    #[test]
+    fn full_row_entries_and_revealed_controls_share_the_same_inset() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let entries = app.update(|cx| cx.new(|_| Entries(false)));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(entries, window, cx));
+        cx.run_until_parked();
+        let engine = cx.debug_bounds("编码、解码与缓冲").unwrap();
+        let details = cx.debug_bounds("分场景指定账号").unwrap();
+        assert_eq!(engine.origin.x, details.origin.x);
+        assert!(engine.origin.x < px(32.));
+        assert!(details.size.width > px(400.));
+        assert!(cx.debug_bounds("观看记录").is_none());
+        cx.simulate_click(details.center(), Modifiers::default());
+        cx.run_until_parked();
+        let child = cx.debug_bounds("观看记录").unwrap();
+        assert_eq!(child.origin.x, details.origin.x);
+        let mut right_edge = details.center();
+        right_edge.x = px(ENTRY_WIDTH - 1.);
+        cx.simulate_click(right_edge, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("观看记录").is_none());
+    }
 }

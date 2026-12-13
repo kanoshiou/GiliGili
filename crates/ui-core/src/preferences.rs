@@ -50,6 +50,24 @@ impl<T: Copy + PartialEq> Placement<T> {
         }
     }
 
+    fn move_to(items: &mut [Self], source: T, target: T, editable: impl Fn(T) -> bool) {
+        if !editable(source) || !editable(target) {
+            return;
+        }
+        let position = |item| items.iter().position(|entry| entry.item == item);
+        let (Some(from), Some(to)) = (position(source), position(target)) else {
+            return;
+        };
+        let mut current = from;
+        for offset in 1..=from.abs_diff(to) {
+            let next = if from < to { from + offset } else { from - offset };
+            if editable(items[next].item) {
+                items.swap(current, next);
+                current = next;
+            }
+        }
+    }
+
     fn defaults(items: &[T]) -> Vec<Self> {
         items.iter().map(|&item| Self { item, visible: true }).collect()
     }
@@ -167,10 +185,71 @@ impl NavigationPrefs {
             self.destinations.insert(anime + 1, entry);
         }
         Placement::normalize(&mut self.home_views, &HomeTab::ALL);
+        if !self.home_views.iter().any(|entry| entry.visible)
+            && let Some(entry) = self
+                .home_views
+                .iter_mut()
+                .find(|entry| entry.item == HomeTab::default())
+        {
+            entry.visible = true;
+        }
         for entry in &mut self.destinations {
-            if entry.item == Destination::Settings {
+            if entry.item.is_fixed() {
                 entry.visible = true;
             }
+        }
+    }
+
+    pub fn editable_destinations(&self) -> impl Iterator<Item = &Placement<Destination>> {
+        let entries = self
+            .destinations
+            .iter()
+            .filter(|entry| entry.item.editable_in(self.layout));
+        entries
+            .clone()
+            .filter(|entry| entry.item.reorderable_in(self.layout))
+            .chain(entries.filter(|entry| !entry.item.reorderable_in(self.layout)))
+    }
+
+    pub fn toggle_destination(&mut self, item: Destination) {
+        if item.editable_in(self.layout)
+            && let Some(entry) = self.destinations.iter_mut().find(|entry| entry.item == item)
+        {
+            entry.visible = !entry.visible;
+        }
+    }
+
+    pub fn move_destination(&mut self, source: Destination, target: Destination) {
+        Placement::move_to(&mut self.destinations, source, target, |item| {
+            item.reorderable_in(self.layout)
+        });
+    }
+
+    pub fn move_home_tab(&mut self, source: HomeTab, target: HomeTab) {
+        Placement::move_to(&mut self.home_views, source, target, |_| true);
+    }
+
+    pub fn can_toggle_home_tab(&self, item: HomeTab) -> bool {
+        self.home_views.iter().any(|entry| entry.visible && entry.item != item)
+    }
+
+    pub fn toggle_home_tab(&mut self, item: HomeTab) {
+        if self.can_toggle_home_tab(item)
+            && let Some(entry) = self.home_views.iter_mut().find(|entry| entry.item == item)
+        {
+            entry.visible = !entry.visible;
+        }
+    }
+
+    pub fn available_home_tab(&self, preferred: HomeTab) -> HomeTab {
+        if self
+            .home_views
+            .iter()
+            .any(|entry| entry.visible && entry.item == preferred)
+        {
+            preferred
+        } else {
+            self.first_home_tab()
         }
     }
 
@@ -187,6 +266,37 @@ impl NavigationPrefs {
             .find(|entry| entry.visible)
             .map(|entry| entry.item)
             .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardDensity {
+    Compact,
+    #[default]
+    Standard,
+    Spacious,
+}
+
+impl CardDensity {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Spacious];
+    pub const WIDTH_RANGE: std::ops::RangeInclusive<u16> = 160..=520;
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "紧凑",
+            Self::Standard => "标准",
+            Self::Spacious => "宽松",
+        }
+    }
+
+    pub fn widths(self) -> (u16, u16) {
+        let percent = match self {
+            Self::Compact => 80,
+            Self::Standard => 100,
+            Self::Spacious => 120,
+        };
+        let scaled = |base: u16| (base * percent + 50) / 100;
+        (scaled(232), scaled(260))
     }
 }
 
@@ -339,7 +449,6 @@ impl ThemeSettings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct InteractionPrefs {
-    pub emote_hints: bool,
     pub image_source: bool,
     pub check_visibility: bool,
 }
@@ -347,7 +456,6 @@ pub struct InteractionPrefs {
 impl Default for InteractionPrefs {
     fn default() -> Self {
         Self {
-            emote_hints: true,
             image_source: true,
             check_visibility: false,
         }
@@ -546,15 +654,13 @@ impl WebDavSettings {
 #[serde(default)]
 pub struct Settings {
     pub window: WindowPrefs,
+    pub auto_check_updates: bool,
     pub shortcuts: ShortcutBindings,
     pub navigation: NavigationPrefs,
-    pub library: Vec<Placement<Library>>,
     #[serde(flatten)]
     pub theme: ThemeSettings,
     pub font_family: Option<String>,
-    pub reduce_motion: bool,
     pub scale: u16,
-    pub wide_layout: bool,
     #[serde(alias = "browse_width", deserialize_with = "deserialize_feed_width")]
     pub feed_max_width: FeedWidth,
     pub home_card_width: u16,
@@ -584,19 +690,18 @@ fn legacy_watch_sync_choice() -> Option<bool> {
 
 impl Default for Settings {
     fn default() -> Self {
+        let (home_card_width, list_card_width) = CardDensity::default().widths();
         Self {
             window: WindowPrefs::default(),
+            auto_check_updates: true,
             shortcuts: ShortcutBindings::default(),
             navigation: NavigationPrefs::default(),
-            library: Placement::defaults(&Library::ALL),
             theme: ThemeSettings::default(),
             font_family: None,
-            reduce_motion: false,
             scale: Self::DEFAULT_SCALE,
-            wide_layout: true,
             feed_max_width: FeedWidth::default(),
-            home_card_width: 232,
-            list_card_width: 260,
+            home_card_width,
+            list_card_width,
             pgc_follow_filter: FollowFilter::default(),
             hide_bottom_on_scroll: false,
             interactions: InteractionPrefs::default(),
@@ -629,7 +734,6 @@ impl Settings {
     pub fn normalize(&mut self) {
         self.navigation.normalize();
         self.shortcuts.normalize();
-        Placement::normalize(&mut self.library, &Library::ALL);
         self.scale = self.scale.clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
         self.feed_max_width.normalize();
         for width in [&mut self.dynamics.feed_width, &mut self.dynamics.detail_width]
@@ -638,8 +742,10 @@ impl Settings {
         {
             width.normalize();
         }
-        self.home_card_width = self.home_card_width.clamp(160, 520);
-        self.list_card_width = self.list_card_width.clamp(160, 520);
+        let bounds = CardDensity::WIDTH_RANGE;
+        for width in [&mut self.home_card_width, &mut self.list_card_width] {
+            *width = (*width).clamp(*bounds.start(), *bounds.end());
+        }
         self.comments.fold_lines = self.comments.fold_lines.min(30);
         self.comments.fold_depth = self.comments.fold_depth.min(30);
         self.comments.mention_limit = self.comments.mention_limit.min(30);
@@ -674,24 +780,14 @@ impl BackupSettings for Settings {
 }
 
 impl Settings {
-    pub fn mine_library(&self) -> impl Iterator<Item = MineTab> + '_ {
-        self.library
-            .iter()
-            .filter(|entry| entry.visible)
-            .map(|entry| MineTab::Library(entry.item))
+    pub fn card_density(&self) -> Option<CardDensity> {
+        CardDensity::ALL
+            .into_iter()
+            .find(|density| density.widths() == (self.home_card_width, self.list_card_width))
     }
 
-    pub fn mine_tabs(&self) -> impl Iterator<Item = MineTab> + '_ {
-        self.mine_library().chain(MineTab::PERSONAL_SPACE)
-    }
-
-    pub fn mine_start(&self) -> MineTab {
-        let preferred = self.navigation.mine_start;
-        if self.mine_tabs().any(|tab| tab == preferred) {
-            preferred
-        } else {
-            self.mine_library().next().unwrap_or(MineTab::Profile)
-        }
+    pub fn set_card_density(&mut self, density: CardDensity) {
+        (self.home_card_width, self.list_card_width) = density.widths();
     }
 }
 
@@ -750,7 +846,7 @@ mod tests {
                 (HomeTab::Classics, true),
             ],
         );
-        assert_eq!(navigation.primary_destinations().last(), Some(Destination::Film),);
+        assert_eq!(navigation.primary_destinations().last(), Some(Destination::Film));
     }
 
     #[test]
@@ -897,16 +993,105 @@ mod tests {
     }
 
     #[test]
-    fn settings_ignore_the_retired_search_filter_visibility() {
-        let settings: Settings =
-            serde_json::from_str(r#"{"search_filters_open":false,"wide_layout":false}"#).unwrap();
-        assert!(!settings.wide_layout);
-        assert!(
-            serde_json::to_value(settings)
-                .unwrap()
-                .get("search_filters_open")
-                .is_none()
+    fn card_density_presets_update_both_grids_and_custom_pixels_round_trip() {
+        use super::CardDensity;
+
+        let mut settings = Settings::default();
+        assert_eq!(settings.card_density(), Some(CardDensity::Standard));
+        for (preset, widths) in [
+            (CardDensity::Compact, (186, 208)),
+            (CardDensity::Standard, (232, 260)),
+            (CardDensity::Spacious, (278, 312)),
+        ] {
+            settings.set_card_density(preset);
+            assert_eq!((settings.home_card_width, settings.list_card_width), widths);
+            assert_eq!(settings.card_density(), Some(preset));
+        }
+        settings.home_card_width = 227;
+        settings.list_card_width = 303;
+        let mut restored: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        restored.normalize();
+        assert_eq!(restored.card_density(), None);
+        assert_eq!((restored.home_card_width, restored.list_card_width), (227, 303));
+    }
+
+    #[test]
+    fn moving_navigation_chips_preserves_fixed_slots_and_hidden_items() {
+        use super::NavigationLayout;
+
+        let mut prefs: NavigationPrefs = serde_json::from_str(
+            r#"{"destinations":[{"item":"me","visible":false},{"item":"settings","visible":false}]}"#,
+        )
+        .unwrap();
+        prefs.toggle_destination(Destination::Me);
+        prefs.toggle_destination(Destination::Settings);
+        prefs.toggle_destination(Destination::Live);
+        prefs.move_destination(Destination::Messages, Destination::Home);
+        assert_eq!(
+            prefs
+                .editable_destinations()
+                .map(|entry| entry.item)
+                .collect::<Vec<_>>(),
+            [
+                Destination::Home,
+                Destination::Dynamics,
+                Destination::Live,
+                Destination::Anime,
+                Destination::Film,
+                Destination::Messages,
+            ]
         );
+        assert!(
+            prefs.destinations[..2]
+                .iter()
+                .all(|entry| entry.visible && entry.item.is_fixed())
+        );
+        assert!(!prefs.primary_destinations().any(|item| item == Destination::Live));
+        assert_eq!(prefs.destinations[3].item, Destination::Search);
+        prefs.layout = NavigationLayout::Bottom;
+        prefs.move_destination(Destination::Messages, Destination::Home);
+        assert_eq!(prefs.editable_destinations().next().unwrap().item, Destination::Messages);
+        prefs.move_destination(Destination::Search, Destination::Film);
+        assert_eq!(prefs.editable_destinations().last().unwrap().item, Destination::Search);
+    }
+
+    #[test]
+    fn home_tabs_keep_one_entry_and_fall_back_from_hidden_tabs() {
+        let mut prefs = NavigationPrefs::default();
+        prefs.move_home_tab(HomeTab::Classics, HomeTab::Popular);
+        assert_eq!(prefs.home_views[1].item, HomeTab::Classics);
+        for tab in HomeTab::ALL {
+            prefs.toggle_home_tab(tab);
+        }
+        assert_eq!(prefs.available_home_tab(HomeTab::Popular), HomeTab::Classics);
+        assert!(!prefs.can_toggle_home_tab(HomeTab::Classics));
+        prefs.home_views.iter_mut().for_each(|entry| entry.visible = false);
+        prefs.normalize();
+        assert!(
+            prefs
+                .home_views
+                .iter()
+                .any(|entry| entry.visible && entry.item == HomeTab::Recommend)
+        );
+    }
+
+    #[test]
+    fn retired_preferences_cannot_disable_responsive_layout_or_hide_the_library() {
+        let settings: Settings = serde_json::from_str(r#"{"search_filters_open":false,"wide_layout":false,"reduce_motion":true,"library":[{"item":"history","visible":false}]}"#).unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        for key in ["search_filters_open", "wide_layout", "reduce_motion", "library"] {
+            assert!(saved.get(key).is_none());
+        }
+    }
+
+    #[test]
+    fn startup_update_check_defaults_on_and_remembers_opt_out() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.auto_check_updates);
+        settings.auto_check_updates = false;
+        let restored: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(!restored.auto_check_updates);
     }
 
     #[test]

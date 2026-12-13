@@ -23,9 +23,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
-    ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility,
+    AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode, ScrollEvent, ScrollHandle,
+    Subscription, Task, WeakEntity, Window, WindowVisibility,
     base::input::{Escape as InputEscape, InputEvent, InputState},
     canvas,
     component::WindowExt,
@@ -87,7 +87,9 @@ use ui_core::{
     playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback},
     snapshot::FollowSnapshotChanged,
     watch_sync,
-    services::{CurrentSettings, DataWork, LocalHistory, Services, application, local_data, playback_backend},
+    services::{
+        CurrentSettings, DataWork, LocalHistory, Services, application, local_data, playback_backend,
+    },
 };
 pub use ui_core::playback::ListPlayback;
 use ui_dynamics as dynamics_view;
@@ -278,7 +280,7 @@ impl MainView {
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
             view.settings = settings.clone();
-            if view.settings.reduce_motion {
+            if cx.reduce_motion() {
                 view.reduce_live_preview_motion(window, cx);
             }
             if !view.settings.media.home_mini_player {
@@ -322,9 +324,8 @@ impl MainView {
             },
             Self::publish_settings,
         );
-        let settings_view = cx.new(|cx| {
-            SettingsView::new(settings_error, account_view.clone(), persistence, window, cx)
-        });
+        let settings_view = cx
+            .new(|cx| SettingsView::new(settings_error, account_view.clone(), persistence, window, cx));
         let settings_events = cx.subscribe_in(&settings_view, window, Self::handle_settings_event);
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
@@ -500,7 +501,8 @@ impl MainView {
         let mut next = cx.global::<CurrentSettings>().0.clone();
         edit(&mut next);
         let error = self.save_settings(next, window, cx).err();
-        self.settings_view.update(cx, |settings, cx| settings.set_error(error, cx));
+        self.settings_view
+            .update(cx, |settings, cx| settings.set_error(error, cx));
         cx.notify();
     }
 
@@ -535,7 +537,6 @@ impl MainView {
 
     fn publish_settings(next: Settings, cx: &mut gpui_kit::App) {
         let current = &cx.global::<CurrentSettings>().0;
-        let motion_changed = current.reduce_motion != next.reduce_motion;
         let close_changed = current.window.close != next.window.close;
         let tray_changed = current.window.tray != next.window.tray;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
@@ -546,9 +547,6 @@ impl MainView {
         let system_titlebar_changed = current.window.system_titlebar != next.window.system_titlebar;
         let sponsor_changed = next.segments.enabled != current.segments.enabled
             || next.segments.server != current.segments.server;
-        if motion_changed {
-            ui::theme::reduce_motion(next.reduce_motion, cx);
-        }
         if close_changed {
             desktop::Desktop::set_close_behavior(next.window.close, cx);
         }
@@ -636,8 +634,8 @@ impl MainView {
 
     fn root_page(destination: Destination, home_tab: HomeTab, settings: &Settings) -> Page {
         match destination {
-            Destination::Home => Page::Home(home_tab),
-            Destination::Me => Page::Mine(settings.mine_start()),
+            Destination::Home => Page::Home(settings.navigation.available_home_tab(home_tab)),
+            Destination::Me => Page::Mine(settings.navigation.mine_start),
             Destination::Messages => Page::Messages(MessageTab::Inbox),
             Destination::Settings => Page::Settings(SettingsSection::default()),
             _ => Page::Section(destination),
@@ -799,9 +797,10 @@ impl MainView {
                 );
                 PageContent::Messages { view: messages, _events: events }
             }
-            Page::Settings(section) => PageContent::Settings(settings_view.update(cx, |_, cx| {
-                SettingsView::new_visit(section, scroll.clone(), window, cx)
-            })),
+            Page::Settings(section) => PageContent::Settings(
+                settings_view
+                    .update(cx, |_, cx| SettingsVisit::new(section, scroll.clone(), window, cx)),
+            ),
             Page::Mine(tab) => Self::mine_content(tab, window, cx),
             _ => PageContent::Plain,
         };
@@ -1524,7 +1523,8 @@ impl MainView {
         let background = match &route {
             Route::Detail { view, _subscriptions } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
-                    self.settings_view.update(cx, |settings, _| settings.set_cdn_sample(sample));
+                    self.settings_view
+                        .update(cx, |settings, _| settings.set_cdn_sample(sample));
                 }
                 self.archive_detail(visit_id, view, window, cx);
                 let can_suspend = departure.allows_suspend() && SuspendedPlayback::can_retain(cx);
@@ -1778,6 +1778,19 @@ impl MainView {
         if self.close_gallery(Some(window), cx) {
             return;
         }
+        if !window.has_active_dialog(cx)
+            && !shortcuts::has_context(window, "Input")
+            && self.close_settings_search(window, cx)
+        {
+            return;
+        }
+        if self.settings_detail().is_some()
+            && !window.has_active_dialog(cx)
+            && !shortcuts::has_context(window, "Input")
+        {
+            self.travel(-1, window, cx);
+            return;
+        }
         let dismissed = match self.history.current() {
             Route::Detail { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
@@ -1932,9 +1945,17 @@ impl MainView {
                     _ => {}
                 }
                 if let Page::Settings(section) = page {
-                    if let Some(PageContent::Settings(visit)) = self.current_page().map(|page| &page.content) {
+                    if let Some(PageContent::Settings(visit)) =
+                        self.current_page().map(|page| &page.content)
+                    {
                         self.settings_view.update(cx, |settings, cx| {
-                            settings.activate(section, visit.clone(), window, cx);
+                            settings.activate(
+                                section,
+                                visit.clone(),
+                                self.settings_detail(),
+                                window,
+                                cx,
+                            );
                         });
                     }
                     self.refresh_local_blocks(cx);
@@ -2401,6 +2422,14 @@ impl Render for MainView {
                 }
             }))
             .capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
+                if view
+                    .current_settings_visit()
+                    .is_some_and(|visit| visit.escape_search_input(window, cx))
+                {
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(search) = view.current_search()
                     && search.update(cx, |search, cx| search.dismiss_composition(window, cx))
                 {
@@ -2519,7 +2548,6 @@ pub fn run(
         cx.set_global(incognito);
         SuspendedPlayback::init(ui::release_visit_images, cx);
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
-        ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
         sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));

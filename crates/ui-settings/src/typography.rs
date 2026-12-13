@@ -10,10 +10,10 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rems, rgb,
+    rems,
 };
 
-use crate::{InterfaceFonts, SettingsView, preferences::Settings, ui::Palette};
+use crate::{InterfaceFonts, SettingsView, preferences::Settings};
 
 use super::controls::choice;
 
@@ -54,38 +54,6 @@ impl SettingsView {
             ))
     }
 
-    pub(super) fn interface_font_preview(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let fonts = cx.global::<InterfaceFonts>();
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_1p5()
-            .gap_y_1()
-            .child(
-                div()
-                    .font_family(fonts.resolve(&self.settings).to_owned())
-                    .child("哔哩哔哩 · Aa 123"),
-            )
-            .child("· 支持导入 .ttf / .otf")
-            .children(
-                fonts
-                    .stored_font()
-                    .map(|file| div().max_w_full().truncate().child(format!("· {}", file.name))),
-            )
-            .when(fonts.restart_needed(), |detail| {
-                detail.child(
-                    div()
-                        .flex_none()
-                        .rounded_full()
-                        .px_2()
-                        .bg(rgb(palette.warning.tint))
-                        .text_color(rgb(palette.warning.ink))
-                        .child("需重启生效"),
-                )
-            })
-    }
-
     pub(super) fn interface_font_controls(&self, cx: &Context<Self>) -> Div {
         let fonts = cx.global::<InterfaceFonts>();
         let system_font = format!("默认 · {}", fonts.default_family());
@@ -107,11 +75,12 @@ impl SettingsView {
             cx,
         )
         .searchable(rems(200. / 14.));
-        let action = if fonts.stored_font().is_some() {
+        let action = if let Some(file) = fonts.stored_font() {
             let view = cx.weak_entity();
             Button::new("manage-font-file")
                 .small()
                 .label("本地字体")
+                .tooltip(file.name.clone())
                 .secondary()
                 .outline()
                 .h(CONTROL_HEIGHT)
@@ -135,6 +104,7 @@ impl SettingsView {
                 .into_any_element()
         } else {
             self.data_button("import-font-file", "导入…", cx, Self::open_font)
+                .tooltip("导入 .ttf 或 .otf 字体")
                 .secondary()
                 .outline()
                 .h(CONTROL_HEIGHT)

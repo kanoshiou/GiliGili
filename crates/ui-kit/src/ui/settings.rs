@@ -1,10 +1,11 @@
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems,
     RenderOnce, SharedString, Subscription, Window,
+    assets::IconName,
     base::{Tab, Tabs, input::InputState},
     component::{
-        ActiveTheme, IndexPath, Placement, Sizable, ThemeMode,
-        button::Button,
+        ActiveTheme, Icon, IndexPath, Placement, Sizable, ThemeMode,
+        button::{Button, ButtonVariants},
         input::Input,
         searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
@@ -20,14 +21,15 @@ use ui_core::{actions::OpenSettings, navigation::SettingsSection};
 
 use super::Palette;
 
-pub const SECTION_GAP: Rems = rems(24. / 14.);
+pub const SECTION_GAP: Rems = rems(28. / 14.);
 pub const SECTION_PADDING: f32 = 16.;
 pub const LABEL_SIZE: Rems = rems(13. / 14.);
 const HELP_SIZE: Rems = rems(12. / 14.);
 const HELP_LINE_HEIGHT: Rems = rems(17. / 14.);
 
 pub const CONTROL_HEIGHT: Rems = rems(2.);
-pub const CONTROL_RADIUS: Rems = rems(6. / 14.);
+pub const CONTROL_RADIUS_PX: f32 = 6.;
+pub const CONTROL_RADIUS: Rems = rems(CONTROL_RADIUS_PX / 14.);
 pub const SELECT_WIDTH: Rems = rems(11.);
 
 pub fn more_settings(section: SettingsSection, palette: Palette) -> Div {
@@ -57,10 +59,20 @@ pub fn control_border(cx: &App) -> Hsla {
     cx.theme().foreground.alpha(0.08)
 }
 
+pub fn input_surface(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.sidebar
+    } else {
+        theme.background
+    }
+}
+
 pub fn inset_input(state: &Entity<InputState>, cx: &App) -> Input {
     Input::new(state)
         .h(CONTROL_HEIGHT)
-        .bg(cx.theme().background)
+        .bg(input_surface(cx))
+        .focus_bordered(true)
         .border_color(control_border(cx))
         .rounded(CONTROL_RADIUS)
 }
@@ -79,6 +91,75 @@ pub fn settings_switch(
         .checked(checked)
 }
 
+pub enum Entry {
+    Page,
+    Disclosure(bool),
+}
+
+pub fn disclosure_icon(expanded: bool) -> IconName {
+    if expanded {
+        IconName::ChevronUp
+    } else {
+        IconName::ChevronDown
+    }
+}
+
+pub fn detail_entry(title: &'static str, summary: Div, entry: Entry) -> Button {
+    let mut button = Button::new(title)
+        .ghost()
+        .w_full()
+        .h(rems(44. / 14.))
+        .px(rems(SECTION_PADDING / 14.))
+        .accessibility_label(title);
+    let icon = match entry {
+        Entry::Page => IconName::ChevronRight,
+        Entry::Disclosure(open) => {
+            button = button.aria_expanded(open);
+            disclosure_icon(open)
+        }
+    };
+    button.child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .debug_selector(move || title.to_owned())
+                    .flex_1()
+                    .min_w(rems(6.))
+                    .truncate()
+                    .text_size(LABEL_SIZE)
+                    .child(title),
+            )
+            .child(summary.min_w_0().max_w(rems(16.)))
+            .child(Icon::new(icon).size(rems(12. / 14.)).flex_none()),
+    )
+}
+
+pub fn grouped_controls(fields: impl IntoIterator<Item = (&'static str, AnyElement)>) -> Div {
+    row_inset()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .justify_between()
+        .gap_3()
+        .children(fields.into_iter().map(|(label, control)| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(LABEL_SIZE)
+                .child(label)
+                .child(control)
+        }))
+}
+
+pub fn child_rows(cx: &App) -> Div {
+    div().min_w_0().border_t_1().border_color(control_border(cx))
+}
+
 pub fn section(
     title: &'static str,
     aside: Option<AnyElement>,
@@ -94,15 +175,10 @@ pub fn section_with_heading(
     rows: Option<impl IntoIterator<Item = impl IntoElement>>,
     cx: &App,
 ) -> Div {
-    let theme = cx.theme();
-    let surface = match theme.mode {
-        ThemeMode::Light => white(),
-        ThemeMode::Dark => theme.background.blend(white().alpha(0.028)),
-    };
     div()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap(rems(8. / 14.))
         .child(
             div()
                 .flex()
@@ -114,20 +190,27 @@ pub fn section_with_heading(
                 .child(heading)
                 .children(aside),
         )
-        .children(rows.map(|rows| {
+        .children(rows.map(|rows| section_card(rows, cx)))
+}
+
+pub fn section_card(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let surface = match theme.mode {
+        ThemeMode::Light => white(),
+        ThemeMode::Dark => theme.background.blend(white().alpha(0.028)),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .rounded(CONTROL_RADIUS)
+        .border_1()
+        .border_color(control_border(cx))
+        .bg(surface)
+        .children(rows.into_iter().enumerate().map(|(index, row)| {
             div()
-                .flex()
-                .flex_col()
-                .rounded(CONTROL_RADIUS)
-                .border_1()
-                .border_color(control_border(cx))
-                .bg(surface)
-                .children(rows.into_iter().enumerate().map(|(index, row)| {
-                    div()
-                        .min_w_0()
-                        .when(index > 0, |row| row.border_t_1().border_color(control_border(cx)))
-                        .child(row)
-                }))
+                .min_w_0()
+                .when(index > 0, |row| row.border_t_1().border_color(control_border(cx)))
+                .child(row)
         }))
 }
 
@@ -142,13 +225,14 @@ pub fn row_inset() -> Div {
 #[derive(Clone, Copy)]
 pub enum RowLayout {
     Inline,
-    Stacked,
+    Editor,
 }
 
 pub struct SettingRow {
     title: SharedString,
-    description: Option<AnyElement>,
-    inline_note: Option<&'static str>,
+    leading: Option<AnyElement>,
+    status: Option<AnyElement>,
+    help: Option<SharedString>,
     control: AnyElement,
     layout: RowLayout,
 }
@@ -157,20 +241,27 @@ impl SettingRow {
     pub fn new(title: impl Into<SharedString>, control: impl IntoElement) -> Self {
         Self {
             title: title.into(),
-            description: None,
-            inline_note: None,
+            leading: None,
+            status: None,
+            help: None,
             control: control.into_any_element(),
             layout: RowLayout::Inline,
         }
     }
 
-    pub fn description(mut self, description: Option<AnyElement>) -> Self {
-        self.description = description;
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
         self
     }
 
-    pub fn inline_note(mut self, note: Option<&'static str>) -> Self {
-        self.inline_note = note;
+    pub fn status(mut self, status: Option<AnyElement>) -> Self {
+        self.status = status;
+        self
+    }
+
+    pub fn help(mut self, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
+        self.help = (!text.is_empty()).then_some(text);
         self
     }
 
@@ -180,38 +271,102 @@ impl SettingRow {
     }
 
     pub fn render(self, cx: &App) -> Div {
-        let stacked = matches!(self.layout, RowLayout::Stacked);
+        let editor = matches!(self.layout, RowLayout::Editor);
+        let label = setting_label(self.title, self.help, cx);
+        let label = match self.leading {
+            Some(leading) => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(leading)
+                .child(label)
+                .into_any_element(),
+            None => label,
+        };
+        let mut status = self.status.map(|status| hint_style(cx).min_w_0().child(status));
         row_inset()
             .flex()
             .gap_2()
-            .when(stacked, |row| row.flex_col())
-            .when(!stacked, |row| row.flex_wrap().items_center())
+            .items_center()
+            .when(!editor, |row| row.flex_wrap())
             .child(
                 div()
-                    .when(!stacked, |label| label.flex_1().min_w(rems(9.)).max_w_full())
-                    .child(
-                        div()
-                            .text_size(LABEL_SIZE)
-                            .line_height(rems(18. / 14.))
-                            .child(self.title)
-                            .when_some(self.inline_note, |label, note| {
-                                label
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_baseline()
-                                    .gap_x_1()
-                                    .child(hint(format!("· {note}"), cx))
-                            }),
-                    )
-                    .children(self.description.map(|description| hint_style(cx).child(description))),
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .min_w_0()
+                    .when(editor, |label| {
+                        label
+                            .self_start()
+                            .min_h(CONTROL_HEIGHT)
+                            .justify_center()
+                            .w(rems(11.))
+                            .max_w(gpui_kit::relative(0.38))
+                    })
+                    .when(!editor, |label| label.flex_1().min_w(rems(9.)).max_w_full())
+                    .child(label),
             )
             .child(
                 div()
                     .min_w_0()
                     .max_w_full()
-                    .when(!stacked, |control| control.ml_auto().flex())
-                    .child(self.control),
+                    .when(editor, |control| control.flex_1().flex().flex_col().gap_1())
+                    .when(!editor, |control| {
+                        control
+                            .ml_auto()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap_3()
+                    })
+                    .when(!editor, |row| row.children(status.take()))
+                    .child(self.control)
+                    .children(status),
             )
+    }
+}
+
+pub fn setting_label(
+    title: impl Into<SharedString>,
+    help: Option<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let title = title.into();
+    let text = div()
+        .debug_selector(|| title.to_string())
+        .text_size(LABEL_SIZE)
+        .line_height(rems(18. / 14.))
+        .child(title.clone());
+    if let Some(help) = help {
+        let foreground = cx.theme().foreground;
+        text.id(title)
+            .group("setting-help")
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .debug_selector(|| format!("help-{help}"))
+                    .flex()
+                    .items_center()
+                    .h(rems(18. / 14.))
+                    .flex_none()
+                    .text_color(foreground.alpha(0.4))
+                    .group_hover("setting-help", move |style| style.text_color(foreground.alpha(0.8)))
+                    .child(Icon::new(IconName::Info).size(rems(12. / 14.))),
+            )
+            .tooltip(move |window, cx| {
+                let help = help.clone();
+                Tooltip::element(move |_, _| {
+                    div().debug_selector(|| help.to_string()).child(help.clone())
+                })
+                .max_w(window.viewport_size().width - px(32.))
+                .build(window, cx)
+            })
+            .into_any_element()
+    } else {
+        text.into_any_element()
     }
 }
 
@@ -226,14 +381,6 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
     hint_style(cx).child(text.into())
 }
 
-pub fn form_grid(width: f32) -> Div {
-    div()
-        .grid()
-        .grid_cols(if width >= 400. { 2 } else { 1 })
-        .gap_x(rems(SECTION_PADDING / 14.))
-        .gap_y_3()
-}
-
 pub fn form_status(changed: bool, error: Option<&str>, saved: &'static str, cx: &App) -> Div {
     if let Some(error) = error {
         hint(error.to_owned(), cx).text_color(cx.theme().danger)
@@ -242,16 +389,6 @@ pub fn form_status(changed: bool, error: Option<&str>, saved: &'static str, cx: 
     } else {
         hint(saved, cx)
     }
-}
-
-pub fn action_footer(status: Option<Div>, actions: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .children(status)
-        .child(div().ml_auto().min_w_0().max_w_full().child(actions))
 }
 
 pub fn segmented_control(
@@ -545,4 +682,149 @@ where
 
 pub fn action_flow() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, point};
+    use std::time::Duration;
+
+    struct Rows;
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let control = || div().size(CONTROL_HEIGHT);
+            div()
+                .w(px(600.))
+                .child(
+                    SettingRow::new(
+                        "标题关键词",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(CONTROL_HEIGHT)
+                                    .debug_selector(|| "keyword-input".into()),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(CONTROL_HEIGHT)
+                                    .debug_selector(|| "keyword-tags".into()),
+                            ),
+                    )
+                    .layout(RowLayout::Editor)
+                    .render(cx),
+                )
+                .child(
+                    SettingRow::new(
+                        "服务器地址",
+                        div().w_full().h(CONTROL_HEIGHT).debug_selector(|| "address".into()),
+                    )
+                    .help("HTTPS")
+                    .layout(RowLayout::Editor)
+                    .render(cx),
+                )
+                .child(
+                    SettingRow::new(
+                        "私人用户 ID",
+                        div().w_full().h(CONTROL_HEIGHT).debug_selector(|| "user-id".into()),
+                    )
+                    .layout(RowLayout::Editor)
+                    .render(cx),
+                )
+                .child(
+                    SettingRow::new(
+                        "最短片段时长",
+                        div()
+                            .w_full()
+                            .h(CONTROL_HEIGHT)
+                            .debug_selector(|| "compact-control".into()),
+                    )
+                    .help("秒")
+                    .layout(RowLayout::Editor)
+                    .render(cx)
+                    .w(px(350.)),
+                )
+                .child(
+                    SettingRow::new("普通设置", control())
+                        .render(cx)
+                        .debug_selector(|| "plain".into()),
+                )
+                .child(
+                    SettingRow::new("设置标题", control().debug_selector(|| "control".into()))
+                        .help("设置说明")
+                        .status(Some(
+                            div()
+                                .debug_selector(|| "status".into())
+                                .child("当前状态")
+                                .into_any_element(),
+                        ))
+                        .render(cx)
+                        .debug_selector(|| "with-help".into()),
+                )
+        }
+    }
+
+    #[test]
+    fn editor_rows_keep_aligned_controls_beside_labels() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let rows = app.update(|cx| cx.new(|_| Rows));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(rows, window, cx));
+        cx.run_until_parked();
+        let address = cx.debug_bounds("address").unwrap();
+        let user = cx.debug_bounds("user-id").unwrap();
+        let keywords = cx.debug_bounds("keyword-input").unwrap();
+        let tags = cx.debug_bounds("keyword-tags").unwrap();
+        assert_eq!(keywords.left(), user.left());
+        assert_eq!(keywords.right(), user.right());
+        assert!(tags.top() > keywords.bottom());
+        assert_eq!(address.left(), user.left());
+        assert_eq!(address.right(), user.right());
+        for (title, control) in [
+            ("标题关键词", keywords),
+            ("服务器地址", address),
+            ("最短片段时长", cx.debug_bounds("compact-control").unwrap()),
+        ] {
+            let label = cx.debug_bounds(title).unwrap();
+            assert!(label.right() < control.left());
+            assert!((label.center().y - control.center().y).abs() <= px(1.));
+            assert!(control.size.width > px(150.));
+        }
+    }
+
+    #[test]
+    fn help_covers_title_and_badge_while_status_stays_by_control() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let rows = app.update(|cx| cx.new(|_| Rows));
+        let executor = app.executor();
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(rows, window, cx));
+        cx.run_until_parked();
+        let plain = cx.debug_bounds("plain").unwrap();
+        let row = cx.debug_bounds("with-help").unwrap();
+        let label = cx.debug_bounds("设置标题").unwrap();
+        let status = cx.debug_bounds("status").unwrap();
+        let control = cx.debug_bounds("control").unwrap();
+        assert_eq!(plain.size.height, row.size.height);
+        assert!(label.right() < row.center().x);
+        let icon = cx.debug_bounds("help-设置说明").unwrap();
+        assert!((label.center().y - icon.center().y).abs() <= px(0.5));
+        assert!((status.center().y - control.center().y).abs() <= px(0.5));
+        assert!(status.right() < control.left() && status.right() > control.left() - px(20.));
+        for target in [label.center(), point(label.right() - px(4.), label.top() + px(4.))] {
+            for (position, visible) in [(row.center(), false), (target, true)] {
+                cx.simulate_mouse_move(position, None, Modifiers::default());
+                cx.run_until_parked();
+                executor.advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("设置说明").is_some(), visible);
+            }
+        }
+    }
 }

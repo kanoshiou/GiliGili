@@ -2,6 +2,7 @@ use std::{fs, path::PathBuf};
 
 use gpui_kit::{
     Anchor, Context, Div, Entity, Focusable, PathPromptOptions, Window,
+    assets::IconName,
     base::input::InputState,
     component::{
         ActiveTheme, Disableable, Sizable,
@@ -20,7 +21,7 @@ use crate::{
     SettingsView,
     ui::{
         self,
-        settings::{CONTROL_RADIUS, SECTION_PADDING, control_border, hint, inset_input},
+        settings::{RowLayout, SettingRow, hint, inset_input},
     },
 };
 
@@ -50,12 +51,7 @@ impl SettingsView {
         let root = root.ok();
         let weak = cx.weak_entity();
         let customized = self.settings.offline_cache_path.is_some();
-        let more = Button::new("cache-path-options")
-            .secondary()
-            .outline()
-            .small()
-            .label("目录操作")
-            .dropdown_caret(true)
+        let more = ui::page::icon_button("cache-path-options", IconName::Ellipsis, "目录操作")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                 let edit = weak.clone();
                 let reset = weak.clone();
@@ -91,87 +87,78 @@ impl SettingsView {
         let actions = ui::settings::action_flow()
             .justify_end()
             .child(
+                hint(location.clone(), cx)
+                    .id("cache-location")
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .max_w(rems(20.))
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(location.clone()).build(window, cx)
+                    }),
+            )
+            .child(
                 Button::new("pick-cache-path")
                     .secondary()
                     .outline()
                     .small()
-                    .label("选择目录…")
+                    .label("更改…")
                     .disabled(DataWork::busy(cx))
                     .on_click(cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx))),
             )
             .child(more);
         let details = div()
-            .min_w_0()
-            .px(rems(SECTION_PADDING / 14.))
-            .pb_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                hint(location, cx)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .whitespace_nowrap()
-                    .text_ellipsis_middle()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(control_border(cx))
-                    .rounded(CONTROL_RADIUS)
-                    .px_2()
-                    .py_1(),
-            )
             .when(editor.editing, |column| {
-                column
+                let controls = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
                     .child(
-                        inset_input(&editor.input, cx)
-                            .w_full()
-                            .accessibility_id("cache-path-input"),
+                        div().flex_1().min_w_0().child(
+                            inset_input(&editor.input, cx)
+                                .w_full()
+                                .accessibility_id("cache-path-input"),
+                        ),
                     )
                     .child(
-                        ui::settings::action_flow()
-                            .items_center()
-                            .justify_between()
-                            .child(hint("应用后切换缓存目录", cx))
-                            .child(
-                                ui::settings::action_flow()
-                                    .child(
-                                        Button::new("cancel-cache-path")
-                                            .secondary()
-                                            .outline()
-                                            .small()
-                                            .label("取消")
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.maintenance.cache_path.editing = false;
-                                                view.maintenance.cache_path.notice = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("apply-cache-path")
-                                            .secondary()
-                                            .outline()
-                                            .small()
-                                            .label("应用路径")
-                                            .disabled(DataWork::busy(cx))
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                let path = PathBuf::from(
-                                                    view.maintenance
-                                                        .cache_path
-                                                        .input
-                                                        .read(cx)
-                                                        .value()
-                                                        .trim(),
-                                                );
-                                                view.set_cache_path(Some(path), window, cx);
-                                            })),
-                                    ),
-                            ),
+                        Button::new("cancel-cache-path")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("取消")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.maintenance.cache_path.editing = false;
+                                view.maintenance.cache_path.notice = None;
+                                cx.notify();
+                            })),
                     )
+                    .child(
+                        Button::new("apply-cache-path")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("应用路径")
+                            .disabled(DataWork::busy(cx))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                let path = PathBuf::from(
+                                    view.maintenance.cache_path.input.read(cx).value().trim(),
+                                );
+                                view.set_cache_path(Some(path), window, cx);
+                            })),
+                    );
+                column.child(
+                    SettingRow::new("新缓存目录", controls)
+                        .layout(RowLayout::Editor)
+                        .help("应用后切换缓存目录")
+                        .render(cx),
+                )
             })
             .children(
                 editor
                     .notice
                     .as_ref()
-                    .map(|notice| hint(notice.clone(), cx).text_color(cx.theme().danger)),
+                    .map(|notice| hint(notice.clone(), cx).px_4().pb_2().text_color(cx.theme().danger)),
             );
         (actions, details)
     }

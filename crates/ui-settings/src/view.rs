@@ -1,9 +1,9 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use app_core::feed::Source;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, ScrollHandle,
-    Subscription, Window,
+    App, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
+    ScrollHandle, Subscription, Window,
     base::input::{InputEvent, InputState},
     div,
     prelude::*,
@@ -13,24 +13,27 @@ use ui_core::{
     accounts::AccountChanges, incognito::Incognito, playback::CdnSample,
     preferences::changes::DataRestored,
 };
-use ui_kit::ui::{Palette, page::content_width};
+use ui_kit::ui::Palette;
 
 use crate::{
-    CurrentSettings, DataSettings, FavoritePicker, MessageSettings, Section, Sections, Settings,
+    CurrentSettings, DataSettings, FavoritePicker, MessageSettings, Section, PlaybackPanel, Settings,
     cdn::CdnSettings, danmaku::RuleEditor, feed::FeedSettings, keywords::PreferenceKeywords,
-    maintenance::MaintenanceSettings, messages::EditMessagePrefs, search::SearchSettings,
-    segments::SegmentSettings, shortcuts::ShortcutEditor, sponsor, updates::AppUpdate,
+    maintenance::MaintenanceSettings, search::SearchSettings, segments::SegmentSettings,
+    shortcuts::ShortcutEditor, sponsor, updates::AppUpdate,
 };
 
 #[cfg(any(target_os = "linux", windows))]
 use crate::desktop;
 
+#[derive(Clone, Copy)]
 pub enum SettingsEvent {
     SelectSection(Section),
     OpenShortcutSearch,
+    OpenBlacklist,
     SetIncognito(Incognito),
     ChooseRecommendationSource(Option<Source>),
-    OpenBlacklist,
+    OpenDetail(crate::SettingsDetail),
+    Back,
 }
 
 type SaveSettings = dyn Fn(Settings, &mut Window, &mut App) -> Result<Settings, String>;
@@ -50,47 +53,114 @@ impl SettingsPersistence {
 }
 
 pub struct SettingsVisit {
+    pub(crate) section: Cell<Section>,
+    pub(crate) detail: Cell<Option<crate::SettingsDetail>>,
+    pub(crate) detail_scroll: ScrollHandle,
+    search_open: Cell<bool>,
+    search_trigger: FocusHandle,
     pub(crate) input: Entity<InputState>,
-    pub(crate) sections: Sections,
+    pub(crate) playback: Entity<PlaybackPanel>,
     pub(crate) scroll: ScrollHandle,
     _input_events: Subscription,
 }
 
 impl SettingsVisit {
+    pub fn new<V: 'static>(
+        section: Section,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> Rc<Self> {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
+        let input_events = cx.subscribe(&input, {
+            let scroll = scroll.clone();
+            move |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    scroll.set_offset(Default::default());
+                    cx.notify();
+                }
+            }
+        });
+        Rc::new(Self {
+            section: Cell::new(section),
+            detail: Cell::new(None),
+            detail_scroll: ScrollHandle::new(),
+            search_open: Cell::new(false),
+            search_trigger: cx.focus_handle().tab_stop(true),
+            input,
+            playback: cx.new(|_| PlaybackPanel::default()),
+            scroll,
+            _input_events: input_events,
+        })
+    }
+
     pub fn search_text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
     pub fn restore_search(&self, text: String, window: &mut Window, cx: &mut App) {
+        self.search_open.set(!text.is_empty());
         self.input.update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
     pub fn reset_search(&self, window: &mut Window, cx: &mut App) {
+        self.search_open.set(false);
         if !self.input.read(cx).value().is_empty() {
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.scroll.set_offset(Default::default());
     }
 
-    pub fn navigation_focus(&self, window: &Window, cx: &App) -> Option<FocusHandle> {
-        self.sections.navigation_focus(window, cx)
+    pub fn close_search(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.detail.get().is_some() || !self.search_open.get() {
+            return false;
+        }
+        self.reset_search(window, cx);
+        window.focus(&self.search_trigger, cx);
+        true
+    }
+
+    pub fn escape_search_input(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.detail.get().is_some()
+            || !self.search_open.get()
+            || !self.input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        if self.input.read(cx).is_composing() {
+            self.input.update(cx, |input, cx| input.unmark_text(window, cx));
+            return true;
+        }
+        self.close_search(window, cx)
+    }
+
+    pub fn search_trigger(&self) -> &FocusHandle {
+        &self.search_trigger
+    }
+
+    pub fn search_input(&self) -> Option<&Entity<InputState>> {
+        (self.detail.get().is_none() && self.search_open.get()).then_some(&self.input)
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.search_open.set(true);
+        self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 }
 
-pub(crate) struct ActiveVisit {
-    pub(crate) section: Section,
-    pub(crate) visit: Rc<SettingsVisit>,
-}
-
 pub struct SettingsView {
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub(super) uninstall: Option<Entity<crate::uninstall::Uninstall>>,
     focus: FocusHandle,
-    pub(crate) active: Option<ActiveVisit>,
+    pub(crate) active: Option<Rc<SettingsVisit>>,
     width: f32,
     pub(crate) settings: Settings,
     pub(crate) settings_error: Option<String>,
     pub(crate) persistence: SettingsPersistence,
     pub(crate) account_view: Entity<AccountView>,
+    pub(crate) cloud_privacy: Entity<crate::privacy::CloudPrivacy>,
     pub(crate) message_settings: Entity<MessageSettings>,
+    pub(crate) custom_density: bool,
     pub(crate) shortcut_editor: ShortcutEditor,
     pub(crate) data_settings: DataSettings,
     pub(crate) player_rate_input: Entity<InputState>,
@@ -98,6 +168,7 @@ pub struct SettingsView {
     pub(crate) danmaku_rule_editor: RuleEditor,
     pub(crate) cdn_settings: CdnSettings,
     pub(crate) maintenance: MaintenanceSettings,
+    pub(crate) error_log: crate::diagnostics::ErrorLog,
     pub(crate) favorite_picker: FavoritePicker,
     pub(crate) comment_keywords: PreferenceKeywords,
     pub(crate) dynamic_keywords: PreferenceKeywords,
@@ -120,15 +191,8 @@ impl Render for SettingsView {
         let Some(active) = &self.active else {
             return div().into_any_element();
         };
-        active.visit.sections.update_layout(
-            active.section,
-            content_width(self.width, self.settings.scale()),
-            window,
-            cx,
-        );
         let palette = Palette::for_theme(self.settings.theme, window);
-        self.settings_page(active, self.width, palette, window, cx)
-            .into_any_element()
+        self.settings_page(active, self.width, palette, cx).into_any_element()
     }
 }
 
@@ -142,33 +206,36 @@ impl SettingsView {
     ) -> Self {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let message_settings = cx.new(|cx| MessageSettings::new(window, cx));
+        let cloud_privacy = cx.new(|_| crate::privacy::CloudPrivacy::new(account_view.clone()));
         let subscriptions = vec![
+            cx.subscribe(&cloud_privacy, |_, _, detail, cx| cx.emit(*detail)),
+            cx.subscribe(&message_settings, |_, _, detail, cx| cx.emit(*detail)),
             cx.observe_global::<CurrentSettings>(Self::settings_synced),
             cx.observe_global_in::<DataRestored>(window, Self::data_restored),
             cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
+                view.favorite_picker = FavoritePicker::default();
                 view.message_settings
                     .update(cx, |settings, cx| settings.refresh_account(window, cx));
+                view.cloud_privacy.update(cx, |_, cx| cx.notify());
+                cx.notify();
             }),
             cx.observe_global::<AppUpdate>(|_, cx| cx.notify()),
             cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
-            cx.subscribe_in(
-                &message_settings,
-                window,
-                |view, _, event: &EditMessagePrefs, window, cx| {
-                    view.edit_settings(window, cx, |settings| settings.messages = event.0);
-                },
-            ),
             #[cfg(any(target_os = "linux", windows))]
             cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
         ];
         Self {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            uninstall: None,
             focus: cx.focus_handle(),
             active: None,
             width: f32::from(window.viewport_size().width),
             settings_error,
             persistence,
+            cloud_privacy,
             account_view,
             message_settings,
+            custom_density: false,
             shortcut_editor: ShortcutEditor::new(window, cx),
             data_settings: DataSettings::new(&settings.webdav.prefs, window, cx),
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
@@ -176,6 +243,7 @@ impl SettingsView {
             danmaku_rule_editor: RuleEditor::new(window, cx),
             cdn_settings: CdnSettings::new(window, cx),
             maintenance: MaintenanceSettings::new(&settings, window, cx),
+            error_log: Default::default(),
             favorite_picker: FavoritePicker::default(),
             comment_keywords: PreferenceKeywords::new(
                 |settings| &mut settings.comments.keywords,
@@ -188,55 +256,56 @@ impl SettingsView {
                 cx,
             ),
             feed_settings: FeedSettings::new(&settings.feed.filters, window, cx),
-            search_settings: SearchSettings::new(window, cx),
+            search_settings: SearchSettings::new(cx),
             segment_settings: SegmentSettings::new(&settings.segments, window, cx),
             settings,
             _subscriptions: subscriptions,
         }
     }
 
-    pub fn new_visit(
-        section: Section,
-        scroll: ScrollHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Rc<SettingsVisit> {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
-        let input_events = cx.subscribe(&input, {
-            let scroll = scroll.clone();
-            move |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    scroll.set_offset(Default::default());
-                    cx.notify();
-                }
-            }
-        });
-        Rc::new(SettingsVisit {
-            input,
-            sections: Sections::new(section, window, cx),
-            scroll,
-            _input_events: input_events,
-        })
-    }
-
     pub fn activate(
         &mut self,
         section: Section,
         visit: Rc<SettingsVisit>,
+        detail: Option<crate::SettingsDetail>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         #[cfg(windows)]
         crate::system_switches::refresh_on_entry(section, cx);
-        if visit.sections.picker.read(cx).selected_value() != Some(&section) {
+        if visit.section.replace(section) != section {
             visit.reset_search(window, cx);
-            visit
-                .sections
-                .picker
-                .update(cx, |picker, cx| picker.set_selected_value(&section, window, cx));
         }
-        self.active = Some(ActiveVisit { section, visit });
-        if section == Section::Playback {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if detail == Some(crate::SettingsDetail::Uninstall)
+            && !self.uninstall.as_ref().is_some_and(|view| view.read(cx).starting())
+        {
+            self.uninstall =
+                platform::uninstall::Target::detect().map(|target| crate::uninstall::load(target, cx));
+        }
+        if detail == Some(crate::SettingsDetail::ErrorLog) {
+            self.show_error_log(window, cx);
+        }
+        let previous = visit.detail.replace(detail);
+        if previous != detail {
+            if previous == Some(crate::SettingsDetail::DanmakuRules) {
+                self.cancel_danmaku_rule(cx);
+            }
+            visit.detail_scroll.set_offset(Default::default());
+        }
+        self.cloud_privacy.update(cx, |view, cx| {
+            view.editing = detail == Some(crate::SettingsDetail::Privacy);
+            cx.notify()
+        });
+        self.message_settings.update(cx, |view, cx| {
+            view.panel = match detail {
+                Some(crate::SettingsDetail::Messages(panel)) => Some(panel),
+                _ => None,
+            };
+            cx.notify()
+        });
+        self.active = Some(visit);
+        if section == Section::Playback || detail == Some(crate::SettingsDetail::Sponsor) {
             self.recheck_sponsor_server(cx);
         }
         #[cfg(any(target_os = "linux", windows))]
@@ -299,7 +368,7 @@ impl SettingsView {
     fn settings_synced(&mut self, cx: &mut Context<Self>) {
         let settings = &cx.global::<CurrentSettings>().0;
         if self.settings.webdav.prefs != settings.webdav.prefs {
-            self.data_settings.clear_webdav_check();
+            self.data_settings.clear_webdav_feedback();
         }
         self.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
         self.settings = settings.clone();
@@ -324,5 +393,42 @@ impl SettingsView {
             self.favorite_picker = FavoritePicker::default();
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, TestDispatcher};
+
+    #[test]
+    fn title_search_restores_query_and_returns_focus_without_changing_the_active_tab() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let cx = app.add_empty_window();
+        cx.update(|window, cx| {
+            let owner = cx.new(|_| ());
+            let visit = owner.update(cx, |_, cx| {
+                SettingsVisit::new(Section::Shortcuts, ScrollHandle::new(), window, cx)
+            });
+            assert!(visit.search_input().is_none());
+            visit.focus_search(window, cx);
+            assert!(visit.input.read(cx).focus_handle(cx).is_focused(window));
+            visit.restore_search("字幕".into(), window, cx);
+            assert!(visit.search_input().is_some());
+            assert_eq!(visit.search_text(cx), "字幕");
+            visit.detail.set(Some(crate::SettingsDetail::Privacy));
+            assert!(visit.search_input().is_none());
+            assert!(!visit.close_search(window, cx));
+            visit.detail.set(None);
+            assert!(visit.search_input().is_some());
+            assert_eq!(visit.search_text(cx), "字幕");
+            assert!(visit.escape_search_input(window, cx));
+            assert!(visit.search_trigger().is_focused(window));
+            assert!(visit.search_input().is_none());
+            assert_eq!(visit.search_text(cx), "");
+            assert_eq!(visit.section.get(), Section::Shortcuts);
+            assert!(!visit.close_search(window, cx));
+        });
     }
 }

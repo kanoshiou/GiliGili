@@ -91,6 +91,16 @@ qualities!(Codec, Avc, {
     Av1 = 13 => "AV1",
 });
 
+impl Codec {
+    pub const fn preference_order(self) -> [Self; 3] {
+        match self {
+            Self::Av1 => [Self::Av1, Self::Hevc, Self::Avc],
+            Self::Hevc => [Self::Hevc, Self::Avc, Self::Av1],
+            Self::Avc => [Self::Avc, Self::Hevc, Self::Av1],
+        }
+    }
+}
+
 qualities!(LiveQuality, Original, {
     Dolby = 30000 => "杜比",
     Original4k = 25000 => "4K 原画",
@@ -242,7 +252,6 @@ pub struct CatalogRequest {
     pub episode: Option<PlaybackEpisode>,
     pub episode_restriction: Option<PlaybackRestriction>,
     pub account: PlaybackAccount,
-    pub guest_1080: bool,
     pub translation: Option<AudioTranslation>,
 }
 
@@ -253,7 +262,7 @@ impl CatalogRequest {
             self.cid,
             self.episode,
             StreamOptions {
-                guest_1080: self.guest_1080,
+                guest_1080: true,
                 authenticated: self.account.authenticated,
                 cookie: self.account.cookie.as_ref(),
                 translation: self.translation.as_ref(),
@@ -289,6 +298,11 @@ pub struct VideoSource {
 pub struct Selection {
     pub video: usize,
     pub audio: Option<usize>,
+}
+
+pub struct CdnMeasurement {
+    pub latency: Duration,
+    pub bytes_per_second: u64,
 }
 
 #[derive(Clone)]
@@ -587,7 +601,7 @@ pub trait StreamsPort {
         options: StreamOptions<'_>,
     ) -> Result<StreamCatalog, RequestError>;
 
-    fn probe_cdn(&self, endpoint: &CdnEndpoint) -> Result<u64, RequestError>;
+    fn probe_cdn(&self, endpoint: &CdnEndpoint) -> Result<CdnMeasurement, RequestError>;
 
     fn cdn_latency(&self, endpoint: &CdnEndpoint) -> Result<Duration, RequestError>;
 
@@ -735,6 +749,16 @@ mod tests {
         assert_eq!(selected(&catalog), Some(AudioQuality::Kbps64.code()));
         catalog.audio.clear();
         assert_eq!(selected(&catalog), None);
+    }
+
+    #[test]
+    fn codec_presets_rank_every_codec_with_the_preferred_one_first() {
+        for codec in Codec::ALL {
+            let order = codec.preference_order();
+            assert_eq!(order.first(), Some(codec));
+            assert_eq!(order.len(), Codec::ALL.len());
+            assert!(Codec::ALL.iter().all(|item| order.contains(item)));
+        }
     }
 
     #[test]

@@ -1,13 +1,12 @@
 use std::num::NonZeroU64;
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Subscription, Window,
+    AnyElement, App, Context, Div, Entity, Subscription, Window,
     assets::IconName,
     base::input::{Escape, InputEvent, InputState},
     component::{
-        ActiveTheme, ColorName, Sizable, WindowExt,
+        ActiveTheme, ColorName, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        notification::{Notification, NotificationDelivery},
         tag::Tag,
     },
     div,
@@ -20,29 +19,29 @@ use crate::{
     CurrentSettings, Dismiss, SettingsView,
     preferences::{
         Settings,
-        danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Rule, RuleKind},
+        danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Rule, RuleKind, Style},
     },
     ui::{
         Palette,
         page::{icon_button, interactive_row},
         settings::{
-            CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, control_border, hint,
-            inset_input, row_inset,
+            CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, SettingRow, RowLayout, action_flow,
+            control_border, hint, inset_input, row_inset,
         },
     },
 };
 
 use super::{
     Card,
-    controls::{choice, step_control, toggle_chip, toggle_group},
+    controls::{choice, segmented, step_control, toggle_chip, toggle_group},
+    watching::{Detail, WatchRows},
 };
 
 const RULE_KINDS: [RuleKind; 3] = [RuleKind::Keyword, RuleKind::Regex, RuleKind::User];
 const RULE_CHANGED: &str = "这条规则已更改，请重新选择。";
-pub(super) const RULES_TITLE: &str = "自定义规则";
+pub(super) const RULES_TITLE: &str = "自定义屏蔽规则";
+pub(super) const STYLE: &str = "弹幕样式";
 const SEGMENTED_RULE_WIDTH: f32 = 480.;
-
-type Row = (Card, &'static str, &'static str, AnyElement);
 
 struct RuleDraft {
     kind: RuleKind,
@@ -63,11 +62,12 @@ impl RuleDraft {
             input.set_value(text, window, cx);
             input
         });
-        let input_events = cx.subscribe_in(&input, window, move |view, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                submit(view, window, cx);
-            }
-        });
+        let input_events =
+            cx.subscribe_in(&input, window, move |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => submit(view, window, cx),
+                InputEvent::Change if view.danmaku_rule_editor.error.take().is_some() => cx.notify(),
+                _ => {}
+            });
         Self { kind, input, _input_events: input_events }
     }
 
@@ -110,6 +110,7 @@ impl RuleEdit {
 pub(crate) struct RuleEditor {
     add: RuleDraft,
     edit: Option<RuleEdit>,
+    error: Option<String>,
 }
 
 impl RuleEditor {
@@ -123,6 +124,7 @@ impl RuleEditor {
                 cx,
             ),
             edit: None,
+            error: None,
         }
     }
 
@@ -134,123 +136,220 @@ impl RuleEditor {
 }
 
 impl SettingsView {
-    pub(super) fn danmaku_rows(&self, palette: Palette, cx: &Context<Self>) -> Vec<Row> {
+    pub(super) fn danmaku_rows(&self, rows: &mut WatchRows, palette: Palette, cx: &Context<Self>) {
         let prefs = &self.settings.danmaku;
-        let toggle = |card, id, label, enabled, field: fn(&mut Settings) -> &mut bool| {
-            (
-                card,
-                label,
-                "",
-                self.settings_toggle(id, label, enabled, field, cx).into_any_element(),
-            )
-        };
-        let number = |card, kind: Numeric, id| {
-            let setting = kind.setting();
-            let value = setting.value(prefs);
-            (
-                card,
-                setting.label,
-                "",
-                step_control(
-                    id,
-                    setting.label,
-                    value,
-                    (setting.minimum, setting.maximum, setting.step),
-                    (setting.format)(value),
-                    move |view, next, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            setting.set(&mut settings.danmaku, next);
-                        });
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            )
-        };
+        let toggle =
+            |card, id, label, enabled, field| self.danmaku_toggle(card, id, label, enabled, field, cx);
+        let number = |card, kind, id| self.danmaku_number(card, kind, id, cx);
         let defaults = Card::DanmakuDefaults;
         let filters = Card::DanmakuFilters;
-        let rendering = Card::DanmakuDisplay;
         let area = Numeric::Area.setting();
         let cloud = Numeric::Cloud.setting();
         let cloud_levels = cloud.minimum..=cloud.maximum;
-        let mut rows = vec![
-            toggle(
-                defaults,
-                "danmaku-default-enabled",
-                "默认开启弹幕",
-                prefs.enabled,
-                |settings| &mut settings.danmaku.enabled,
-            ),
-            number(defaults, Numeric::Opacity, "danmaku-default-opacity"),
+        rows.extend(
+            [
+                toggle(
+                    defaults,
+                    "danmaku-default-enabled",
+                    "默认开启弹幕",
+                    prefs.enabled,
+                    |settings| &mut settings.danmaku.enabled,
+                ),
+                number(defaults, Numeric::Opacity, "danmaku-default-opacity"),
+                (
+                    defaults,
+                    area.label,
+                    "",
+                    self.danmaku_number_choice("danmaku-default-area", area, AREA_PRESETS, cx),
+                ),
+                (
+                    defaults,
+                    "按类型显示",
+                    "",
+                    self.danmaku_default_types(palette, cx).into_any_element(),
+                ),
+            ],
+            cx,
+        );
+        let direct =
+            !rows.query.is_empty() && ("弹幕渲染".contains(rows.query) || "自定义".contains(rows.query));
+        let current = prefs.style();
+        let presets = segmented(
+            "danmaku-style",
+            Style::PRESETS,
+            current,
+            |view, style, window, cx| {
+                view.edit_settings(window, cx, |settings| settings.danmaku.set_style(style));
+            },
+            cx,
+        );
+        let custom = rows
+            .toggle(Detail::Danmaku, cx)
+            .when(!Style::PRESETS.iter().any(|&(style, _)| style == current), |button| {
+                button.text_color(rgb(palette.accent))
+            });
+        rows.add(
             (
                 defaults,
-                area.label,
+                STYLE,
                 "",
-                self.danmaku_number_choice("danmaku-default-area", area, AREA_PRESETS, cx),
+                action_flow()
+                    .justify_end()
+                    .child(presets)
+                    .when(!direct, |controls| controls.child(custom))
+                    .into_any_element(),
             ),
-            (
+            cx,
+        );
+        let numbers = [
+            (Numeric::WindowSize, "danmaku-font-size"),
+            (Numeric::FullscreenSize, "danmaku-fullscreen-font-size"),
+            (Numeric::Weight, "danmaku-font-weight"),
+            (Numeric::Outline, "danmaku-outline"),
+            (Numeric::LineHeight, "danmaku-line-height"),
+        ];
+        let expanded = direct || rows.expanded(Detail::Danmaku, cx) && rows.matches(defaults, STYLE);
+        for group in numbers.chunks(3) {
+            let fields = group
+                .iter()
+                .filter(|(kind, _)| {
+                    expanded || !rows.query.is_empty() && kind.setting().label.contains(rows.query)
+                })
+                .map(|&(kind, id)| {
+                    let (_, label, _, control) = number(defaults, kind, id);
+                    (label, control)
+                })
+                .collect::<Vec<_>>();
+            if !fields.is_empty() {
+                rows.push(defaults, crate::ui::settings::grouped_controls(fields).id(group[0].1));
+            }
+        }
+        let motion = crate::SettingsDetail::DanmakuMotion;
+        if rows.matches(defaults, motion.title())
+            || self
+                .motion_rows(cx)
+                .iter()
+                .any(|(_, label, _, _)| rows.matches(defaults, label))
+        {
+            rows.push(
                 defaults,
-                "按类型显示",
-                "",
-                self.danmaku_default_types(palette, cx).into_any_element(),
-            ),
-            (
-                filters,
-                cloud.label,
-                "等级越高，屏蔽的弹幕越多",
-                self.danmaku_number_choice("danmaku-default-cloud", cloud, cloud_levels, cx),
-            ),
+                div()
+                    .id(motion.title())
+                    .child(motion.entry(hint("时长、速度与悬停", cx), cx)),
+            );
+        }
+        rows.extend(
+            [
+                (
+                    filters,
+                    cloud.label,
+                    "等级越高，屏蔽的弹幕越多",
+                    self.danmaku_number_choice("danmaku-default-cloud", cloud, cloud_levels, cx),
+                ),
+                toggle(
+                    filters,
+                    "danmaku-default-merge",
+                    "合并重复弹幕",
+                    prefs.merge,
+                    |settings| &mut settings.danmaku.merge,
+                ),
+                toggle(
+                    filters,
+                    "danmaku-default-avoid-subjects",
+                    "避开人物",
+                    prefs.avoid_subjects,
+                    |settings| &mut settings.danmaku.avoid_subjects,
+                ),
+            ],
+            cx,
+        );
+        if rows.matches(filters, RULES_TITLE) {
+            let summary = hint(format!("{} 条", prefs.rules.len()), cx);
+            let entry = crate::SettingsDetail::DanmakuRules.entry(summary, cx);
+            rows.push(filters, div().id("manage-danmaku-rules").child(entry));
+        }
+    }
+
+    fn danmaku_toggle(
+        &self,
+        card: Card,
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        field: fn(&mut Settings) -> &mut bool,
+        cx: &Context<Self>,
+    ) -> crate::watching::Row {
+        (
+            card,
+            label,
+            "",
+            self.settings_toggle(id, label, enabled, field, cx).into_any_element(),
+        )
+    }
+    fn danmaku_number(
+        &self,
+        card: Card,
+        kind: Numeric,
+        id: &'static str,
+        cx: &Context<Self>,
+    ) -> crate::watching::Row {
+        let setting = kind.setting();
+        let value = setting.value(&self.settings.danmaku);
+        (
+            card,
+            setting.label,
+            "",
+            step_control(
+                id,
+                setting.label,
+                value,
+                (setting.minimum, setting.maximum, setting.step),
+                (setting.format)(value),
+                move |view, next, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        setting.set(&mut settings.danmaku, next);
+                    });
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+    pub(super) fn motion_rows(&self, cx: &Context<Self>) -> Vec<crate::watching::Row> {
+        let prefs = &self.settings.danmaku;
+        let defaults = Card::DanmakuDefaults;
+        let toggle =
+            |card, id, label, enabled, field| self.danmaku_toggle(card, id, label, enabled, field, cx);
+        let toggles = [
             toggle(
-                filters,
-                "danmaku-default-merge",
-                "合并重复弹幕",
-                prefs.merge,
-                |settings| &mut settings.danmaku.merge,
-            ),
-            toggle(
-                filters,
-                "danmaku-default-avoid-subjects",
-                "避开人物",
-                prefs.avoid_subjects,
-                |settings| &mut settings.danmaku.avoid_subjects,
-            ),
-            toggle(
-                rendering,
+                defaults,
                 "danmaku-fixed-speed",
                 "固定滚动速度",
                 prefs.fixed_speed,
                 |settings| &mut settings.danmaku.fixed_speed,
             ),
             toggle(
-                rendering,
+                defaults,
                 "danmaku-fixed-to-scroll",
                 "固定改滚动",
                 prefs.fixed_to_scroll,
                 |settings| &mut settings.danmaku.fixed_to_scroll,
             ),
             toggle(
-                rendering,
+                defaults,
                 "danmaku-hover-actions",
                 "弹幕悬停操作",
                 prefs.hover_actions,
                 |settings| &mut settings.danmaku.hover_actions,
             ),
         ];
-        rows.extend(
-            [
-                (Numeric::WindowSize, "danmaku-font-size"),
-                (Numeric::FullscreenSize, "danmaku-fullscreen-font-size"),
-                (Numeric::Weight, "danmaku-font-weight"),
-                (Numeric::Outline, "danmaku-outline"),
-                (Numeric::LineHeight, "danmaku-line-height"),
-                (Numeric::ScrollDuration, "danmaku-scroll-duration"),
-                (Numeric::FixedDuration, "danmaku-fixed-duration"),
-            ]
-            .map(|(kind, id)| number(rendering, kind, id)),
-        );
+        let mut rows = vec![
+            self.danmaku_number(defaults, Numeric::ScrollDuration, "danmaku-scroll-duration", cx),
+            self.danmaku_number(defaults, Numeric::FixedDuration, "danmaku-fixed-duration", cx),
+        ];
+        rows.extend(toggles);
         rows
     }
-
     fn danmaku_number_choice(
         &self,
         id: &'static str,
@@ -326,56 +425,41 @@ impl SettingsView {
             .flex()
             .flex_col()
             .child(
-                row_inset()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_size(LABEL_SIZE)
-                                    .child(RULES_TITLE),
-                            )
-                            .child(hint(format!("{} 条", rules.len()), cx)),
-                    )
-                    .child(hint("匹配到的弹幕将自动隐藏", cx).min_w_0().truncate()),
-            )
-            .child(
-                div()
-                    .mx(rems(SECTION_PADDING / 14.))
-                    .mb_2()
-                    .p_2()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(CONTROL_RADIUS)
-                    .bg(cx.theme().foreground.alpha(0.035))
-                    .child(div().flex_none().child(kinds))
-                    .child(
-                        inset_input(&add.input, cx)
-                            .flex_1()
-                            .min_w_0()
-                            .aria_label("新增规则内容")
-                            .accessibility_id("danmaku-rule-add-content"),
-                    )
-                    .child(
-                        Button::new("add-danmaku-rule")
-                            .small()
-                            .primary()
-                            .h(CONTROL_HEIGHT)
-                            .flex_none()
-                            .label("添加")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.add_danmaku_rule(window, cx);
-                            })),
-                    ),
+                SettingRow::new(
+                    "新增规则",
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_none().child(kinds))
+                        .child(
+                            inset_input(&add.input, cx)
+                                .flex_1()
+                                .min_w_0()
+                                .aria_label("新增规则内容")
+                                .accessibility_id("danmaku-rule-add-content"),
+                        )
+                        .child(
+                            Button::new("add-danmaku-rule")
+                                .small()
+                                .primary()
+                                .h(CONTROL_HEIGHT)
+                                .flex_none()
+                                .label("添加")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.add_danmaku_rule(window, cx);
+                                })),
+                        ),
+                )
+                .layout(RowLayout::Editor)
+                .help("匹配到的弹幕将自动隐藏")
+                .status(self.danmaku_rule_editor.error.as_ref().map(|message| {
+                    hint(message.clone(), cx)
+                        .text_color(rgb(palette.danger.ink))
+                        .into_any_element()
+                }))
+                .render(cx),
             )
             .child(
                 div()
@@ -530,17 +614,24 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         if cx.global::<CurrentSettings>().0.danmaku.rules.get(index) != Some(rule) {
-            rule_error(RULE_CHANGED, window, cx);
+            self.rule_error(RULE_CHANGED, cx);
             return;
         }
         let (kind, text) = rule_parts(rule);
         let draft = RuleDraft::new(kind, text, Self::save_danmaku_rule, window, cx);
         draft.input.update(cx, |input, cx| input.focus(window, cx));
+        self.danmaku_rule_editor.error = None;
         self.danmaku_rule_editor.edit = Some(RuleEdit { index, original: rule.clone(), draft });
         cx.notify();
     }
 
-    fn cancel_danmaku_rule(&mut self, cx: &mut Context<Self>) {
+    fn rule_error(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.danmaku_rule_editor.error = Some(message.into());
+        cx.notify();
+    }
+
+    pub(super) fn cancel_danmaku_rule(&mut self, cx: &mut Context<Self>) {
+        self.danmaku_rule_editor.error = None;
         self.danmaku_rule_editor.edit = None;
         cx.notify();
     }
@@ -558,7 +649,7 @@ impl SettingsView {
                 });
                 cx.notify();
             }
-            Err(error) => rule_error(error, window, cx),
+            Err(error) => self.rule_error(error, cx),
         }
     }
 
@@ -569,7 +660,7 @@ impl SettingsView {
         let rules = &cx.global::<CurrentSettings>().0.danmaku.rules;
         if !edit.is_current(rules) {
             self.cancel_danmaku_rule(cx);
-            rule_error(RULE_CHANGED, window, cx);
+            self.rule_error(RULE_CHANGED, cx);
             return;
         }
         let index = edit.index;
@@ -578,7 +669,7 @@ impl SettingsView {
         });
         match result {
             Ok(()) => self.cancel_danmaku_rule(cx),
-            Err(error) => rule_error(error, window, cx),
+            Err(error) => self.rule_error(error, cx),
         }
     }
 
@@ -591,14 +682,15 @@ impl SettingsView {
     ) {
         let rules = &cx.global::<CurrentSettings>().0.danmaku.rules;
         if rules.get(index) != Some(rule) {
-            rule_error(RULE_CHANGED, window, cx);
+            self.rule_error(RULE_CHANGED, cx);
             return;
         }
+        self.danmaku_rule_editor.error = None;
         self.danmaku_rule_editor.discard_stale(rules);
         if let Err(error) = self.try_edit_settings(window, cx, |settings| {
             settings.danmaku.rules.remove(index);
         }) {
-            rule_error(error, window, cx);
+            self.rule_error(error, cx);
             return;
         }
         if let Some(edit) = &mut self.danmaku_rule_editor.edit {
@@ -616,15 +708,6 @@ const RULE_KIND_WIDTH: gpui_kit::Rems = rems(6.5);
 
 fn rule_icon(id: &'static str, icon: IconName, label: &'static str) -> Button {
     icon_button(id, icon, label).w(CONTROL_HEIGHT).h(CONTROL_HEIGHT)
-}
-
-fn rule_error(message: impl Into<gpui_kit::SharedString>, window: &mut Window, cx: &mut App) {
-    window.push_notification(
-        Notification::error(message)
-            .id::<RuleEditor>()
-            .delivery(NotificationDelivery::InApp),
-        cx,
-    );
 }
 
 fn rule_kind_label(kind: RuleKind) -> &'static str {

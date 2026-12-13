@@ -501,18 +501,6 @@ pub struct PlaybackStats {
     pub input_bytes_per_second: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum VideoSync {
-    #[default]
-    Audio,
-    Desync,
-}
-
-impl VideoSync {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::Audio, "以音频为准"), (Self::Desync, "不校正")];
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Buffer {
     pub mib: u16,
@@ -556,7 +544,6 @@ impl Volume {
 pub struct OutputOptions {
     pub hardware: HardwareDecode,
     pub super_resolution: SuperResolution,
-    pub sync: VideoSync,
     pub buffer: Buffer,
     pub volume: Volume,
 }
@@ -665,14 +652,12 @@ pub struct PlayerOptions {
     pub rates: Vec<u16>,
     pub hold_rate: HoldRate,
     pub end_behavior: Option<EndBehavior>,
-    pub reverse_from_first: bool,
     pub autoplay: bool,
     pub enter_fullscreen: bool,
     pub exit_fullscreen: bool,
     pub show_interactions: bool,
     pub show_screenshot: bool,
     pub progress_style: ProgressStyle,
-    pub long_controls: bool,
     pub pause_hidden: bool,
 }
 
@@ -684,14 +669,12 @@ impl Default for PlayerOptions {
             rates: DEFAULT_RATES.to_vec(),
             hold_rate: HoldRate::Fixed(200),
             end_behavior: None,
-            reverse_from_first: true,
             autoplay: true,
             enter_fullscreen: false,
             exit_fullscreen: true,
             show_interactions: true,
             show_screenshot: true,
             progress_style: ProgressStyle::Standard,
-            long_controls: false,
             pause_hidden: false,
         }
     }
@@ -728,9 +711,9 @@ pub enum SubtitlePolicy {
 impl SubtitlePolicy {
     pub const ALL: [(Self, &'static str); 4] = [
         (Self::Off, "默认关闭"),
-        (Self::PreferManual, "优先非 AI 字幕"),
-        (Self::SkipAutomatic, "跳过 AI 字幕"),
-        (Self::WhenMuted, "仅静音时允许 AI 字幕"),
+        (Self::PreferManual, "优先非 AI"),
+        (Self::SkipAutomatic, "跳过 AI"),
+        (Self::WhenMuted, "仅静音 AI"),
     ];
 
     pub fn select(self, automatic: impl IntoIterator<Item = bool>, muted: bool) -> Option<usize> {

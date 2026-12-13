@@ -2,22 +2,22 @@ use std::num::NonZeroU64;
 
 use app_core::{
     RequestError,
-    space::account::{OwnSpace, PrivacySetting, Profile, ProfileFields, SUBMISSION_URL, Sex},
+    space::account::{OwnSpace, Profile, ProfileFields, SUBMISSION_URL, Sex},
 };
 use gpui_kit::{
     App, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, PathPromptOptions, Subscription,
     Task, Window,
     base::input::{InputState, TextareaState},
     component::{
-        Disableable, WindowExt,
+        WindowExt,
         input::{Input, Textarea},
-        switch::Switch,
     },
     div,
     prelude::*,
     px, rgb,
 };
 
+use ui_account::privacy::PrivacyForm;
 use ui_core::snapshot::Load;
 use ui_kit::ui::{self, Palette};
 
@@ -57,8 +57,7 @@ impl Section {
         let (headings, rows) = match self {
             Self::Profile => return client.profile().map(SectionData::Profile),
             Self::Privacy => {
-                let saved = client.privacy()?;
-                return Ok(SectionData::Privacy { draft: saved.clone(), saved });
+                return client.privacy().map(PrivacyForm::new).map(SectionData::Privacy);
             }
             Self::Devices => (
                 ["设备名称", "最近登录", "来源"],
@@ -112,10 +111,7 @@ impl Section {
 
 enum SectionData {
     Profile(Profile),
-    Privacy {
-        saved: Vec<PrivacySetting>,
-        draft: Vec<PrivacySetting>,
-    },
+    Privacy(PrivacyForm),
     Records {
         headings: [&'static str; 3],
         rows: Vec<[String; 3]>,
@@ -367,25 +363,22 @@ impl SpaceAccountView {
         if self.busy() {
             return;
         }
-        let Load::Ready(SectionData::Privacy { saved, draft }) = &self.data else {
+        let Load::Ready(SectionData::Privacy(form)) = &self.data else {
             return;
         };
-        if saved == draft {
+        let changes = form.changes();
+        if changes.is_empty() {
             return;
         }
-        let settings = draft.clone();
         self.status = None;
         self.request(
             window,
             cx,
-            move |client| {
-                client.save_privacy(&settings)?;
-                Ok(settings)
-            },
+            move |client| client.save_privacy(&changes),
             |this, result, _, cx| match result {
-                Ok(settings) => {
-                    if let Load::Ready(SectionData::Privacy { saved, .. }) = &mut this.data {
-                        *saved = settings;
+                Ok(()) => {
+                    if let Load::Ready(SectionData::Privacy(form)) = &mut this.data {
+                        form.commit();
                     }
                     cx.emit(SpaceAccountEvent::ProfileChanged);
                 }
@@ -468,64 +461,6 @@ impl SpaceAccountView {
             )
     }
 
-    fn render_privacy(
-        &self,
-        saved: &[PrivacySetting],
-        draft: &[PrivacySetting],
-        cx: &Context<Self>,
-    ) -> Div {
-        let palette = self.palette;
-        if draft.is_empty() {
-            return ui::notice(palette, "当前账号没有可编辑的空间隐私设置", None);
-        }
-        let locked = self.busy();
-        let can_save = !locked && saved != draft;
-        panel(palette)
-            .children(draft.iter().map(|setting| {
-                let key = setting.key;
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .min_h_8()
-                    .child(div().min_w_0().child(key.label()))
-                    .child(
-                        Switch::new(key.label())
-                            .accessibility_label(key.label())
-                            .color(rgb(palette.accent))
-                            .checked(setting.enabled)
-                            .disabled(locked)
-                            .on_change(cx.listener(move |this, value, _, cx| {
-                                if let Load::Ready(SectionData::Privacy { draft, .. }) = &mut this.data
-                                    && let Some(setting) =
-                                        draft.iter_mut().find(|setting| setting.key == key)
-                                {
-                                    setting.enabled = *value;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-            }))
-            .child(
-                div().flex().child(
-                    ui::button(
-                        "space-save-privacy",
-                        if locked {
-                            "保存中…"
-                        } else {
-                            "保存空间隐私"
-                        },
-                        true,
-                    )
-                    .when(!can_save, |button| button.opacity(0.55))
-                    .when(can_save, |button| {
-                        button.on_click(cx.listener(|this, _, window, cx| this.save_privacy(window, cx)))
-                    }),
-                ),
-            )
-    }
-
     fn render_records(&self, headings: &[&'static str; 3], rows: &[[String; 3]]) -> Div {
         let palette = self.palette;
         if rows.is_empty() {
@@ -555,7 +490,16 @@ impl Render for SpaceAccountView {
                     ),
                 ),
             Load::Ready(SectionData::Profile(profile)) => self.render_profile(profile, cx),
-            Load::Ready(SectionData::Privacy { saved, draft }) => self.render_privacy(saved, draft, cx),
+            Load::Ready(SectionData::Privacy(form)) => form.render(
+                locked,
+                |view, key, value| {
+                    if let Load::Ready(SectionData::Privacy(form)) = &mut view.data {
+                        form.set(key, value);
+                    }
+                },
+                Self::save_privacy,
+                cx,
+            ),
             Load::Ready(SectionData::Records { headings, rows }) => self.render_records(headings, rows),
         };
         div()

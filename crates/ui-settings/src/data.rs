@@ -19,16 +19,18 @@ use gpui_kit::{
 use ui_core::{accounts::AccountChanges, services::DataWork};
 use crate::{
     CurrentSettings, InterfaceFonts, SettingsView, local_data,
-    preferences::Settings,
+    preferences::{Settings, WebDavSettings},
+    network_data::NetworkPage,
     ui::feedback::{COPIED_LABEL, Feedback},
 };
 
-use crate::ui::settings::{action_footer, form_grid, form_status, hint, inset_input};
+use crate::ui::settings::{SettingRow, RowLayout, hint, inset_input, row_inset};
 
 use ui_core::preferences::changes::DataRestored;
 
-use super::{choices, controls::field, settings_input};
+use super::{choices, controls::divided_rows, settings_input};
 
+const BACKUP_BUTTON_WIDTH: gpui_kit::Rems = gpui_kit::rems(76. / 14.);
 const WEBDAV_FIELDS: [(&str, &str); 4] = [
     ("服务器地址", "webdav-address"),
     ("账号", "webdav-username"),
@@ -36,7 +38,8 @@ const WEBDAV_FIELDS: [(&str, &str); 4] = [
     ("备份目录", "webdav-directory"),
 ];
 
-enum WebDavCheck {
+enum WebDavFeedback {
+    Saved,
     Checking,
     Connected,
     Failed(String),
@@ -44,10 +47,11 @@ enum WebDavCheck {
 
 pub(crate) struct DataSettings {
     webdav: [Entity<InputState>; WEBDAV_FIELDS.len()],
-    webdav_check: Option<WebDavCheck>,
+    webdav_feedback: Option<WebDavFeedback>,
     manual: Option<(Format, Entity<TextareaState>)>,
     copied: Option<(Format, Entity<Feedback>)>,
     notice: Option<String>,
+    notice_page: Option<NetworkPage>,
     _webdav_events: [Subscription; WEBDAV_FIELDS.len()],
 }
 
@@ -62,31 +66,45 @@ impl DataSettings {
         let events = webdav.each_ref().map(|input| {
             cx.subscribe(input, |view, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
-                    view.data_settings.clear_webdav_check();
+                    view.data_settings.clear_webdav_feedback();
                     cx.notify();
                 }
             })
         });
         Self {
             webdav,
-            webdav_check: None,
+            webdav_feedback: None,
             manual: None,
             copied: None,
             notice: None,
+            notice_page: None,
             _webdav_events: events,
         }
     }
 
-    pub(super) fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+    pub(super) fn webdav_matches(query: &str) -> bool {
+        WEBDAV_FIELDS.iter().any(|(label, _)| label.contains(query)) || "测试连接".contains(query)
     }
 
-    pub(crate) fn clear_webdav_check(&mut self) {
-        self.webdav_check = None;
+    pub(super) fn notice(&self, page: Option<NetworkPage>) -> Option<&str> {
+        self.notice.as_deref().filter(|_| self.notice_page == page)
+    }
+
+    pub(crate) fn clear_webdav_feedback(&mut self) {
+        self.webdav_feedback = None;
     }
 
     pub(super) fn editing_json(&self, format: Format) -> bool {
         self.manual.as_ref().is_some_and(|(target, _)| *target == format)
+    }
+
+    fn webdav_changed(&self, prefs: &WebDavPrefs, cx: &App) -> bool {
+        let [address, username, password, directory] =
+            self.webdav.each_ref().map(|input| input.read(cx).value());
+        address.trim() != prefs.address
+            || username.as_ref() != prefs.username
+            || password.as_ref() != prefs.password
+            || directory.trim() != prefs.directory
     }
 
     fn webdav_draft(&self, cx: &App) -> WebDavPrefs {
@@ -106,7 +124,7 @@ impl DataSettings {
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) {
-        self.clear_webdav_check();
+        self.clear_webdav_feedback();
         let values = [&prefs.address, &prefs.username, &prefs.password, &prefs.directory];
         for (field, value) in self.webdav.iter().zip(values) {
             field.update(cx, |field, cx| field.set_value(value.clone(), window, cx));
@@ -200,7 +218,7 @@ impl SettingsView {
             .secondary()
             .outline()
             .small()
-            .min_w(gpui_kit::px(76.))
+            .w(BACKUP_BUTTON_WIDTH)
             .label(label)
             .dropdown_caret(true)
             .disabled(DataWork::busy(cx))
@@ -235,66 +253,70 @@ impl SettingsView {
 
     pub(super) fn archive_controls(&self, cx: &Context<Self>) -> Div {
         choices([
-            self.data_button("save-data-archive", "导出 ZIP", cx, |view, window, cx| {
+            self.data_button("save-data-archive", "导出", cx, |view, window, cx| {
                 view.save_backup(Format::Archive, window, cx);
             })
+            .w(BACKUP_BUTTON_WIDTH)
             .secondary()
             .outline(),
-            self.data_button("open-data-archive", "导入 ZIP", cx, |view, window, cx| {
+            self.data_button("open-data-archive", "导入", cx, |view, window, cx| {
                 view.open_backup(Format::Archive, window, cx);
             })
+            .w(BACKUP_BUTTON_WIDTH)
             .secondary()
             .outline(),
         ])
     }
 
-    pub(super) fn webdav_form(&self, row_width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn webdav_summary(&self, cx: &Context<Self>) -> String {
+        let webdav = &self.settings.webdav;
+        webdav_status(
+            webdav,
+            self.data_settings.webdav_changed(&webdav.prefs, cx),
+            self.data_settings.webdav_feedback.as_ref(),
+        )
+    }
+
+    pub(super) fn webdav_rows(&self, cx: &Context<Self>) -> Div {
         let prefs = &self.settings.webdav.prefs;
-        let unconfigured = prefs.address.is_empty();
         let data = &self.data_settings;
-        let changed = data.webdav_draft(cx) != *prefs;
-        let checking = matches!(data.webdav_check, Some(WebDavCheck::Checking));
-        let status = match &data.webdav_check {
-            Some(WebDavCheck::Checking) => hint("正在检查连接…", cx),
-            Some(WebDavCheck::Connected) => hint("连接成功", cx),
-            Some(WebDavCheck::Failed(error)) => hint(error.clone(), cx).text_color(cx.theme().danger),
-            None => form_status(changed, None, if unconfigured { "未配置" } else { "已配置" }, cx),
-        };
-        div()
+        let changed = data.webdav_changed(prefs, cx);
+        let busy = DataWork::busy(cx);
+        let empty = data.webdav[0].read(cx).value().trim().is_empty();
+        let status =
+            webdav_form_status(changed, prefs.address.is_empty(), data.webdav_feedback.as_ref());
+        let actions = choices([
+            self.data_button("check-webdav", "测试连接", cx, Self::test_webdav)
+                .secondary()
+                .outline()
+                .disabled(busy || empty),
+            self.data_button("save-webdav", "保存配置", cx, Self::save_webdav)
+                .primary()
+                .disabled(busy || !changed),
+        ]);
+        let footer = row_inset()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(form_grid(row_width).children(WEBDAV_FIELDS.iter().zip(&data.webdav).map(
-                |(&(label, id), input)| {
-                    field(
-                        label,
-                        None,
-                        inset_input(input, cx).disabled(checking).accessibility_id(id),
-                        cx,
-                    )
-                },
-            )))
-            .child(action_footer(
-                Some(status),
-                choices([self
-                    .data_button("check-webdav", "保存并检查", cx, Self::save_webdav)
-                    .secondary()
-                    .outline()
-                    .disabled(!changed && unconfigured || DataWork::busy(cx))]),
-            ))
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                hint(format!("状态：{status}"), cx)
+                    .when(matches!(data.webdav_feedback, Some(WebDavFeedback::Failed(_))), |label| {
+                        label.text_color(cx.theme().danger)
+                    }),
+            )
+            .child(actions.ml_auto());
+        webdav_form(&data.webdav, footer, cx)
     }
 
     pub(super) fn webdav_sync_controls(&self, cx: &Context<Self>) -> (String, Div) {
         let webdav = &self.settings.webdav;
         let disabled = DataWork::busy(cx)
             || webdav.prefs.address.is_empty()
-            || self.data_settings.webdav_draft(cx) != webdav.prefs;
-        let last_backup = webdav.last_backup_at.map_or_else(
-            || "未备份".to_owned(),
-            |time| time.with_timezone(&Local).format("%F %R").to_string(),
-        );
+            || self.data_settings.webdav_changed(&webdav.prefs, cx);
         let actions = choices([
-            self.data_button("put-webdav", "备份至云端", cx, Self::backup_to_webdav)
+            self.data_button("put-webdav", "立即备份至云端", cx, Self::backup_to_webdav)
                 .secondary()
                 .outline()
                 .disabled(disabled),
@@ -304,6 +326,7 @@ impl SettingsView {
                 let application = crate::application(cx);
                 let local = local_data(cx);
                 view.data_task(
+                    Some(NetworkPage::WebDav),
                     window,
                     cx,
                     async move {
@@ -320,13 +343,14 @@ impl SettingsView {
             .outline()
             .disabled(disabled),
         ]);
-        (format!("备份应用设置与播放偏好 · 上次备份：{last_backup}"), actions)
+        (last_backup(webdav), actions)
     }
 
-    pub(super) fn reset_controls(&self, cx: &Context<Self>) -> Div {
-        choices([
-            self.data_button("reset-exported-settings", "重置偏好设置", cx, |view, window, cx| {
+    pub(super) fn reset_rows(&self, cx: &Context<Self>) -> [Div; 2] {
+        let preferences = self
+            .data_button("reset-exported-settings", "重置偏好…", cx, |view, window, cx| {
                 view.prompt_import(
+                    Some(NetworkPage::Cleanup),
                     local_data(cx).prepare_settings_reset(),
                     "重置偏好设置",
                     "重置",
@@ -335,11 +359,19 @@ impl SettingsView {
                 );
             })
             .secondary()
-            .outline(),
-            self.data_button("reset-all-data", "重置全部数据", cx, Self::confirm_reset)
-                .danger()
-                .outline(),
-        ])
+            .outline();
+        let everything = self
+            .data_button("reset-all-data", "重置全部…", cx, Self::confirm_reset)
+            .danger()
+            .outline();
+        [
+            SettingRow::new("偏好设置", preferences)
+                .status(Some("保留登录信息与离线缓存".into_any_element()))
+                .render(cx),
+            SettingRow::new("全部本地数据", everything)
+                .status(Some("清除登录信息、历史和离线内容并重启".into_any_element()))
+                .render(cx),
+        ]
     }
 
     pub(super) fn data_button(
@@ -362,6 +394,7 @@ impl SettingsView {
 
     fn data_task<T: 'static>(
         &mut self,
+        page: Option<NetworkPage>,
         window: &Window,
         cx: &mut Context<Self>,
         task: impl Future<Output = Result<Option<T>, String>> + 'static,
@@ -372,6 +405,7 @@ impl SettingsView {
         }
         cx.set_global(DataWork);
         self.data_settings.notice = None;
+        self.data_settings.notice_page = page;
         cx.refresh_windows();
         let handle = window.window_handle();
         cx.spawn(async move |view, cx| {
@@ -399,39 +433,48 @@ impl SettingsView {
 
     fn save_webdav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prefs = self.data_settings.webdav_draft(cx);
-        if prefs != cx.global::<CurrentSettings>().0.webdav.prefs {
-            self.edit_settings(window, cx, |settings| settings.webdav.set_prefs(prefs.clone()));
-            if let Some(error) = self.settings_error.take() {
-                self.data_settings.webdav_check = Some(WebDavCheck::Failed(error));
-                return;
-            }
+        if self.data_settings.notice_page == Some(NetworkPage::WebDav) {
+            self.data_settings.notice = None;
         }
-        if prefs.address.is_empty() {
-            self.data_settings.webdav_check = None;
-            return;
-        }
-        self.data_settings.webdav_check = Some(WebDavCheck::Checking);
+        let result = prefs.validate_for_save().and_then(|_| {
+            self.try_edit_settings(window, cx, |settings| settings.webdav.set_prefs(prefs))
+        });
+        self.data_settings.webdav_feedback = Some(match result {
+            Ok(()) => WebDavFeedback::Saved,
+            Err(error) => WebDavFeedback::Failed(error),
+        });
+        cx.notify();
+    }
+
+    fn test_webdav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = self.data_settings.webdav_draft(cx);
+        self.data_settings.webdav_feedback = Some(WebDavFeedback::Checking);
         let application = crate::application(cx);
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
+            Some(NetworkPage::WebDav),
             window,
             cx,
             async move {
                 let result = worker
                     .spawn(async move {
                         match application.check_webdav(&prefs) {
-                            Ok(()) => WebDavCheck::Connected,
+                            Ok(()) => WebDavFeedback::Connected,
                             Err(error) => {
                                 local.record_error("检查 WebDAV 连接失败", &error);
-                                WebDavCheck::Failed(error)
+                                WebDavFeedback::Failed(error)
                             }
                         }
                     })
                     .await;
                 Ok(Some(result))
             },
-            |view, result, _, _| view.data_settings.webdav_check = Some(result),
+            |view, result, _, _| {
+                if matches!(view.data_settings.webdav_feedback, Some(WebDavFeedback::Checking)) {
+                    view.data_settings.webdav_feedback = Some(result);
+                }
+            },
         );
     }
 
@@ -443,6 +486,7 @@ impl SettingsView {
         let app = cx.to_async();
         let publish = self.persistence.publish;
         self.data_task(
+            Some(NetworkPage::WebDav),
             window,
             cx,
             async move {
@@ -466,7 +510,7 @@ impl SettingsView {
                     Ok(Some(()))
                 })
             },
-            |_, (), window, cx| window.push_notification("已备份至云端。", cx),
+            |view, (), _, _| view.data_settings.notice = Some("已备份至云端。".into()),
         );
     }
 
@@ -475,6 +519,7 @@ impl SettingsView {
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
+            Some(NetworkPage::LocalBackup),
             window,
             cx,
             async move {
@@ -502,6 +547,7 @@ impl SettingsView {
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
+            Some(NetworkPage::LocalBackup),
             window,
             cx,
             async move {
@@ -515,8 +561,8 @@ impl SettingsView {
                     })
                     .await
             },
-            |_, path, window, cx| {
-                window.push_notification(format!("备份已导出到 {}", path.display()), cx);
+            |view, path, _, _| {
+                view.data_settings.notice = Some(format!("备份已导出到 {}", path.display()));
             },
         );
     }
@@ -526,6 +572,7 @@ impl SettingsView {
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
+            Some(NetworkPage::LocalBackup),
             window,
             cx,
             async move {
@@ -552,6 +599,7 @@ impl SettingsView {
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
+            Some(NetworkPage::LocalBackup),
             window,
             cx,
             async move {
@@ -576,11 +624,19 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.prompt_import(import, "确认覆盖本地数据", "覆盖", window, cx);
+        self.prompt_import(
+            self.data_settings.notice_page,
+            import,
+            "确认覆盖本地数据",
+            "覆盖",
+            window,
+            cx,
+        );
     }
 
     fn prompt_import(
         &mut self,
+        page: Option<NetworkPage>,
         import: Box<dyn PreparedImport<Settings>>,
         title: &'static str,
         label: &'static str,
@@ -592,6 +648,7 @@ impl SettingsView {
         }
         let prompt = confirmation(window, cx, title, import.confirmation(), label);
         self.data_task(
+            page,
             window,
             cx,
             async move { Ok((prompt.recv().await == Ok(true)).then_some(import)) },
@@ -695,6 +752,7 @@ impl SettingsView {
     ) {
         let app = cx.to_async();
         self.data_task(
+            None,
             window,
             cx,
             async move {
@@ -716,6 +774,7 @@ impl SettingsView {
             "重置并重启",
         );
         self.data_task(
+            Some(NetworkPage::Cleanup),
             window,
             cx,
             async move { Ok((prompt.recv().await == Ok(true)).then_some(())) },
@@ -728,6 +787,51 @@ impl SettingsView {
             },
         );
     }
+}
+
+fn webdav_form(inputs: &[Entity<InputState>; WEBDAV_FIELDS.len()], footer: Div, cx: &App) -> Div {
+    let busy = DataWork::busy(cx);
+    let fields = WEBDAV_FIELDS.iter().zip(inputs).map(|(&(label, id), input)| {
+        let editor = inset_input(input, cx).disabled(busy).accessibility_id(id).w_full();
+        let field = div().w_full().debug_selector(move || id.to_owned()).child(editor);
+        SettingRow::new(label, field).layout(RowLayout::Editor).render(cx)
+    });
+    divided_rows(fields.chain([footer]), cx)
+}
+
+fn webdav_form_status(changed: bool, unconfigured: bool, check: Option<&WebDavFeedback>) -> &str {
+    match check {
+        Some(WebDavFeedback::Checking) => "正在测试连接…",
+        Some(WebDavFeedback::Connected) if changed => "连接成功 · 尚未保存",
+        Some(WebDavFeedback::Connected) => "连接成功",
+        Some(WebDavFeedback::Failed(error)) => error,
+        Some(WebDavFeedback::Saved) if unconfigured => "已清除配置",
+        Some(WebDavFeedback::Saved) => "配置已保存",
+        None if changed => "有未保存的更改",
+        None if unconfigured => "未配置",
+        None => "已配置",
+    }
+}
+
+fn webdav_status(webdav: &WebDavSettings, changed: bool, check: Option<&WebDavFeedback>) -> String {
+    if changed {
+        return "有未保存的更改".into();
+    }
+    match check {
+        Some(WebDavFeedback::Checking) => "正在检查连接…".into(),
+        Some(WebDavFeedback::Failed(_)) => "连接失败".into(),
+        _ if webdav.prefs.address.is_empty() => "未配置".into(),
+        _ if webdav.last_backup_at.is_some() => last_backup(webdav),
+        Some(WebDavFeedback::Connected) => "连接成功 · 未备份".into(),
+        None | Some(WebDavFeedback::Saved) => "已配置 · 未备份".into(),
+    }
+}
+
+fn last_backup(webdav: &WebDavSettings) -> String {
+    webdav.last_backup_at.map_or_else(
+        || "未备份".to_owned(),
+        |time| time.with_timezone(&Local).format("上次备份 %F %R").to_string(),
+    )
 }
 
 fn confirmation(
@@ -779,5 +883,65 @@ fn selected<T, E: Display, C>(result: Result<Result<Option<T>, E>, C>) -> Result
         Ok(Ok(selection)) => Ok(selection),
         Ok(Err(error)) => Err(format!("无法打开文件对话框。{error}")),
         Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn webdav_fields_share_edges_and_leave_the_footer_below() {
+        use gpui_kit::{TestAppContext, TestDispatcher, component::Root, px};
+
+        struct Form([Entity<InputState>; WEBDAV_FIELDS.len()]);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let footer = row_inset().debug_selector(|| "footer".into());
+                div().w(px(620.)).child(webdav_form(&self.0, footer, cx))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let form =
+                cx.new(|cx| Form(WEBDAV_FIELDS.map(|_| cx.new(|cx| InputState::new(window, cx)))));
+            Root::new(form, window, cx)
+        });
+        cx.run_until_parked();
+        let fields = WEBDAV_FIELDS.map(|(_, id)| cx.debug_bounds(id).unwrap());
+        assert!(fields[0].size.width > px(300.));
+        for field in fields {
+            assert_eq!(field.origin.x, fields[0].origin.x);
+            assert_eq!(field.size, fields[0].size);
+            assert!(field.bottom() <= cx.debug_bounds("footer").unwrap().origin.y);
+        }
+    }
+
+    #[test]
+    fn testing_a_draft_keeps_the_unsaved_status_visible() {
+        use WebDavFeedback::*;
+        assert_eq!(webdav_form_status(false, true, None), "未配置");
+        assert_eq!(webdav_form_status(true, true, Some(&Connected)), "连接成功 · 尚未保存");
+        assert_eq!(webdav_form_status(false, false, Some(&Saved)), "配置已保存");
+        assert_eq!(webdav_form_status(false, true, Some(&Saved)), "已清除配置");
+        assert_eq!(webdav_form_status(true, false, None), "有未保存的更改");
+    }
+
+    #[test]
+    fn webdav_status_is_specific_without_disclosing_server_or_credentials() {
+        let mut webdav = WebDavSettings::default();
+        assert_eq!(webdav_status(&webdav, false, None), "未配置");
+        webdav.prefs.address = "https://example.com/private".into();
+        webdav.prefs.username = "private-user".into();
+        webdav.prefs.password = "private-password".into();
+        assert_eq!(webdav_status(&webdav, false, None), "已配置 · 未备份");
+        webdav.last_backup_at = Some(Utc::now());
+        assert_eq!(webdav_status(&webdav, false, None), last_backup(&webdav));
+        assert_eq!(webdav_status(&webdav, true, None), "有未保存的更改");
+        let failure = WebDavFeedback::Failed("private error details".into());
+        assert_eq!(webdav_status(&webdav, false, Some(&failure)), "连接失败");
     }
 }

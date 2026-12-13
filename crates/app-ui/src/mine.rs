@@ -433,15 +433,7 @@ impl MainView {
                         .flex_col()
                         .gap_3()
                         .pb(inset)
-                        .when(self.settings.mine_library().next().is_some(), |nav| {
-                            nav.child(self.mine_nav_group(
-                                "个人片库",
-                                self.settings.mine_library(),
-                                layout.tab,
-                                palette,
-                                cx,
-                            ))
-                        })
+                        .child(self.mine_nav_group("个人片库", MineTab::library(), layout.tab, palette, cx))
                         .child(self.mine_nav_group(
                             "个人空间",
                             MineTab::PERSONAL_SPACE,
@@ -452,7 +444,7 @@ impl MainView {
                 )
         } else {
             let weak = cx.weak_entity();
-            let tabs = self.settings.mine_tabs().collect::<Vec<_>>();
+            let tabs = MineTab::all().collect::<Vec<_>>();
             div()
                 .flex()
                 .flex_col()

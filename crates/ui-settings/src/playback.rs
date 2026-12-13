@@ -1,82 +1,112 @@
 use ui_core::services::DataWork;
 
-use app_core::{
-    accounts::{Identity, Purpose},
-    history::PlaybackSettings,
-    system_media::MediaTrackButtons,
-};
+use app_core::{history::PlaybackSettings, system_media::MediaTrackButtons};
 use gpui_kit::{
-    AnyElement, Context, Div,
+    AnyElement, App, Context, Div, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    rems,
 };
-use media_core::playback::{
-    DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle, SubtitleOptions, SubtitlePolicy,
-};
+use media_core::playback::{DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle};
 
 use media_core::playlist::EndBehavior;
 
 use crate::{
     LocalHistory, SettingsView,
-    preferences::media::{PlaybackLayout, PlaybackLayouts, SystemMedia},
-    ui::{
-        self, Palette,
-        player::{rate_label, subtitles::caption as subtitle_caption},
-    },
+    preferences::media::{MediaPrefs, PlaybackLayout, PlaybackLayouts, SystemMedia},
+    ui::{self, Palette, player::rate_label},
 };
 
-use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border, hint, settings_switch};
+use crate::ui::settings::{
+    CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_PADDING, SettingRow, action_flow, control_border, row_inset,
+    hint, settings_switch,
+};
 
 use super::{
     Card,
+    watching::{Detail, Row, WatchRows, render_row},
     controls::{
-        choice, numeric_input, segmented, segmented_control, step_control, toggle_chip, toggle_group,
+        choice, divided_rows, numeric_input, removable_chip, segmented, toggle_chip, toggle_group,
     },
 };
 
-type Row = (Card, &'static str, &'static str, AnyElement);
+pub(super) const SPEED: &str = "倍速";
+pub(super) const MINI_PLAYER: &str = "迷你小窗";
+pub(super) const HOME_MINI: &str = "返回首页续播";
+pub(super) const SCROLL_MINI: &str = "滚动时悬浮";
+const CUSTOM_RATE_TITLE: &str = "自定义倍速";
 
 const LAYOUT_TITLE: &str = "默认播放布局";
-const LAYOUT_CHOICES: [(PlaybackLayout, &str); 2] =
-    [(PlaybackLayout::Standard, "标准"), (PlaybackLayout::Theater, "影院")];
+const LAYOUTS: [PlaybackLayout; 2] = [PlaybackLayout::Standard, PlaybackLayout::Theater];
+
+fn layout_choice(layout: PlaybackLayout) -> (PlaybackLayout, &'static str) {
+    let label = match layout {
+        PlaybackLayout::Standard => "标准",
+        PlaybackLayout::Theater => "影院",
+    };
+    (layout, label)
+}
+
 type LayoutField = fn(&mut PlaybackLayouts) -> &mut PlaybackLayout;
 const LAYOUT_FIELDS: [(&str, &str, LayoutField); 3] = [
     ("video-layout", "视频", |layouts| &mut layouts.video),
-    ("bangumi-layout", "番剧与影视", |layouts| &mut layouts.bangumi),
+    ("bangumi-layout", "番剧", |layouts| &mut layouts.bangumi),
     ("live-layout", "直播", |layouts| &mut layouts.live),
 ];
 
 pub(super) fn matches_layout(title: &str, query: &str) -> bool {
     title == LAYOUT_TITLE
         && (LAYOUT_FIELDS.iter().any(|(_, label, _)| label.contains(query))
-            || LAYOUT_CHOICES.iter().any(|(_, label)| label.contains(query))
-            || ["默认播放模式", "影院模式", "标准模式"]
+            || LAYOUTS
+                .into_iter()
+                .any(|layout| layout_choice(layout).1.contains(query))
+            || ["番剧与影视", "默认播放模式", "影院模式", "标准模式"]
                 .iter()
                 .any(|label| label.contains(query)))
 }
 
-#[derive(Default)]
-pub(super) struct PlayerRows {
-    pub(super) rows: Vec<Row>,
-    pub(super) custom_rates: Option<(AnyElement, AnyElement)>,
+type PlayerFlag = fn(&mut PlayerOptions) -> &mut bool;
+
+type MediaFlag = fn(&mut MediaPrefs) -> &mut bool;
+
+fn mini_player_controls<V: 'static>(
+    media: &MediaPrefs,
+    palette: Palette,
+    cx: &Context<V>,
+    toggle: fn(&mut V, MediaFlag, &mut Window, &mut Context<V>),
+) -> Div {
+    let chip = |id: &'static str, label, selected, field: MediaFlag| {
+        toggle_chip(id, label, label, selected, palette)
+            .w(rems(8.))
+            .debug_selector(move || label.to_owned())
+            .on_click(cx.listener(move |view, _, window, cx| toggle(view, field, window, cx)))
+    };
+    toggle_group()
+        .child(chip("home-mini-player", HOME_MINI, media.home_mini_player, |m| {
+            &mut m.home_mini_player
+        }))
+        .child(chip("scroll-mini-player", SCROLL_MINI, media.scroll_mini_player, |m| {
+            &mut m.scroll_mini_player
+        }))
 }
 
-type Flag = (Card, &'static str, bool, PlayerFlag);
-type PlayerFlag = fn(&mut PlayerOptions) -> &mut bool;
-type SubtitleNumber = (
-    &'static str,
-    u16,
-    (u16, u16),
-    u16,
-    &'static str,
-    fn(&mut SubtitleOptions) -> &mut u16,
-);
+fn system_media_children(
+    enabled: bool,
+    controls: impl FnOnce() -> [SettingRow; 2],
+    cx: &App,
+) -> Option<Div> {
+    enabled.then(|| {
+        divided_rows(controls().map(|row| row.render(cx)), cx)
+            .ml(rems(SECTION_PADDING / 14.))
+            .border_l_1()
+            .border_color(control_border(cx))
+    })
+}
 
 impl SettingsView {
     fn playback_layout_row(&self, cx: &Context<Self>) -> Row {
@@ -88,93 +118,71 @@ impl SettingsView {
                 .justify_end()
                 .gap_2()
                 .child(div().text_sm().child(label))
-                .child(segmented(
-                    id,
-                    LAYOUT_CHOICES,
-                    *field(&mut layouts),
-                    move |view, layout, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            *field(&mut settings.media.layouts) = layout
-                        })
-                    },
-                    cx,
-                ))
+                .child(
+                    choice(
+                        id,
+                        label,
+                        LAYOUTS.map(layout_choice),
+                        layout_choice(*field(&mut layouts)),
+                        move |view, layout, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                *field(&mut settings.media.layouts) = layout
+                            })
+                        },
+                        cx,
+                    )
+                    .dropdown(rems(5.5)),
+                )
         });
         (
             Card::PlaybackBehavior,
             LAYOUT_TITLE,
-            "下次打开播放页时生效。播放时切换布局仅影响当前页面。",
-            div().flex().flex_col().gap_1().children(controls).into_any_element(),
+            "下次打开播放页时生效",
+            action_flow()
+                .max_w_full()
+                .justify_end()
+                .children(controls)
+                .into_any_element(),
         )
     }
 
-    pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
-        const MINI_PLAYER: &str = "返回首页时在小窗继续播放";
-        const WATCH_SYNC: &str = "同步观看记录到 B 站";
-        const SCROLL_MINI_PLAYER: &str = "滚动播放页时显示迷你播放器";
-        let mini_player_row = (
-            Card::PlaybackBehavior,
-            MINI_PLAYER,
-            "从视频或直播直接返回首页时，在应用内右下角继续播放。关闭此设置会停止当前小窗播放。",
-            self.settings_toggle(
-                "home-mini-player",
-                MINI_PLAYER,
-                self.settings.media.home_mini_player,
-                |settings| &mut settings.media.home_mini_player,
-                cx,
-            )
-            .into_any_element(),
-        );
-        let scroll_mini_player_row = (
-            Card::PlaybackBehavior,
-            SCROLL_MINI_PLAYER,
-            "视频向上滚出一半时显示小窗，回到视频时自动收起。",
-            self.settings_toggle(
-                "scroll-mini-player",
-                SCROLL_MINI_PLAYER,
-                self.settings.media.scroll_mini_player,
-                |settings| &mut settings.media.scroll_mini_player,
-                cx,
-            )
-            .into_any_element(),
-        );
-        let target = self.account_view.read(cx).snapshot().ok().and_then(|accounts| {
-            let identity = accounts.selected(Purpose::History);
-            matches!(identity, Identity::Saved(_)).then(|| accounts.label(identity))
-        });
-        let watch_sync_enabled = self.settings.watch_sync_enabled();
-        let target =
-            target.map_or_else(|| "未选择观看记录账号".to_owned(), |name| format!("同步至 {name}"));
-        let watch_sync_row = (
-            Card::PlaybackBehavior,
-            WATCH_SYNC,
-            "将后续播放进度同步至 B 站，关闭后仍保留本机续播",
-            div()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap_1()
-                .child(
-                    settings_switch("watch-sync-enabled", WATCH_SYNC, watch_sync_enabled, cx).on_change(
-                        cx.listener(|view, &enabled, _, cx| {
-                            view.settings_error = crate::watch_sync::set_enabled(enabled, cx).err();
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .child(
-                    hint(target, cx)
-                        .max_w(rems(14.))
-                        .text_right()
-                        .when(!watch_sync_enabled, |label| label.invisible()),
-                )
-                .into_any_element(),
-        );
+    pub(super) fn playback_rows(&self, rows: &mut WatchRows, palette: Palette, cx: &Context<Self>) {
         let store = cx.global::<LocalHistory>().store();
         let options = store
             .as_ref()
-            .map_err(|error| (*error).clone())
+            .map_err(|error| error.clone())
             .and_then(|store| store.player_options().map_err(|error| error.to_string()));
+        if rows.shows(crate::Section::Subtitles) {
+            match &options {
+                Ok(options) => self.subtitle_rows(rows, options.subtitles, palette, cx),
+                Err(error) => rows.add(
+                    (
+                        Card::Subtitles,
+                        "播放器偏好",
+                        "",
+                        ui::notice(palette, "无法读取播放器偏好", Some(error)).into_any_element(),
+                    ),
+                    cx,
+                ),
+            }
+        }
+        if !rows.shows(crate::Section::Playback) {
+            return;
+        }
+        let card = Card::PlaybackBehavior;
+        rows.add(self.playback_layout_row(cx), cx);
+        let mini_player_row = (
+            card,
+            MINI_PLAYER,
+            "返回首页时可在小窗继续播放视频或直播，关闭续播会停止当前小窗播放。滚动时，视频移出一半后悬浮，滚回视频时收起。",
+            mini_player_controls(&self.settings.media, palette, cx, |view, field, window, cx| {
+                view.edit_settings(window, cx, |settings| {
+                    let enabled = field(&mut settings.media);
+                    *enabled = !*enabled;
+                });
+            })
+            .into_any_element(),
+        );
         let playback_settings =
             store.and_then(|store| store.playback_settings().map_err(|error| error.to_string()));
         let seek_row = match playback_settings {
@@ -189,54 +197,21 @@ impl SettingsView {
         let options = match options {
             Ok(options) => options,
             Err(error) => {
-                let mut rows = vec![
-                    watch_sync_row,
-                    self.playback_layout_row(cx),
-                    mini_player_row,
-                    scroll_mini_player_row,
-                    seek_row,
-                ];
-                rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
+                rows.extend([mini_player_row, seek_row], cx);
+                rows.add(
                     (
                         card,
                         "播放器偏好",
                         "",
                         ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
-                    )
-                }));
-                return PlayerRows { rows, ..PlayerRows::default() };
+                    ),
+                    cx,
+                );
+                rows.interaction_details(|| [self.volume_limit_row(cx)], cx);
+                return;
             }
         };
-        let flags: [Flag; 5] = [
-            (Card::PlaybackBehavior, "进入详情页自动播放", options.autoplay, |o| {
-                &mut o.autoplay
-            }),
-            (
-                Card::PlaybackBehavior,
-                "最小化时暂停，恢复窗口后继续播放",
-                options.pause_hidden,
-                |o| &mut o.pause_hidden,
-            ),
-            (
-                Card::PlaybackBehavior,
-                "倒序播放从倒序首集开始",
-                options.reverse_from_first,
-                |o| &mut o.reverse_from_first,
-            ),
-            (
-                Card::PlaybackFullscreen,
-                "开始播放时进入全屏",
-                options.enter_fullscreen,
-                |o| &mut o.enter_fullscreen,
-            ),
-            (
-                Card::PlaybackFullscreen,
-                "播放结束时退出全屏",
-                options.exit_fullscreen,
-                |o| &mut o.exit_fullscreen,
-            ),
-        ];
-        let mut rows = Vec::from(flags.map(|(card, label, value, field)| {
+        let flag = |label: &'static str, value, field: PlayerFlag| {
             (
                 card,
                 label,
@@ -247,12 +222,10 @@ impl SettingsView {
                     }))
                     .into_any_element(),
             )
-        }));
-        rows.insert(0, self.playback_layout_row(cx));
-        rows.insert(0, watch_sync_row);
-        rows.extend([mini_player_row, scroll_mini_player_row]);
+        };
+        rows.add(flag("进入详情页自动播放", options.autoplay, |o| &mut o.autoplay), cx);
         let end_behaviors = [
-            (None, "按播放入口"),
+            (None, "跟随来源"),
             (Some(EndBehavior::Stop), "暂停"),
             (Some(EndBehavior::Advance), "顺序播放"),
             (Some(EndBehavior::RepeatCurrent), "单集循环"),
@@ -264,109 +237,196 @@ impl SettingsView {
             .copied()
             .find(|(value, _)| *value == options.end_behavior)
         {
-            rows.push((
-                Card::PlaybackBehavior,
-                "播完后",
-                "",
-                choice(
-                    "playback-end-behavior",
+            rows.add(
+                (
+                    Card::PlaybackBehavior,
                     "播完后",
-                    end_behaviors,
-                    current,
-                    |view, value, _, cx| {
-                        view.edit_player_options(cx, |options| options.end_behavior = value);
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ));
+                    "",
+                    choice(
+                        "playback-end-behavior",
+                        "播完后",
+                        end_behaviors,
+                        current,
+                        |view, value, _, cx| {
+                            view.edit_player_options(cx, |options| options.end_behavior = value);
+                        },
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
+                cx,
+            );
         }
-        rows.push(seek_row);
-        rows.push(self.hold_speed_row(&options, cx));
-        rows.extend(self.control_rows(&options, palette, cx));
-        rows.push(self.default_speed_row(&options, cx));
-        rows.extend(self.subtitle_rows(options.subtitles, palette, cx));
-        PlayerRows {
-            rows,
-            custom_rates: Some(self.custom_rates(&options, cx)),
-        }
+        rows.add(mini_player_row, cx);
+        self.speed_rows(rows, &options, cx);
+        rows.add(seek_row, cx);
+        rows.interaction_details(
+            || self.interaction_rows(&options, palette, cx).into_iter().flatten(),
+            cx,
+        );
     }
 
-    pub(super) fn system_media_rows(&self, options: SystemMedia, cx: &Context<Self>) -> [Row; 4] {
+    pub(super) fn interaction_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        let options = cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.player_options().map_err(|e| e.to_string()));
+        let [fullscreen, controls] = match options {
+            Ok(options) => self.interaction_rows(&options, palette, cx),
+            Err(error) => [
+                vec![(
+                    Card::PlaybackBehavior,
+                    "播放器偏好",
+                    "",
+                    ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
+                )],
+                vec![self.volume_limit_row(cx)],
+            ],
+        };
+        let group = |title, rows: Vec<Row>| {
+            ui::settings::section(title, None, rows.into_iter().map(|row| render_row(row, cx)), cx)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(ui::settings::SECTION_GAP)
+            .child(group("全屏", fullscreen))
+            .child(group("控件与窗口", controls))
+    }
+
+    fn interaction_rows(
+        &self,
+        options: &PlayerOptions,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> [Vec<Row>; 2] {
+        let card = Card::PlaybackBehavior;
+        let flag = |label: &'static str, value, field: PlayerFlag| {
+            (
+                card,
+                label,
+                "",
+                settings_switch(label, label, value, cx)
+                    .on_change(cx.listener(move |view, &checked, _, cx| {
+                        view.edit_player_options(cx, |options| *field(options) = checked);
+                    }))
+                    .into_any_element(),
+            )
+        };
+        let [buttons, progress] = self.control_rows(options, palette, cx);
+        let fullscreen = vec![
+            flag("开始播放时进入全屏", options.enter_fullscreen, |o| {
+                &mut o.enter_fullscreen
+            }),
+            flag("播放结束时退出全屏", options.exit_fullscreen, |o| {
+                &mut o.exit_fullscreen
+            }),
+            buttons,
+        ];
+        let controls = vec![
+            progress,
+            self.volume_limit_row(cx),
+            flag(
+                "最小化时暂停，恢复窗口后继续播放",
+                options.pause_hidden,
+                |o| &mut o.pause_hidden,
+            ),
+        ];
+        [fullscreen, controls]
+    }
+
+    pub(super) fn system_media_rows(
+        &self,
+        rows: &mut WatchRows,
+        options: SystemMedia,
+        cx: &Context<Self>,
+    ) {
         const ENABLED: &str = "接入系统媒体控制";
         const PRIVATE: &str = "隐藏封面与标题";
         const DISCONNECT: &str = "音频设备断开时自动暂停";
+        const BUTTONS: &str = "媒体键「上一曲 / 下一曲」";
         let card = Card::SystemMedia;
-        let choices = [MediaTrackButtons::Episodes, MediaTrackButtons::Seek];
-        [
-            (
-                card,
-                ENABLED,
-                "在控制中心与锁屏显示播放状态，支持键盘媒体键及耳机按键控制",
-                settings_switch("system-media-enabled", ENABLED, options.enabled, cx)
-                    .on_change(cx.listener(|view, &value, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.system_media.enabled = value
-                        });
-                    }))
-                    .into_any_element(),
-            ),
-            (
-                card,
-                PRIVATE,
-                "在系统媒体卡片中隐藏封面与视频标题，避免锁屏或共享屏幕时暴露观看内容",
-                settings_switch("system-media-privacy", PRIVATE, options.hide_metadata, cx)
-                    .disabled(!options.enabled)
-                    .on_change(cx.listener(|view, &value, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.system_media.hide_metadata = value
-                        });
-                    }))
-                    .into_any_element(),
-            ),
-            (
-                card,
-                "媒体键「上一曲 / 下一曲」",
-                "切换分P或播放列表；无队列时自动转为快进/快退",
-                segmented_control(
-                    "system-media-track-buttons",
-                    ["切换选集", "快进快退"],
-                    choices.iter().position(|choice| *choice == options.track_buttons),
-                    !options.enabled,
-                    cx.listener(move |view, &index, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.system_media.track_buttons = choices[index]
-                        });
-                    }),
-                    cx,
-                )
-                .into_any_element(),
-            ),
+        rows.add(
             (
                 card,
                 DISCONNECT,
                 if cfg!(target_os = "linux") {
                     "当前仅在 macOS 和 Windows 上支持断开检测"
                 } else {
-                    "拔出耳机或蓝牙音频断连时自动暂停，防止声音意外外放"
+                    ""
                 },
-                settings_switch("audio-disconnect-pause", DISCONNECT, options.pause_on_disconnect, cx)
-                    .disabled(cfg!(target_os = "linux"))
-                    .on_change(cx.listener(|view, &value, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.system_media.pause_on_disconnect = value
-                        });
-                    }))
-                    .into_any_element(),
+                self.settings_toggle(
+                    "audio-disconnect-pause",
+                    DISCONNECT,
+                    options.pause_on_disconnect,
+                    |settings| &mut settings.media.system_media.pause_on_disconnect,
+                    cx,
+                )
+                .disabled(cfg!(target_os = "linux"))
+                .into_any_element(),
             ),
-        ]
+            cx,
+        );
+        if ![ENABLED, PRIVATE, BUTTONS]
+            .iter()
+            .any(|title| rows.matches(card, title))
+        {
+            return;
+        }
+        let header = render_row(
+            (
+                card,
+                ENABLED,
+                "在控制中心与锁屏显示播放状态，支持键盘媒体键及耳机按键控制",
+                self.settings_toggle(
+                    "system-media-enabled",
+                    ENABLED,
+                    options.enabled,
+                    |settings| &mut settings.media.system_media.enabled,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            cx,
+        );
+        rows.push(card, header);
+        let controls = || {
+            let privacy = self.settings_toggle(
+                "system-media-privacy",
+                PRIVATE,
+                options.hide_metadata,
+                |settings| &mut settings.media.system_media.hide_metadata,
+                cx,
+            );
+            let behavior = segmented(
+                "system-media-track-buttons",
+                [
+                    (MediaTrackButtons::Episodes, "切换选集"),
+                    (MediaTrackButtons::Seek, "快进快退"),
+                ],
+                options.track_buttons,
+                |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.media.system_media.track_buttons = value
+                    });
+                },
+                cx,
+            );
+            [
+                SettingRow::new(PRIVATE, privacy),
+                SettingRow::new(BUTTONS, behavior).help("没有播放队列时自动转为快进快退"),
+            ]
+        };
+        if let Some(children) = system_media_children(options.enabled, controls, cx) {
+            rows.push(card, children.id("system-media-children"));
+        }
     }
 
     fn seek_row(&self, settings: PlaybackSettings, cx: &Context<Self>) -> Row {
         (
             Card::PlaybackBehavior,
             "单次快进 / 快退",
-            "双击左侧快退，中间切换全屏，右侧快进。两侧双击与快进 / 快退快捷键共用此时长。",
+            "双击画面两侧与快进、快退快捷键共用",
             segmented(
                 "seek-seconds",
                 [(5, "5 秒"), (10, "10 秒"), (15, "15 秒")],
@@ -378,7 +438,7 @@ impl SettingsView {
         )
     }
 
-    fn control_rows(&self, options: &PlayerOptions, palette: Palette, cx: &Context<Self>) -> [Row; 3] {
+    fn control_rows(&self, options: &PlayerOptions, palette: Palette, cx: &Context<Self>) -> [Row; 2] {
         let buttons: [(_, _, _, _, PlayerFlag); 2] = [
             (
                 "fullscreen-interactions",
@@ -397,7 +457,7 @@ impl SettingsView {
         ];
         [
             (
-                Card::PlaybackFullscreen,
+                Card::PlaybackBehavior,
                 "全屏附加按钮",
                 "",
                 toggle_group()
@@ -413,21 +473,6 @@ impl SettingsView {
                         )
                     }))
                     .into_any_element(),
-            ),
-            (
-                Card::PlaybackBehavior,
-                "控件自动隐藏延迟",
-                "",
-                segmented(
-                    "player-controls-delay",
-                    [(false, "默认"), (true, "30 秒")],
-                    options.long_controls,
-                    |view, value, _, cx| {
-                        view.edit_player_options(cx, |o| o.long_controls = value);
-                    },
-                    cx,
-                )
-                .into_any_element(),
             ),
             (
                 Card::PlaybackBehavior,
@@ -451,53 +496,73 @@ impl SettingsView {
         ]
     }
 
-    fn default_speed_row(&self, options: &PlayerOptions, cx: &Context<Self>) -> Row {
-        const LABEL: &str = "默认倍速";
-        (
-            Card::PlaybackSpeed,
-            LABEL,
-            "",
-            choice(
-                "default-player-rate",
-                LABEL,
-                options.rates.iter().map(|&rate| (rate, rate_label(rate))),
-                (options.video.rate, rate_label(options.video.rate)),
-                |view, rate, _, cx| {
-                    view.edit_player_options(cx, |o| o.video.rate = rate);
-                },
-                cx,
-            )
-            .into_any_element(),
-        )
-    }
-
-    fn hold_speed_row(&self, options: &PlayerOptions, cx: &Context<Self>) -> Row {
-        const LABEL: &str = "长按倍速";
+    fn speed_rows(&self, rows: &mut WatchRows, options: &PlayerOptions, cx: &Context<Self>) {
+        let card = Card::PlaybackBehavior;
+        let rate_width = rems(9.);
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
             HoldRate::Fixed(rate) => rate_label(rate),
         };
-        (
-            Card::PlaybackBehavior,
-            LABEL,
-            "长按画面或快进键时临时加速，松开恢复原倍速。",
-            choice(
-                "player-hold-rate",
-                LABEL,
-                std::iter::once(HoldRate::Double)
-                    .chain(options.rates.iter().copied().map(HoldRate::Fixed))
-                    .map(|value| (value, hold_label(value))),
-                (options.hold_rate, hold_label(options.hold_rate)),
-                |view, value, _, cx| {
-                    view.edit_player_options(cx, |o| o.hold_rate = value);
-                },
-                cx,
-            )
-            .into_any_element(),
+        let default = choice(
+            "default-player-rate",
+            "默认倍速",
+            options.rates.iter().map(|&rate| (rate, rate_label(rate))),
+            (options.video.rate, rate_label(options.video.rate)),
+            |view, rate, _, cx| {
+                view.edit_player_options(cx, |o| o.video.rate = rate);
+            },
+            cx,
         )
+        .dropdown(rate_width);
+        let hold = choice(
+            "player-hold-rate",
+            "长按倍速",
+            std::iter::once(HoldRate::Double)
+                .chain(options.rates.iter().copied().map(HoldRate::Fixed))
+                .map(|value| (value, hold_label(value))),
+            (options.hold_rate, hold_label(options.hold_rate)),
+            |view, value, _, cx| {
+                view.edit_player_options(cx, |o| o.hold_rate = value);
+            },
+            cx,
+        )
+        .dropdown(rate_width);
+        let direct = !rows.query.is_empty()
+            && (CUSTOM_RATE_TITLE.contains(rows.query) || "恢复默认倍速列表".contains(rows.query));
+        let controls = action_flow()
+            .max_w_full()
+            .justify_end()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child("默认")
+                    .child(default),
+            )
+            .child(div().flex().items_center().gap_2().text_sm().child("长按").child(hold))
+            .when(!direct, |controls| controls.child(rows.toggle(Detail::Rates, cx)));
+        rows.add((card, SPEED, "", controls.into_any_element()), cx);
+        if rows.matches(card, SPEED) && (direct || rows.expanded(Detail::Rates, cx)) {
+            let (add, list) = self.custom_rates(options, cx);
+            rows.push(
+                card,
+                div()
+                    .id(CUSTOM_RATE_TITLE)
+                    .child(
+                        SettingRow::new(
+                            CUSTOM_RATE_TITLE,
+                            action_flow().child(add).child(Self::reset_speed_list(options, cx)),
+                        )
+                        .render(cx),
+                    )
+                    .child(row_inset().pt_0().child(list)),
+            );
+        }
     }
 
-    pub(super) fn reset_speed_list(cx: &Context<Self>) -> AnyElement {
+    fn reset_speed_list(options: &PlayerOptions, cx: &Context<Self>) -> AnyElement {
         Button::new("reset-speeds")
             .secondary()
             .outline()
@@ -505,6 +570,7 @@ impl SettingsView {
             .h(rems(26. / 14.))
             .icon(IconName::RotateCcw)
             .label("恢复默认")
+            .disabled(options.rates == DEFAULT_RATES)
             .accessibility_label("恢复默认倍速列表")
             .on_click(cx.listener(|view, _, _, cx| {
                 view.edit_player_options(cx, |o| o.rates = DEFAULT_RATES.to_vec());
@@ -518,7 +584,7 @@ impl SettingsView {
             .items_center()
             .gap_2()
             .child(
-                numeric_input(&self.player_rate_input, "×", cx)
+                numeric_input(&self.player_rate_input, "倍", cx)
                     .w(rems(7.))
                     .accessibility_id("custom-player-rate"),
             )
@@ -570,14 +636,8 @@ impl SettingsView {
                         .child(label)
                         .into_any_element()
                 } else {
-                    Button::new(("remove-speed", usize::from(rate)))
-                        .secondary()
-                        .outline()
-                        .small()
+                    removable_chip(("remove-speed", usize::from(rate)), &label, format!("移除 {label}"))
                         .h(CONTROL_HEIGHT)
-                        .accessibility_label(format!("移除 {label}"))
-                        .label(label)
-                        .child(Icon::new(IconName::X).size(rems(12. / 14.)))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit_player_options(cx, |o| o.rates.retain(|&choice| choice != rate));
                         }))
@@ -588,141 +648,7 @@ impl SettingsView {
         (add, rates)
     }
 
-    fn subtitle_rows(&self, options: SubtitleOptions, palette: Palette, cx: &Context<Self>) -> Vec<Row> {
-        let card = Card::Subtitles;
-        let policy = segmented(
-            "default-subtitle-policy",
-            SubtitlePolicy::ALL,
-            options.policy,
-            |view, policy, _, cx| {
-                view.edit_player_options(cx, |player| player.subtitles.policy = policy);
-            },
-            cx,
-        );
-        let draggable = settings_switch("drag-subtitles", "允许拖拽字幕", options.draggable, cx)
-            .on_change(cx.listener(|view, &value, _, cx| {
-                view.edit_player_options(cx, |player| player.subtitles.draggable = value);
-            }));
-        let mut rows = vec![
-            (card, "默认字幕", "", policy.into_any_element()),
-            (card, "允许拖拽字幕", "", draggable.into_any_element()),
-            (
-                card,
-                "字幕预览",
-                "",
-                self.subtitle_preview(options, palette, cx).into_any_element(),
-            ),
-        ];
-        let numbers: [SubtitleNumber; 7] = [
-            (
-                "窗口字号",
-                options.window_size,
-                SubtitleOptions::WINDOW_SIZE_RANGE,
-                2,
-                " px",
-                |s| &mut s.window_size,
-            ),
-            (
-                "全屏字号",
-                options.fullscreen_size,
-                SubtitleOptions::FULLSCREEN_SIZE_RANGE,
-                2,
-                " px",
-                |s| &mut s.fullscreen_size,
-            ),
-            ("字重", options.weight, SubtitleOptions::WEIGHT_RANGE, 100, "", |s| {
-                &mut s.weight
-            }),
-            ("描边", options.outline, (0, SubtitleOptions::MAX_OUTLINE), 1, " px", |s| {
-                &mut s.outline
-            }),
-            (
-                "背景不透明度",
-                options.opacity,
-                (0, SubtitleOptions::MAX_OPACITY),
-                5,
-                "%",
-                |s| &mut s.opacity,
-            ),
-            (
-                "左右边距",
-                options.side_margin,
-                (0, SubtitleOptions::MAX_MARGIN),
-                5,
-                " px",
-                |s| &mut s.side_margin,
-            ),
-            (
-                "底部边距",
-                options.bottom_margin,
-                (0, SubtitleOptions::MAX_MARGIN),
-                5,
-                " px",
-                |s| &mut s.bottom_margin,
-            ),
-        ];
-        rows.extend(numbers.map(|(label, value, (min, max), step, unit, field)| {
-            let control = step_control(
-                label,
-                label,
-                value,
-                (min, max, step),
-                format!("{value}{unit}"),
-                move |view, next, _, cx| {
-                    view.edit_player_options(cx, |o| *field(&mut o.subtitles) = next);
-                },
-                cx,
-            );
-            (card, label, "", control.into_any_element())
-        }));
-        rows
-    }
-
-    fn subtitle_preview(&self, options: SubtitleOptions, palette: Palette, cx: &Context<Self>) -> Div {
-        let fullscreen = self.subtitle_fullscreen_preview;
-        let scale = 0.55;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(segmented(
-                "subtitle-preview-mode",
-                [(false, "窗口"), (true, "全屏")],
-                fullscreen,
-                |view, fullscreen, _, cx| {
-                    view.subtitle_fullscreen_preview = fullscreen;
-                    cx.notify();
-                },
-                cx,
-            ))
-            .child(
-                div()
-                    .min_h(px(176.))
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .rounded_md()
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(0x384653))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_center()
-                            .mx(px(f32::from(options.side_margin) * scale))
-                            .mb(px(f32::from(options.bottom_margin) * scale))
-                            .child(subtitle_caption(
-                                "这是一条字幕预览".into(),
-                                options,
-                                fullscreen,
-                                scale,
-                            )),
-                    ),
-            )
-    }
-
-    fn edit_player_options(
+    pub(super) fn edit_player_options(
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PlayerOptions),
@@ -760,10 +686,85 @@ mod tests {
 
     #[test]
     fn layout_search_matches_content_and_mode_names_only_for_the_layout_row() {
-        for query in ["默认播放模式", "影院模式", "标准", "视频", "番剧", "影视", "直播"]
-        {
+        for query in [
+            "番剧与影视",
+            "默认播放模式",
+            "影院模式",
+            "标准",
+            "视频",
+            "番剧",
+            "影视",
+            "直播",
+        ] {
             assert!(matches_layout(LAYOUT_TITLE, query));
             assert!(!matches_layout("播完后", query));
         }
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod interaction_tests {
+    use super::*;
+    use gpui_kit::{Modifiers, TestAppContext, TestDispatcher, component::Root, px};
+
+    #[derive(Default)]
+    struct Controls(MediaPrefs);
+
+    impl Render for Controls {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let chips = mini_player_controls(
+                &self.0,
+                Palette::for_theme(Default::default(), window),
+                cx,
+                |view, field, _, cx| {
+                    let value = field(&mut view.0);
+                    *value = !*value;
+                    cx.notify();
+                },
+            );
+            div()
+                .w(px(600.))
+                .child(chips)
+                .child(SettingRow::new("父项", div()).render(cx))
+                .children(system_media_children(
+                    self.0.system_media.enabled,
+                    || [SettingRow::new("封面", div()), SettingRow::new("媒体键", div())],
+                    cx,
+                ))
+        }
+    }
+
+    #[test]
+    fn mini_player_triggers_are_independent_and_media_children_collapse() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let controls = app.update(|cx| cx.new(|_| Controls::default()));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(controls.clone(), window, cx));
+        cx.run_until_parked();
+        let state = |view: &Controls| (view.0.home_mini_player, view.0.scroll_mini_player);
+        let (home, scroll) = cx.read(|cx| state(controls.read(cx)));
+        for (title, expected) in [
+            (HOME_MINI, (!home, scroll)),
+            (SCROLL_MINI, (!home, !scroll)),
+            (HOME_MINI, (home, !scroll)),
+            (SCROLL_MINI, (home, scroll)),
+        ] {
+            let point = cx.debug_bounds(title).unwrap().center();
+            cx.simulate_click(point, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.read(|cx| state(controls.read(cx))), expected);
+        }
+        let parent = cx.debug_bounds("父项").unwrap();
+        for title in ["封面", "媒体键"] {
+            assert!(cx.debug_bounds(title).unwrap().origin.x > parent.origin.x);
+        }
+        controls.update(cx, |view, cx| {
+            view.0.system_media.enabled = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("父项").is_some());
+        assert!(cx.debug_bounds("封面").is_none());
+        assert!(cx.debug_bounds("媒体键").is_none());
     }
 }

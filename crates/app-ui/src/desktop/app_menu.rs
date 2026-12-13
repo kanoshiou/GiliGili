@@ -90,12 +90,12 @@ fn run_command(command: Command, cx: &mut App) {
             view.edit_settings(window, cx, |settings| settings.theme.set_mode(mode));
         }),
         Command::CheckUpdates => Desktop::present(cx, |view, window, cx| {
-            view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
+            view.open_settings(OpenSettings::Section(Section::General), window, cx);
             ui_settings::check_for_updates(cx);
         }),
         Command::ErrorLog => Desktop::present(cx, |view, window, cx| {
-            view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
-            view.settings_view.update(cx, |settings, cx| settings.show_error_log(window, cx));
+            view.open_settings(OpenSettings::Section(Section::General), window, cx);
+            view.open_subpage(crate::Subpage::Settings(ui_settings::SettingsDetail::ErrorLog), window, cx);
         }),
         Command::Repository => cx.open_url(platform::REPOSITORY_URL),
     }

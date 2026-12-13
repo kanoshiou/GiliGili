@@ -5,7 +5,7 @@ use app_core::{
 use gpui_kit::{Window, WindowId, assets::IconName};
 use serde::{Deserialize, Serialize};
 
-use crate::preferences::NavigationPrefs;
+use crate::preferences::{NavigationLayout, NavigationPrefs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,14 +19,6 @@ pub enum Destination {
     Messages,
     Me,
     Settings,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SidebarSlot {
-    Main,
-    Utilities,
-    Profile,
-    Toolbar,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,10 +46,18 @@ impl PrimaryNavigationPosition {
 }
 
 impl NavigationPrefs {
+    pub fn sidebar_tools(&self) -> impl Iterator<Item = Destination> + '_ {
+        self.destinations
+            .iter()
+            .filter(|entry| entry.item == Destination::Messages && entry.visible)
+            .map(|entry| entry.item)
+            .chain([Destination::Settings, Destination::Me])
+    }
+
     pub fn primary_destinations(&self) -> impl Iterator<Item = Destination> + '_ {
         self.destinations
             .iter()
-            .filter(|entry| entry.visible && entry.item.sidebar_slot() == SidebarSlot::Main)
+            .filter(|entry| entry.visible && entry.item.reorderable_in(NavigationLayout::Sidebar))
             .map(|entry| entry.item)
     }
 }
@@ -95,13 +95,16 @@ impl Destination {
         Self::MENU[self as usize].2
     }
 
-    pub fn sidebar_slot(self) -> SidebarSlot {
-        match self {
-            Self::Home | Self::Dynamics | Self::Live | Self::Anime | Self::Film => SidebarSlot::Main,
-            Self::Messages | Self::Settings => SidebarSlot::Utilities,
-            Self::Me => SidebarSlot::Profile,
-            Self::Search => SidebarSlot::Toolbar,
-        }
+    pub fn is_fixed(self) -> bool {
+        matches!(self, Self::Me | Self::Settings)
+    }
+
+    pub fn editable_in(self, layout: NavigationLayout) -> bool {
+        !self.is_fixed() && (layout == NavigationLayout::Bottom || self != Self::Search)
+    }
+
+    pub fn reorderable_in(self, layout: NavigationLayout) -> bool {
+        self.editable_in(layout) && (layout == NavigationLayout::Bottom || self != Self::Messages)
     }
 }
 
@@ -186,6 +189,14 @@ pub enum MineTab {
 }
 
 impl MineTab {
+    pub fn library() -> impl Iterator<Item = Self> {
+        Library::ALL.into_iter().map(Self::Library)
+    }
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::library().chain(Self::PERSONAL_SPACE)
+    }
+
     pub const PERSONAL_SPACE: [Self; 3] = [Self::Profile, Self::Connections, Self::Blacklist];
 
     pub fn label(self) -> &'static str {
@@ -243,51 +254,92 @@ impl Page {
 
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum SettingsSection {
+    Appearance,
+    Playback,
+    Danmaku,
+    Subtitles,
+    Content,
     #[default]
     Accounts,
-    Appearance,
-    Navigation,
-    Playback,
-    Subtitles,
-    Danmaku,
-    Feed,
-    Search,
-    Community,
-    Messages,
-    Desktop,
+    General,
     Shortcuts,
-    Network,
-    Data,
+    NetworkData,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub enum SettingsCategory {
+    Appearance,
+    Viewing,
+    Content,
+    Accounts,
+    System,
+}
+
+impl SettingsCategory {
+    pub const ALL: [Self; 5] = [
+        Self::Accounts,
+        Self::Appearance,
+        Self::Viewing,
+        Self::Content,
+        Self::System,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "外观",
+            Self::Viewing => "观看",
+            Self::Content => "内容",
+            Self::Accounts => "账号",
+            Self::System => "系统",
+        }
+    }
+
+    pub fn tabs(self) -> &'static [SettingsSection] {
+        use SettingsSection as Section;
+        match self {
+            Self::Appearance => &[],
+            Self::Viewing => &[Section::Playback, Section::Danmaku, Section::Subtitles],
+            Self::Content => &[],
+            Self::Accounts => &[],
+            Self::System => &[Section::General, Section::Shortcuts, Section::NetworkData],
+        }
+    }
+
+    pub fn target(self, active: SettingsSection) -> SettingsSection {
+        if active.category() == self {
+            active
+        } else if self == Self::Accounts {
+            SettingsSection::Accounts
+        } else if self == Self::Content {
+            SettingsSection::Content
+        } else {
+            self.tabs().first().copied().unwrap_or(SettingsSection::Appearance)
+        }
+    }
 }
 
 impl SettingsSection {
-    pub const GROUPS: &[(&'static str, &'static [Self])] = &[
-        ("偏好", &[Self::Accounts, Self::Appearance, Self::Navigation]),
-        ("观看", &[Self::Playback, Self::Subtitles, Self::Danmaku]),
-        ("内容", &[Self::Feed, Self::Search, Self::Community, Self::Messages]),
-        ("系统", &[Self::Desktop, Self::Shortcuts, Self::Network, Self::Data]),
-    ];
-
-    pub fn all() -> impl Iterator<Item = Self> {
-        Self::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied())
+    pub fn category(self) -> SettingsCategory {
+        match self {
+            Self::Appearance => SettingsCategory::Appearance,
+            Self::Playback | Self::Danmaku | Self::Subtitles => SettingsCategory::Viewing,
+            Self::Content => SettingsCategory::Content,
+            Self::Accounts => SettingsCategory::Accounts,
+            Self::General | Self::NetworkData | Self::Shortcuts => SettingsCategory::System,
+        }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Accounts => "账号",
-            Self::Appearance => "外观",
-            Self::Navigation => "导航",
+            Self::Appearance => self.category().label(),
             Self::Playback => "播放",
-            Self::Subtitles => "字幕",
             Self::Danmaku => "弹幕",
-            Self::Feed => "推荐与过滤",
-            Self::Search => "搜索",
-            Self::Community => "评论与动态",
-            Self::Messages => "消息",
-            Self::Desktop => "通用",
+            Self::Subtitles => "字幕",
+            Self::Content => self.category().label(),
+            Self::Accounts => self.category().label(),
+            Self::General => "通用",
             Self::Shortcuts => "快捷键",
-            Self::Network => "网络",
-            Self::Data => "数据",
+            Self::NetworkData => "网络与数据",
         }
     }
 }
@@ -379,6 +431,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_open_on_accounts_first_in_the_toolbar() {
+        assert_eq!(SettingsSection::default(), SettingsSection::Accounts);
+        assert_eq!(
+            SettingsCategory::ALL.map(SettingsCategory::label),
+            ["账号", "外观", "观看", "内容", "系统"]
+        );
+    }
+
+    #[test]
+    fn sidebar_places_messages_above_settings_regardless_of_saved_order() {
+        let mut prefs: NavigationPrefs = serde_json::from_str(
+            r#"{"destinations":[{"item":"settings","visible":true},{"item":"messages","visible":true}]}"#,
+        ).unwrap();
+        assert_eq!(
+            prefs.sidebar_tools().collect::<Vec<_>>(),
+            [Destination::Messages, Destination::Settings, Destination::Me]
+        );
+        assert_eq!(prefs.editable_destinations().last().unwrap().item, Destination::Messages);
+        assert_eq!(PrimaryNavigationPosition::of(Destination::Messages, &prefs), None);
+        prefs.toggle_destination(Destination::Messages);
+        assert_eq!(
+            prefs.sidebar_tools().collect::<Vec<_>>(),
+            [Destination::Settings, Destination::Me]
+        );
+        prefs.toggle_destination(Destination::Messages);
+        assert_eq!(prefs.sidebar_tools().next(), Some(Destination::Messages));
+    }
+
+    #[test]
     fn fifth_primary_position_follows_the_visible_sidebar_order() {
         let mut navigation = NavigationPrefs::default();
         assert_eq!(
@@ -395,11 +476,10 @@ mod tests {
         assert_eq!(fifth.destination(&navigation), Some(Destination::Film));
         assert_eq!(PrimaryNavigationPosition::of(Destination::Film, &navigation), Some(fifth),);
 
-        let home = navigation.destinations.remove(0);
-        navigation.destinations.push(home);
+        navigation.move_destination(Destination::Home, Destination::Film);
         assert_eq!(fifth.destination(&navigation), Some(Destination::Home));
 
-        navigation.destinations.last_mut().unwrap().visible = false;
+        navigation.toggle_destination(Destination::Home);
         assert_eq!(fifth.destination(&navigation), None);
         assert_eq!(
             PrimaryNavigationPosition::of(Destination::Film, &navigation),

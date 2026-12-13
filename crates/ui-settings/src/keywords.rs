@@ -1,16 +1,11 @@
 use ui_core::services::DataWork;
 
 use gpui_kit::{
-    Context, Div, ElementId, Entity, SharedString, Subscription, Window,
-    assets::IconName,
+    Context, Div, ElementId, Entity, Subscription, Window,
     base::input::{InputEvent, InputState},
-    component::{
-        Disableable, Sizable,
-        button::{Button, ButtonVariants},
-    },
+    component::{Disableable, button::Button},
     div,
     prelude::*,
-    rems,
 };
 
 use crate::{
@@ -50,10 +45,6 @@ impl KeywordInput {
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
-    pub(super) fn value(&self, cx: &Context<SettingsView>) -> SharedString {
-        self.input.read(cx).value()
-    }
-
     pub(super) fn render(
         &self,
         id: &'static str,
@@ -69,28 +60,28 @@ impl KeywordInput {
                 .tooltip(word.clone())
                 .on_click(cx.listener(move |view, _, window, cx| remove(view, &word, window, cx)))
         };
-        div().child(
+        div().w_full().min_w_0().child(
             div()
                 .id(id)
+                .w_full()
                 .min_w_0()
                 .flex()
-                .flex_wrap()
-                .items_center()
+                .flex_col()
                 .gap_2()
                 .child(
-                    div()
-                        .flex_1()
-                        .flex_basis(rems(13.))
-                        .min_w_0()
-                        .max_w_full()
-                        .child(inset_input(&self.input, cx).accessibility_id(id).disabled(busy)),
+                    inset_input(&self.input, cx)
+                        .w_full()
+                        .accessibility_id(id)
+                        .disabled(busy),
                 )
-                .when(words.len() <= INLINE_CHIPS, |row| {
-                    row.children(
-                        words
-                            .iter()
-                            .enumerate()
-                            .map(|(index, word)| chip(index, word.clone(), cx)),
+                .when(!words.is_empty() && words.len() <= INLINE_CHIPS, |row| {
+                    row.child(
+                        div().w_full().min_w_0().flex().flex_wrap().gap_2().children(
+                            words
+                                .iter()
+                                .enumerate()
+                                .map(|(index, word)| chip(index, word.clone(), cx)),
+                        ),
                     )
                 })
                 .when(words.len() > INLINE_CHIPS, |row| {
@@ -119,16 +110,7 @@ pub(super) fn virtual_chips(
 }
 
 pub(super) fn keyword_chip(id: impl Into<ElementId>, word: &str, disabled: bool) -> Button {
-    Button::new(id)
-        .secondary()
-        .outline()
-        .rounded_full()
-        .small()
-        .max_w_full()
-        .icon(IconName::X)
-        .child(div().min_w_0().truncate().child(word.to_owned()))
-        .accessibility_label(format!("移除关键词 {word}"))
-        .disabled(disabled)
+    crate::controls::removable_chip(id, word, format!("移除关键词 {word}")).disabled(disabled)
 }
 
 pub(super) fn append_keywords(words: &mut Vec<String>, input: &str) {

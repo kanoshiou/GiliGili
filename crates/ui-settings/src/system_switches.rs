@@ -92,11 +92,14 @@ impl Setting {
                     self.refresh(Some(checked), cx);
                 }
             });
-        let description = match self {
-            Self::DesktopShortcut => None,
-            Self::LinkProtocol => Some("允许系统用 GiliGili 打开 bilibili:// 链接".into_any_element()),
-        };
-        (description, control.into_any_element())
+        (None, control.into_any_element())
+    }
+
+    pub(super) fn help(self) -> &'static str {
+        match self {
+            Self::DesktopShortcut => "",
+            Self::LinkProtocol => "允许系统用 GiliGili 打开 bilibili:// 链接",
+        }
     }
 
     fn sync(self, change: Option<bool>) -> io::Result<bool> {
@@ -148,7 +151,7 @@ pub(super) fn refresh_on_entry(section: Section, cx: &mut App) {
         }
         match setting.status(cx) {
             None => setting.refresh(None, cx),
-            Some(Status::Ready(_) | Status::Failed { .. }) if section == Section::Desktop => {
+            Some(Status::Ready(_) | Status::Failed { .. }) if section == Section::General => {
                 setting.refresh(None, cx);
             }
             _ => {}

@@ -98,7 +98,6 @@ mod tests {
                 authenticated: true,
                 cookie: Some(HeaderValue::from_static("test=original")),
             },
-            guest_1080: false,
             translation: None,
         }
     }
@@ -139,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn different_part_episode_account_or_guest_option_fetches_the_confirmed_catalog() {
+    fn different_part_episode_or_account_fetches_the_confirmed_catalog() {
         let early = request();
         for confirmed in [
             CatalogRequest { cid: NonZeroU64::new(2).unwrap(), ..early.clone() },
@@ -154,7 +153,6 @@ mod tests {
                 },
                 ..early.clone()
             },
-            CatalogRequest { guest_1080: true, ..early.clone() },
         ] {
             assert!(matches!(
                 selected(early.clone(), confirmed, RequestError::Unavailable("prefetched".into())),

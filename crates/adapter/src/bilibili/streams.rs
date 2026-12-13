@@ -134,7 +134,7 @@ impl StreamsPort for Api {
         Ok(catalog)
     }
 
-    fn probe_cdn(&self, endpoint: &CdnEndpoint) -> Result<u64, RequestError> {
+    fn probe_cdn(&self, endpoint: &CdnEndpoint) -> Result<CdnMeasurement, RequestError> {
         const SAMPLE_BYTES: u64 = 256 * 1024;
         let start = Instant::now();
         let response = self
@@ -143,6 +143,7 @@ impl StreamsPort for Api {
             .header(header::RANGE, format!("bytes=0-{}", SAMPLE_BYTES - 1))
             .call()
             .map_err(http_error)?;
+        let latency = start.elapsed();
         if response.status() != StatusCode::PARTIAL_CONTENT {
             return Err(RequestError::Retryable("此 CDN 未返回请求的媒体字节范围。".into()));
         }
@@ -151,7 +152,10 @@ impl StreamsPort for Api {
         if bytes == 0 {
             return Err(RequestError::Retryable("此 CDN 未返回媒体数据。".into()));
         }
-        Ok((bytes as f64 / start.elapsed().as_secs_f64()) as u64)
+        Ok(CdnMeasurement {
+            latency,
+            bytes_per_second: (bytes as f64 / start.elapsed().as_secs_f64()) as u64,
+        })
     }
 
     fn cdn_latency(&self, endpoint: &CdnEndpoint) -> Result<Duration, RequestError> {

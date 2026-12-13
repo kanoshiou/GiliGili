@@ -3,11 +3,11 @@ use ui_core::shortcuts::{
     application_shortcuts, canonical_key, display_key, player_shortcuts,
 };
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, Keystroke, OperatingSystem,
-    Subscription, Window,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Keystroke, OperatingSystem, Subscription,
+    Window,
     assets::IconName,
     base::{
         Button as KeyButton,
@@ -26,13 +26,11 @@ use crate::{
     CurrentSettings, SettingsView,
     ui::{
         Palette,
-        settings::{
-            CONTROL_RADIUS, SECTION_GAP, SettingRow, hint, inset_input, section, section_with_heading,
-        },
+        settings::{CONTROL_RADIUS, SECTION_GAP, SettingRow, hint, inset_input, section},
     },
 };
 
-use super::{Section, controls::segmented_control_with_clicks};
+use super::controls::segmented_control;
 use ui_kit::ui::keycaps::{Keycaps, caps_text, key_name, keycaps, range_caps, render_caps, sequence_caps};
 
 const SHORTCUT_ROW: &str = "shortcut-row";
@@ -59,51 +57,10 @@ impl Scope {
     fn groups(self) -> impl Iterator<Item = Group> {
         Group::all().filter(move |group| self == Self::All || self == group.scope())
     }
-
-    fn supports_bulk_toggle(self) -> bool {
-        matches!(self, Self::All | Self::Player)
-    }
-
-    fn bulk_toggle(self, expanded: &BTreeSet<Group>, filtering: bool) -> Option<BulkToggle> {
-        if filtering || !self.supports_bulk_toggle() {
-            return None;
-        }
-        Some(if self.groups().all(|group| expanded.contains(&group)) {
-            BulkToggle::Collapse
-        } else {
-            BulkToggle::Expand
-        })
-    }
-}
-
-#[derive(Clone, Copy)]
-enum BulkToggle {
-    Expand,
-    Collapse,
-}
-
-impl BulkToggle {
-    fn tooltip(self) -> &'static str {
-        match self {
-            Self::Expand => "双击展开",
-            Self::Collapse => "双击收起",
-        }
-    }
-
-    fn apply(self, scope: Scope, expanded: &mut BTreeSet<Group>) {
-        match self {
-            Self::Expand => expanded.extend(scope.groups()),
-            Self::Collapse => {
-                for group in scope.groups() {
-                    expanded.remove(&group);
-                }
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Group {
+pub enum Group {
     Player(usize),
     PlaybackPage,
     Application,
@@ -128,7 +85,7 @@ impl Group {
         }
     }
 
-    const fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Player(index) => PLAYER_GROUPS[index].0,
             Self::PlaybackPage => "播放页",
@@ -141,7 +98,7 @@ impl Group {
 pub(crate) struct ShortcutEditor {
     search: Entity<InputState>,
     scope: Scope,
-    expanded: BTreeSet<Group>,
+
     focus: BTreeMap<Shortcut, FocusHandle>,
     capture: Option<Capture>,
     _search: Subscription,
@@ -166,7 +123,7 @@ impl ShortcutEditor {
         Self {
             search,
             scope: Scope::All,
-            expanded: BTreeSet::from([Group::Player(0), Group::Application]),
+
             focus: player_shortcuts()
                 .chain(application_shortcuts())
                 .map(|(action, _, _)| (action, cx.focus_handle().tab_stop(true)))
@@ -183,41 +140,18 @@ impl ShortcutEditor {
     fn is_filtering(&self, cx: &App) -> bool {
         !self.search.read(cx).value().trim().is_empty()
     }
-
-    fn activate_scope(&mut self, scope: Scope, click_count: usize, cx: &App) -> bool {
-        let changed = self.scope != scope;
-        self.scope = scope;
-        if click_count == 2
-            && let Some(toggle) = scope.bulk_toggle(&self.expanded, self.is_filtering(cx))
-        {
-            toggle.apply(scope, &mut self.expanded);
-            return true;
-        }
-        if changed && !scope.supports_bulk_toggle() {
-            self.expanded.extend(scope.groups());
-        }
-        changed
-    }
 }
 
 impl SettingsView {
-    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(active) = &self.active else {
-            return false;
-        };
-        let input = &active.visit.input;
-        let input = if active.section == Section::Shortcuts && input.read(cx).value().trim().is_empty() {
-            &self.shortcut_editor.search
-        } else {
-            input
-        };
-        input.update(cx, |input, cx| input.focus(window, cx));
-        true
+    pub fn focus_shortcut_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_editor
+            .search
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn reset_shortcut_scroll(&self) {
         if let Some(active) = &self.active {
-            active.visit.scroll.set_offset(Default::default());
+            active.scroll.set_offset(Default::default());
         }
     }
 
@@ -232,25 +166,19 @@ impl SettingsView {
                     .size(rems(1.))
                     .text_color(rgb(palette.muted)),
             );
-        let filtering = editor.is_filtering(cx);
-        let options = Scope::ALL.map(|(scope, label)| {
-            let tooltip = scope.bulk_toggle(&editor.expanded, filtering).map(BulkToggle::tooltip);
-            (label, tooltip)
-        });
-        let activate = cx.listener(|view, &(scope, click_count), _, cx| {
-            if view.shortcut_editor.activate_scope(scope, click_count, cx) {
-                view.reset_shortcut_scroll();
-                cx.notify();
-            }
-        });
-        let filter = segmented_control_with_clicks(
+        let filter = segmented_control(
             "shortcut-scope",
-            options,
+            Scope::ALL.map(|(_, label)| label),
             Scope::ALL.iter().position(|(scope, _)| *scope == editor.scope),
             false,
-            move |index, event, window, cx| {
-                activate(&(Scope::ALL[index].0, event.click_count()), window, cx);
-            },
+            cx.listener(|view, &index: &usize, _, cx| {
+                let scope = Scope::ALL[index].0;
+                if view.shortcut_editor.scope != scope {
+                    view.shortcut_editor.scope = scope;
+                    view.reset_shortcut_scroll();
+                    cx.notify();
+                }
+            }),
             cx,
         );
         let reset = Button::new("reset-shortcuts")
@@ -284,22 +212,22 @@ impl SettingsView {
         let query = Query::new(value.as_ref(), cx.platform_info().os);
         let filtering = editor.is_filtering(cx);
         let sections = editor.scope.groups().filter_map(|group| {
-            let rows = match group {
-                Group::Player(index) => {
-                    self.matching_shortcuts(PLAYER_GROUPS[index].1.iter().copied(), &query, palette, cx)
-                }
-                Group::PlaybackPage => {
-                    fixed_shortcut_rows(&FixedRow::PLAYBACK_PAGE, &self.settings.shortcuts, &query, cx)
-                }
-                Group::Application => {
-                    self.matching_shortcuts(application_shortcuts(), &query, palette, cx)
-                }
-                Group::Navigation => {
-                    fixed_shortcut_rows(&FixedRow::NAVIGATION, &self.settings.shortcuts, &query, cx)
-                }
+            if filtering {
+                return self.shortcut_section(group, self.shortcut_rows(group, &query, palette, cx), cx);
+            }
+            let count = match group {
+                Group::Player(index) => PLAYER_GROUPS[index].1.len(),
+                Group::PlaybackPage => FixedRow::PLAYBACK_PAGE.len(),
+                Group::Application => application_shortcuts().count(),
+                Group::Navigation => FixedRow::NAVIGATION.len(),
             };
-            self.shortcut_section(group, rows, filtering, cx)
+            let entry =
+                crate::SettingsDetail::Shortcuts(group).entry(hint(format!("{count} 项"), cx), cx);
+            Some(div().child(entry))
         });
+        if !filtering {
+            return section(crate::Card::ShortcutGroups.heading(), None, sections, cx);
+        }
         let mut sections = sections.peekable();
 
         div()
@@ -316,32 +244,41 @@ impl SettingsView {
             .children(sections)
     }
 
-    fn shortcut_section(
+    fn shortcut_rows(
         &self,
         group: Group,
-        rows: Vec<AnyElement>,
-        filtering: bool,
+        query: &Query,
+        palette: Palette,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Vec<AnyElement> {
+        match group {
+            Group::Player(index) => {
+                self.matching_shortcuts(PLAYER_GROUPS[index].1.iter().copied(), query, palette, cx)
+            }
+            Group::PlaybackPage => {
+                fixed_shortcut_rows(&FixedRow::PLAYBACK_PAGE, &self.settings.shortcuts, query, cx)
+            }
+            Group::Application => self.matching_shortcuts(application_shortcuts(), query, palette, cx),
+            Group::Navigation => {
+                fixed_shortcut_rows(&FixedRow::NAVIGATION, &self.settings.shortcuts, query, cx)
+            }
+        }
+    }
+
+    pub(super) fn shortcut_group(&self, group: Group, palette: Palette, cx: &Context<Self>) -> Div {
+        let query = Query::new("", cx.platform_info().os);
+        self.shortcut_section(group, self.shortcut_rows(group, &query, palette, cx), cx)
+            .unwrap_or_else(div)
+    }
+
+    fn shortcut_section(&self, group: Group, rows: Vec<AnyElement>, cx: &Context<Self>) -> Option<Div> {
         if rows.is_empty() {
             return None;
         }
         let label = group.label();
         let aside = matches!(group, Group::PlaybackPage | Group::Navigation)
             .then(|| hint("仅速查 · 不可修改", cx).into_any_element());
-        if filtering {
-            return Some(section(label, aside, rows, cx));
-        }
-
-        let open = self.shortcut_editor.expanded.contains(&group);
-        let heading = disclosure(label, open, cx).on_click(cx.listener(move |view, _, _, cx| {
-            let expanded = &mut view.shortcut_editor.expanded;
-            if !expanded.insert(group) {
-                expanded.remove(&group);
-            }
-            cx.notify();
-        }));
-        Some(section_with_heading(heading, aside, open.then_some(rows), cx))
+        Some(section(label, aside, rows, cx))
     }
 
     fn matching_shortcuts(
@@ -414,7 +351,7 @@ impl SettingsView {
                             })),
                     ),
             )
-            .description(capture.error.as_ref().map(|error| {
+            .status(capture.error.as_ref().map(|error| {
                 hint(error.clone(), cx)
                     .text_color(rgb(palette.danger.ink))
                     .into_any_element()
@@ -575,24 +512,6 @@ impl SettingsView {
 
 fn shortcut_row(row: SettingRow, cx: &App) -> Div {
     row.render(cx).min_h(rems(33. / 14.)).py_0p5()
-}
-
-fn disclosure(label: &'static str, open: bool, cx: &App) -> Button {
-    Button::new(label)
-        .ghost()
-        .small()
-        .px_0()
-        .aria_expanded(open)
-        .accessibility_label(label)
-        .child(
-            Icon::new(if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(rems(0.85)),
-        )
-        .child(hint(label, cx).font_weight(FontWeight::MEDIUM))
 }
 
 #[derive(Clone, Copy)]
@@ -847,37 +766,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn player_bulk_toggle_changes_its_groups_and_reports_the_next_action() {
-        let mut expanded = BTreeSet::from([Group::Player(0), Group::Application]);
-
-        let toggle = Scope::Player.bulk_toggle(&expanded, false).unwrap();
-        assert_eq!(toggle.tooltip(), "双击展开");
-        toggle.apply(Scope::Player, &mut expanded);
-        assert_eq!(expanded.len(), PLAYER_GROUPS.len() + 1);
-
-        let toggle = Scope::Player.bulk_toggle(&expanded, false).unwrap();
-        assert_eq!(toggle.tooltip(), "双击收起");
-        toggle.apply(Scope::Player, &mut expanded);
-        assert!(expanded == BTreeSet::from([Group::Application]));
-        assert_eq!(Scope::Player.bulk_toggle(&expanded, false).unwrap().tooltip(), "双击展开");
-    }
-
-    #[test]
-    fn all_bulk_toggle_covers_every_group_but_is_unavailable_during_search() {
-        let mut expanded = BTreeSet::new();
-        Scope::All
-            .bulk_toggle(&expanded, false)
-            .unwrap()
-            .apply(Scope::All, &mut expanded);
-        assert_eq!(expanded.len(), PLAYER_GROUPS.len() + 3);
-        assert!(Scope::All.bulk_toggle(&expanded, true).is_none());
-        assert!(Scope::Player.bulk_toggle(&expanded, true).is_none());
-        assert!(Scope::PlaybackPage.bulk_toggle(&expanded, false).is_none());
-
-        let toggle = Scope::All.bulk_toggle(&expanded, false).unwrap();
-        assert_eq!(toggle.tooltip(), "双击收起");
-        toggle.apply(Scope::All, &mut expanded);
-        assert!(expanded.is_empty());
+    fn each_shortcut_group_has_a_unique_destination() {
+        let mut labels = std::collections::BTreeSet::new();
+        for group in Group::all() {
+            let page = crate::SettingsDetail::Shortcuts(group);
+            assert!(labels.insert(page.title()));
+            assert_eq!(page.section(), crate::Section::Shortcuts);
+        }
     }
 
     #[test]

@@ -3,11 +3,10 @@ use ui_core::services::DataWork;
 use app_core::NetworkPrefs;
 use gpui_kit::{
     Context, Div, Entity, Subscription, Window,
-    base::input::{InputEvent, InputState, TextareaState},
+    base::input::{InputEvent, InputState},
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
-        input::Textarea,
     },
     div,
     prelude::*,
@@ -21,41 +20,48 @@ use crate::{
     preferences::Settings, ui,
 };
 
-use crate::ui::settings::{
-    SECTION_PADDING, SettingRow, action_footer, form_status, hint, inset_input, row_inset,
-};
+use crate::ui::settings::{RowLayout, SettingRow, form_status, hint, inset_input};
 
 use super::{
     choices,
-    controls::{field, numeric_input},
+    controls::{commit_input, editable_stepper, divided_rows, numeric_input, step_control},
     settings_input,
 };
 
 const MIB: u64 = 1024 * 1024;
 const PROXY: &str = "代理地址与端口";
-const PROXY_HELP: &str = "留空直连";
+const PROXY_HELP: &str = "留空时使用环境代理，未配置环境代理时直连。";
 const RETRIES: &str = "重试次数";
 const RETRY_DELAY: &str = "重试间隔";
-pub(super) const LOG_TITLE: &str = "运行与错误日志";
 pub(super) const CLEAR_WATCHED: &str = "清除本地已看区间";
+
+pub(super) fn cache_used(stats: app_core::cache::CacheStats) -> String {
+    ui::format_bytes(stats.image_bytes + stats.network_bytes)
+}
+
+fn cache_usage(stats: app_core::cache::CacheStats) -> String {
+    if stats.max_bytes == 0 {
+        return "已停用".into();
+    }
+    format!("{} / {}", cache_used(stats), ui::format_bytes(stats.max_bytes))
+}
 
 pub(crate) struct MaintenanceSettings {
     pub(crate) cache_path: CachePathEditor,
     proxy: Entity<InputState>,
-    retries: Entity<InputState>,
     retry_delay: Entity<InputState>,
+    delay_error: Option<String>,
     cache_limit: Entity<InputState>,
     network_error: Option<String>,
     cache_error: Option<String>,
     cache_cleared: bool,
-    log: Option<Entity<TextareaState>>,
-    log_error: Option<String>,
-    _draft_events: [Subscription; 4],
+    watched_result: Option<Result<(), ()>>,
+    _draft_events: [Subscription; 3],
 }
 
 impl MaintenanceSettings {
     pub(super) fn proxy_matches(query: &str) -> bool {
-        [PROXY, PROXY_HELP, RETRIES, RETRY_DELAY]
+        [PROXY, PROXY_HELP, "留空直连", "默认连接", RETRIES, RETRY_DELAY]
             .iter()
             .any(|label| label.contains(query))
     }
@@ -63,125 +69,122 @@ impl MaintenanceSettings {
     pub(crate) fn new(settings: &Settings, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let network = &settings.network;
         let proxy = settings_input(&proxy_address(network), "主机:端口", false, window, cx);
-        let retries = settings_input(&network.retry_count.to_string(), "0", false, window, cx);
-        let retry_delay = settings_input(&network.retry_delay_ms.to_string(), "500", false, window, cx);
+        let retry_delay = settings_input(&network.retry_delay_ms.to_string(), "0", false, window, cx);
+        let delay_events = commit_input(
+            &retry_delay,
+            window,
+            cx,
+            |view| view.maintenance.delay_error = None,
+            SettingsView::save_retry_delay,
+        );
         let cache_limit =
             settings_input(&(network.cache_max_bytes / MIB).to_string(), "MiB", false, window, cx);
-        let network_events = [&proxy, &retries, &retry_delay].map(|input| {
-            cx.subscribe(input, |view, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    view.maintenance.network_error = None;
-                    cx.notify();
-                }
-            })
-        });
+        let proxy_events = commit_input(
+            &proxy,
+            window,
+            cx,
+            |view| view.maintenance.network_error = None,
+            SettingsView::save_proxy,
+        );
         let cache_events = cx.subscribe(&cache_limit, |view, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 view.maintenance.cache_error = None;
                 cx.notify();
             }
         });
-        let [proxy_events, retries_events, retry_delay_events] = network_events;
-        let draft_events = [proxy_events, retries_events, retry_delay_events, cache_events];
         Self {
             cache_path: CachePathEditor::new(window, cx),
             proxy,
-            retries,
             retry_delay,
+            delay_error: None,
             cache_limit,
             network_error: None,
             cache_error: None,
             cache_cleared: false,
-            log: None,
-            log_error: None,
-            _draft_events: draft_events,
+            watched_result: None,
+            _draft_events: [proxy_events, delay_events, cache_events],
         }
     }
 }
 
 impl SettingsView {
-    pub(super) fn network_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
+    pub(super) fn network_controls(&self, cx: &Context<Self>) -> Div {
         let opts = &self.maintenance;
         let network = &self.settings.network;
-        let changed = opts.proxy.read(cx).value().trim() != proxy_address(network)
-            || opts.retries.read(cx).value().trim() != network.retry_count.to_string()
-            || opts.retry_delay.read(cx).value().trim() != network.retry_delay_ms.to_string();
-        let proxy = field(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x_1()
-                .child(PROXY)
-                .child(hint(format!("· {PROXY_HELP}"), cx)),
-            None,
-            inset_input(&opts.proxy, cx).accessibility_id("network-proxy"),
+        let proxy = inset_input(&opts.proxy, cx)
+            .disabled(DataWork::busy(cx))
+            .accessibility_id("network-proxy")
+            .w_full();
+        let retries = step_control(
+            "network-retries",
+            RETRIES,
+            network.retry_count.into(),
+            (0, NetworkPrefs::MAX_RETRY_COUNT.into(), 1),
+            format!("{} 次", network.retry_count),
+            |view, next, window, cx| {
+                view.edit_settings(window, cx, |s| s.network.retry_count = next as u8)
+            },
             cx,
         );
-        let retries = field(
-            RETRIES,
-            None,
-            numeric_input(&opts.retries, "次", cx).accessibility_id("network-retries"),
-            cx,
-        )
-        .flex_none()
-        .w(rems(100. / 14.))
-        .max_w_full();
-        let retry_delay = field(
+        let mut rows = vec![
+            SettingRow::new(PROXY, proxy)
+                .layout(RowLayout::Editor)
+                .help(PROXY_HELP)
+                .status(
+                    opts.network_error
+                        .as_ref()
+                        .map(|e| hint(e.clone(), cx).text_color(cx.theme().danger).into_any_element()),
+                )
+                .render(cx),
+            SettingRow::new(RETRIES, retries).help("设为 0 时不重试").render(cx),
+        ];
+        if network.retry_count == 0 {
+            return divided_rows(rows, cx);
+        }
+        let retry_delay = editable_stepper(
             RETRY_DELAY,
-            None,
-            numeric_input(&opts.retry_delay, "ms", cx).accessibility_id("network-retry-delay"),
+            &opts.retry_delay,
+            "ms",
+            "network-retry-delay",
+            (
+                network.retry_delay_ms == 0,
+                network.retry_delay_ms >= NetworkPrefs::MAX_RETRY_DELAY_MS,
+            ),
+            |view, increase, window, cx| {
+                const STEP_MS: u64 = 50;
+                let current = view.settings.network.retry_delay_ms;
+                let next = if increase {
+                    current.saturating_add(STEP_MS).min(NetworkPrefs::MAX_RETRY_DELAY_MS)
+                } else {
+                    current.saturating_sub(STEP_MS)
+                };
+                set_draft(&view.maintenance.retry_delay, next.to_string(), window, cx);
+                view.save_retry_delay(window, cx);
+            },
             cx,
-        )
-        .flex_none()
-        .w(rems(110. / 14.))
-        .max_w_full();
-        let fields = if row_width >= 440. {
-            div()
-                .flex()
-                .items_end()
-                .gap_x(rems(SECTION_PADDING / 14.))
-                .child(proxy.flex_1())
-                .child(retries)
-                .child(retry_delay)
-        } else {
-            div().flex().flex_col().gap_3().child(proxy).child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(rems(SECTION_PADDING / 14.))
-                    .gap_y_3()
-                    .child(retries)
-                    .child(retry_delay),
-            )
-        };
-        div().flex().flex_col().gap_3().child(fields).child(action_footer(
-            Some(form_status(changed, opts.network_error.as_deref(), "未修改", cx)),
-            choices([Button::new("save-network")
-                .secondary()
-                .outline()
-                .small()
-                .label("保存配置")
-                .disabled(!changed || DataWork::busy(cx))
-                .on_click(cx.listener(|view, _, window, cx| view.save_network(window, cx)))]),
-        ))
+        );
+        rows.push(
+            SettingRow::new(RETRY_DELAY, retry_delay)
+                .status(
+                    opts.delay_error
+                        .as_ref()
+                        .map(|e| hint(e.clone(), cx).text_color(cx.theme().danger).into_any_element()),
+                )
+                .render(cx),
+        );
+        divided_rows(rows, cx)
     }
 
-    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> (Div, Div) {
+    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> ([Div; 3], Div) {
         let api = crate::application(cx);
         let stats = api.catalog().cache_stats();
         let snapshots = api.snapshots().stats();
-        let usage = div()
-            .flex()
-            .flex_col()
-            .child(format!("图片内存 {}", ui::format_bytes(ui::decoded_image_cache_bytes(cx)),))
-            .child(format!(
-                "HTTP 缓存 {} / {}",
-                ui::format_bytes(stats.image_bytes + stats.network_bytes),
-                ui::format_bytes(stats.max_bytes),
-            ))
-            .child(format!("页面缓存 {}", ui::format_bytes(snapshots.bytes)))
-            .when(self.maintenance.cache_cleared, |usage| usage.child("已清除缓存"));
+        let usage = [
+            ("HTTP 缓存", cache_usage(stats)),
+            ("图片内存", ui::format_bytes(ui::decoded_image_cache_bytes(cx))),
+            ("页面缓存", ui::format_bytes(snapshots.bytes)),
+        ]
+        .map(|(label, value)| SettingRow::new(label, hint(value, cx)).render(cx));
         let actions = choices([
             Button::new("refresh-request-cache")
                 .secondary()
@@ -197,6 +200,7 @@ impl SettingsView {
                 .outline()
                 .small()
                 .label("清除缓存")
+                .tooltip("清除 HTTP 缓存、图片内存和页面缓存，保留离线下载")
                 .on_click(cx.listener(|view, _, window, cx| {
                     let api = crate::application(cx);
                     api.catalog().clear_cache();
@@ -206,6 +210,9 @@ impl SettingsView {
                     cx.notify();
                 })),
         ]);
+        let actions = ui::settings::action_flow()
+            .children(self.maintenance.cache_cleared.then(|| hint("已清除缓存", cx)))
+            .child(actions);
         (usage, actions)
     }
 
@@ -242,15 +249,27 @@ impl SettingsView {
         (status, apply)
     }
 
-    pub(super) fn clear_watched_button(&self, cx: &Context<Self>) -> Button {
-        Button::new("clear-watched-coverage")
+    pub(super) fn watched_coverage_row(&self, cx: &Context<Self>) -> Div {
+        let incognito = cx.global::<Incognito>().is_enabled();
+        let status = if incognito {
+            Some(hint("无痕模式下不可用", cx))
+        } else {
+            self.maintenance.watched_result.map(|result| match result {
+                Ok(()) => hint("已清除本地已看区间", cx),
+                Err(()) => hint("无法清除本地已看区间", cx).text_color(cx.theme().danger),
+            })
+        };
+        let button = Button::new("clear-watched-coverage")
             .danger()
             .outline()
             .small()
-            .label(CLEAR_WATCHED)
-            .disabled(cx.global::<Incognito>().is_enabled() || DataWork::busy(cx))
+            .label("清除标记…")
+            .accessibility_label(CLEAR_WATCHED)
+            .disabled(incognito || DataWork::busy(cx))
             .on_click(cx.listener(|_, _, window, cx| {
-                window.open_alert_dialog(cx, |dialog, _, _| {
+                let view = cx.weak_entity();
+                window.open_alert_dialog(cx, move |dialog, _, _| {
+                    let view = view.clone();
                     dialog
                         .confirm()
                         .centered()
@@ -260,141 +279,70 @@ impl SettingsView {
                         .ok_variant(ButtonVariant::Danger)
                         .cancel_text("取消")
                         .cancel_variant(ButtonVariant::Ghost)
-                        .on_ok(|_, window, cx| {
+                        .on_ok(move |_, _, cx| {
                             if cx.global::<Incognito>().is_enabled() || DataWork::busy(cx) {
                                 return true;
                             }
                             let result = cx.global::<LocalHistory>().store().and_then(|store| {
                                 store.clear_watched_coverage().map_err(|error| error.to_string())
                             });
-                            match result {
-                                Ok(()) => {
-                                    WatchedCleared::publish(cx);
-                                    window.push_notification("已清除本地已看区间。", cx);
-                                }
-                                Err(error) => {
-                                    local_data(cx).record_error("无法清除本地已看区间", &error);
-                                    window.push_notification("无法清除本地已看区间。", cx);
-                                }
+                            match &result {
+                                Ok(()) => WatchedCleared::publish(cx),
+                                Err(error) => local_data(cx).record_error("无法清除本地已看区间", error),
                             }
+                            let _ = view.update(cx, |view, cx| {
+                                view.maintenance.watched_result = Some(result.map_err(|_| ()));
+                                cx.notify();
+                            });
                             true
                         })
                 });
-            }))
+            }));
+        SettingRow::new("本地已看区间", button)
+            .help("清除所有账号的进度条已看标记，保留续播位置与 B 站观看记录")
+            .status(status.map(|status| status.into_any_element()))
+            .render(cx)
     }
 
-    pub(super) fn log_row(&self, cx: &Context<Self>) -> Div {
-        let opts = &self.maintenance;
-        let size = match local_data(cx).error_log_size() {
-            Ok(size) => format!("当前 {}", ui::format_bytes(size)),
-            Err(_) => "无法读取大小".to_owned(),
-        };
-        let actions = choices([
-            Button::new("read-error-log")
-                .secondary()
-                .outline()
-                .small()
-                .label("查看日志")
-                .on_click(cx.listener(|view, _, window, cx| view.show_error_log(window, cx))),
-            Button::new("clear-error-log")
-                .danger()
-                .outline()
-                .small()
-                .label("清理日志")
-                .on_click(cx.listener(|view, _, window, cx| {
-                    match local_data(cx).clear_error_log() {
-                        Ok(()) => view.show_error_log(window, cx),
-                        Err(error) => {
-                            view.maintenance.log_error = Some(format!("无法清理日志。{error}"))
-                        }
-                    }
-                    cx.notify();
-                })),
-        ]);
-        div()
-            .child(
-                SettingRow::new(LOG_TITLE, actions)
-                    .description(Some(format!("记录异常与崩溃信息（{size}）").into_any_element()))
-                    .render(cx),
-            )
-            .when(opts.log.is_some() || opts.log_error.is_some(), |row| {
-                row.child(
-                    row_inset()
-                        .pt_0()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(
-                            opts.log_error
-                                .as_ref()
-                                .map(|error| hint(error.clone(), cx).text_color(cx.theme().danger)),
-                        )
-                        .children(opts.log.as_ref().map(|input| {
-                            Textarea::new(input)
-                                .readonly(true)
-                                .h(rems(11.))
-                                .accessibility_id("error-log-content")
-                        })),
-                )
-            })
-    }
-
-    fn save_network(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let proxy = self.maintenance.proxy.read(cx).value();
-        let parsed = (|| {
-            let proxy = if proxy.trim().is_empty() {
-                None
-            } else {
-                Some(proxy.trim().parse().map_err(|_| "请输入有效的 HTTP 代理主机和端口。")?)
-            };
-            let retry_count = self
-                .maintenance
-                .retries
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<u8>()
-                .ok()
-                .filter(|&count| count <= NetworkPrefs::MAX_RETRY_COUNT)
-                .ok_or_else(|| {
-                    format!("重试次数应在 0 至 {} 次之间。", NetworkPrefs::MAX_RETRY_COUNT)
-                })?;
-            let retry_delay_ms = self
-                .maintenance
-                .retry_delay
-                .read(cx)
-                .value()
-                .trim()
-                .parse::<u64>()
-                .ok()
-                .filter(|&delay| delay <= NetworkPrefs::MAX_RETRY_DELAY_MS)
-                .ok_or_else(|| {
-                    format!("重试间隔应在 0 至 {} 毫秒之间。", NetworkPrefs::MAX_RETRY_DELAY_MS)
-                })?;
-            Ok::<_, String>((proxy, retry_count, retry_delay_ms))
-        })();
-        self.maintenance.network_error = match parsed {
-            Ok((proxy, retry_count, retry_delay_ms)) => {
-                self.edit_settings(window, cx, |settings| {
-                    settings.network.proxy = proxy;
-                    settings.network.retry_count = retry_count;
-                    settings.network.retry_delay_ms = retry_delay_ms;
-                });
-                if self.settings_error.is_none() {
-                    let network = &self.settings.network;
-                    let drafts = &self.maintenance;
-                    for (input, value) in [
-                        (&drafts.proxy, proxy_address(network)),
-                        (&drafts.retries, network.retry_count.to_string()),
-                        (&drafts.retry_delay, network.retry_delay_ms.to_string()),
-                    ] {
-                        set_draft(input, value, window, cx);
-                    }
+    fn save_retry_delay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if DataWork::busy(cx) {
+            return;
+        }
+        let value = self.maintenance.retry_delay.read(cx).value();
+        self.maintenance.delay_error = value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|delay| *delay <= NetworkPrefs::MAX_RETRY_DELAY_MS)
+            .ok_or_else(|| format!("重试间隔应在 0 至 {} 毫秒之间。", NetworkPrefs::MAX_RETRY_DELAY_MS))
+            .and_then(|delay| {
+                if delay == self.settings.network.retry_delay_ms {
+                    return Ok(());
                 }
-                None
-            }
-            Err(error) => Some(error),
-        };
+                self.try_edit_settings(window, cx, |s| s.network.retry_delay_ms = delay)
+            })
+            .err();
+        cx.notify();
+    }
+
+    fn save_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if DataWork::busy(cx) {
+            return;
+        }
+        let value = self.maintenance.proxy.read(cx).value();
+        let proxy = value.trim();
+        self.maintenance.network_error = (!proxy.is_empty())
+            .then(|| proxy.parse())
+            .transpose()
+            .map_err(|_| "请输入有效的 HTTP 代理主机和端口。".to_owned())
+            .and_then(|proxy| {
+                if proxy != self.settings.network.proxy {
+                    self.try_edit_settings(window, cx, |s| s.network.proxy = proxy)?;
+                }
+                set_draft(&self.maintenance.proxy, proxy_address(&self.settings.network), window, cx);
+                Ok(())
+            })
+            .err();
         cx.notify();
     }
 
@@ -418,20 +366,6 @@ impl SettingsView {
             }
             _ => Some(format!("缓存上限应在 0 至 {max} MiB 之间。")),
         };
-        cx.notify();
-    }
-
-    pub fn show_error_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match local_data(cx).read_error_log() {
-            Ok(text) => {
-                let log = self.maintenance.log.get_or_insert_with(|| {
-                    cx.new(|cx| TextareaState::new(window, cx).placeholder("暂无错误记录"))
-                });
-                log.update(cx, |input, cx| input.set_value(text, window, cx));
-                self.maintenance.log_error = None;
-            }
-            Err(error) => self.maintenance.log_error = Some(format!("无法读取日志。{error}")),
-        }
         cx.notify();
     }
 }

@@ -518,13 +518,3 @@ pub mod player {
 }
 
 pub const COVER_TIME: u32 = 0x111315d9;
-
-pub fn reduce_motion(enabled: bool, cx: &mut App) {
-    use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
-    let preference = if enabled {
-        ReduceMotionPreference::Reduce
-    } else {
-        ReduceMotionPreference::System
-    };
-    set_reduce_motion_preference(preference, cx);
-}
