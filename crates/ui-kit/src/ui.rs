@@ -799,6 +799,19 @@ pub enum ConfirmAction {
     Primary(&'static str),
 }
 
+pub fn confirm_collection_unsubscribe(
+    window: &mut Window,
+    cx: &mut App,
+) -> async_channel::Receiver<bool> {
+    confirm(
+        window,
+        cx,
+        "取消订阅这个合集？",
+        Some("取消后，该合集将从订阅列表中移除。".into()),
+        ConfirmAction::Danger("取消订阅"),
+    )
+}
+
 pub fn confirm(
     window: &mut Window,
     cx: &mut App,

@@ -306,11 +306,9 @@ impl FavoritesView {
                         PopupMenuItem::new("删除收藏夹")
                             .icon(IconName::Trash)
                             .danger()
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let _ = delete_view.update(cx, |view, cx| {
-                                    view.panel = Some(Panel::Confirm(Confirmation::Delete(folder)));
-                                    view.notice = None;
-                                    cx.notify();
+                                    view.confirm_folder_deletion(folder, window, cx);
                                 });
                             }),
                     );

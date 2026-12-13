@@ -251,10 +251,9 @@ impl Change {
             }
             Self::SeasonSubscription(season) => {
                 let id = SubscriptionId::Season(season);
-                let subscribed = match relation.season_favored {
-                    Some(status) => !status,
-                    None => !api.favorites().is_favorite_subscription(account, id)?,
-                };
+                let subscribed = !relation.season_favored.ok_or_else(|| {
+                    RequestError::Retryable("无法确认合集订阅状态，请稍后重试。".into())
+                })?;
                 api.favorites().set_favorite_subscription(account, id, subscribed)?;
                 relation.season_favored = Some(subscribed);
                 None
@@ -500,7 +499,10 @@ impl DetailView {
             }
             _ => None,
         };
-        if previous.is_none() && change.needs_relation() {
+        let season_change = matches!(change, Change::SeasonSubscription(_));
+        if (previous.is_none() && change.needs_relation())
+            || (season_change && previous.and_then(|relation| relation.season_favored).is_none())
+        {
             if !matches!(self.tools.actions.viewer, Viewer::Signed { mid: loaded, state: Load::Loading } if loaded == mid)
             {
                 self.load_video_relation(identity, cx);
@@ -538,7 +540,26 @@ impl DetailView {
                 .reactions
                 .show(ReactionEffect::Like { selected: vote == Vote::Like, previous_count });
         }
+        let confirmation = (season_change
+            && previous.is_some_and(|relation| relation.season_favored == Some(true)))
+        .then(|| ui_kit::ui::confirm_collection_unsubscribe(window, cx));
         let task = cx.spawn_in(window, async move |view, cx| {
+            if let Some(answer) = confirmation {
+                let confirmed = answer.recv().await == Ok(true);
+                let proceed = view.update_in(cx, |view, _, cx| {
+                    if confirmed && account_revision == AccountChanges::revision(cx, Purpose::Main)
+                        && matches!(change, Change::SeasonSubscription(id) if view.collection_id() == Some(id))
+                    {
+                        return true;
+                    }
+                    view.tools.actions.change_request = None;
+                    cx.notify();
+                    false
+                });
+                if !matches!(proceed, Ok(true)) {
+                    return;
+                }
+            }
             let result = cx
                 .background_executor()
                 .spawn(

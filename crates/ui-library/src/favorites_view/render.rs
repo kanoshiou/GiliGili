@@ -218,6 +218,31 @@ impl FavoritesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !subscribed && matches!(id, SubscriptionId::Season(_)) {
+            let revision = self.revision;
+            let answer = ui::confirm_collection_unsubscribe(window, cx);
+            cx.spawn_in(window, async move |view, cx| {
+                if answer.recv().await == Ok(true) {
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        if view.revision == revision {
+                            view.apply_subscription(id, false, window, cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        self.apply_subscription(id, subscribed, window, cx);
+    }
+
+    fn apply_subscription(
+        &mut self,
+        id: SubscriptionId,
+        subscribed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.change(window, cx, None, move |api, account| {
             api.favorites().set_favorite_subscription(account, id, subscribed)
         });
@@ -766,7 +791,9 @@ impl Render for FavoritesView {
             }
         };
         let header = div()
-            .bg(rgb(self.palette.background))
+            .when(!self.palette.has_wallpaper(), |header| {
+                header.bg(rgb(self.palette.background))
+            })
             .flex_none()
             .flex()
             .flex_col()
