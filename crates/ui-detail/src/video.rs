@@ -963,7 +963,7 @@ impl DetailView {
             .when(selected, |button| {
                 button
                     .bg(self.palette.selection_fill())
-                    .text_color(rgb(self.palette.accent))
+                    .text_color(rgb(self.palette.selection_ink()))
             })
     }
 

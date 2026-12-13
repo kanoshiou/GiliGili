@@ -2021,7 +2021,9 @@ impl DetailView {
                             "播放顺序",
                         )
                         .when(reverse, |button| {
-                            button.bg(palette.selection_fill()).text_color(rgb(palette.accent))
+                            button
+                                .bg(palette.selection_fill())
+                                .text_color(rgb(palette.selection_ink()))
                         })
                         .dropdown_menu_with_anchor(
                             Anchor::BottomRight,
@@ -2168,7 +2170,7 @@ impl DetailView {
                                     .bottom(px(4. + EPISODE_ROW_GAP))
                                     .w(px(3.))
                                     .rounded_full()
-                                    .bg(rgb(palette.accent))
+                                    .bg(rgb(palette.primary_fill()))
                             })),
                     )
                 })

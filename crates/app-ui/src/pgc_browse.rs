@@ -1694,7 +1694,7 @@ impl MainView {
             .children(callout.map(|label| {
                 div().absolute().top_2().left_2().child(
                     ui::badge(palette, label, None, false)
-                        .bg(rgb(palette.accent))
+                        .bg(rgb(palette.primary_fill()))
                         .text_color(rgb(palette.on_accent())),
                 )
             }))
@@ -1710,7 +1710,7 @@ impl MainView {
                             .right_0()
                             .h(px(3.))
                             .bg(black().opacity(0.6))
-                            .child(div().h_full().w(relative(progress)).bg(rgb(palette.accent)))
+                            .child(div().h_full().w(relative(progress)).bg(rgb(palette.primary_fill())))
                     }),
             );
         let title = card.title.clone();

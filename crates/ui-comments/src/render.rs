@@ -1450,11 +1450,11 @@ impl CommentsView {
 
     fn action_icon(&self, id: &'static str, icon: &str, label: &str, active: bool) -> RowButton {
         let label: gpui_kit::SharedString = label.to_owned().into();
-        let accent = rgb(self.palette.accent);
+        let accent = rgb(self.palette.selection_ink());
         self.row_button(id)
             .when(self.palette.has_wallpaper(), |button| button.font_weight(FontWeight::MEDIUM))
             .text_color(rgb(self.palette.muted))
-            .when(active, |button| button.bg(self.palette.accent_fill(0.15)).text_color(accent))
+            .when(active, |button| button.bg(self.palette.soft_fill(0.15)).text_color(accent))
             .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(15.)))
             .tooltip({
                 let label = label.clone();

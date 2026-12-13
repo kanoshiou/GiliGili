@@ -163,8 +163,12 @@ pub fn sub_tab(
     palette: Palette,
 ) -> SubTab {
     let label = label.into();
-    let accent = rgb(palette.accent);
-    let foreground = rgb(if selected { palette.accent } else { palette.ink });
+    let accent = rgb(palette.selection_ink());
+    let foreground = rgb(if selected {
+        palette.selection_ink()
+    } else {
+        palette.ink
+    });
     let element = Tab::new(id)
         .accessibility_label(label.clone())
         .h(CONTROL_HEIGHT)
@@ -179,7 +183,7 @@ pub fn sub_tab(
         .text_color(rgb(palette.muted))
         .styles(|styles| {
             styles.selected(|tab| {
-                tab.bg(palette.accent_fill(0.15))
+                tab.bg(palette.soft_fill(0.15))
                     .text_color(accent)
                     .when(palette.has_wallpaper(), |tab| tab.font_weight(gpui_kit::FontWeight::SEMIBOLD))
             })
@@ -295,7 +299,7 @@ pub fn filter_select(
 pub fn filter_button(id: impl Into<ElementId>, active: bool, palette: Palette, cx: &App) -> Button {
     let button = toolbar_button(id);
     if active {
-        let accent = rgb(palette.accent);
+        let accent = rgb(palette.selection_ink());
         button
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -303,7 +307,7 @@ pub fn filter_button(id: impl Into<ElementId>, active: bool, palette: Palette, c
                     .hover(accent.opacity(0.22).into())
                     .active(accent.opacity(0.26).into()),
             )
-            .bg(palette.accent_fill(0.15))
+            .bg(palette.soft_fill(0.15))
     } else {
         button.custom(ghost_colors(palette.muted, palette, cx))
     }

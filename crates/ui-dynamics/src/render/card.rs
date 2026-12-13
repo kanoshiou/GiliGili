@@ -591,7 +591,11 @@ impl DynamicsView {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(if active { palette.accent } else { palette.muted }))
+                    .text_color(rgb(if active {
+                        palette.selection_ink()
+                    } else {
+                        palette.muted
+                    }))
                     .when(active, |label| label.bg(palette.selection_fill()))
                     .child(label.clone()),
             );

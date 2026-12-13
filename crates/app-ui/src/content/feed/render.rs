@@ -696,7 +696,7 @@ impl MainView {
                     .opacity(visual.text)
                     .id("card-title")
                     .cursor_pointer()
-                    .hover(move |title| title.text_color(rgb(palette.accent)))
+                    .hover(move |title| title.text_color(rgb(palette.panel_accent())))
                     .on_click(move |event, window, cx| open(event, window, cx)),
             )
             .child(

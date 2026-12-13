@@ -663,7 +663,7 @@ impl Render for MessagesView {
                 .selected(selected)
                 .when(selected && self.palette.has_wallpaper(), |tab| {
                     tab.bg(self.palette.selection_fill())
-                        .text_color(rgb(self.palette.accent))
+                        .text_color(rgb(self.palette.selection_ink()))
                         .font_weight(FontWeight::SEMIBOLD)
                 })
         };

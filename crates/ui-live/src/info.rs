@@ -233,8 +233,8 @@ impl LiveView {
                     .when(!*follows, ButtonVariants::primary)
                     .when(*follows, |button| {
                         button
-                            .bg(self.palette.accent_fill(0.15))
-                            .text_color(rgb(self.palette.accent))
+                            .bg(self.palette.soft_fill(0.15))
+                            .text_color(rgb(self.palette.selection_ink()))
                     })
                     .disabled(anchor.follow_request.is_some())
                     .toggled(*follows)

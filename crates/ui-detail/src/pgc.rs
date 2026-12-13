@@ -709,7 +709,7 @@ impl DetailView {
                                 .bottom_1()
                                 .w(px(2.))
                                 .rounded_full()
-                                .bg(rgb(palette.accent))
+                                .bg(rgb(palette.primary_fill()))
                         }))
                         .when(item.bvid.is_some(), |row| {
                             row.cursor_pointer()
