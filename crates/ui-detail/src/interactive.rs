@@ -132,7 +132,7 @@ impl DetailView {
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_with_priority(gpui::Priority::High, async move {
                     api.interactive()
                         .interaction(bvid, cid, identity.cookie(&api)?.as_ref())
                 })
@@ -252,7 +252,7 @@ impl DetailView {
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let (graph, result) = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_with_priority(gpui::Priority::High, async move {
                     let result = identity.cookie(&api).and_then(|cookie| {
                         api.interactive().interaction_node(
                             &graph,

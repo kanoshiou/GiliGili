@@ -18,7 +18,9 @@ impl PrefetchedCatalog {
         executor: &BackgroundExecutor,
     ) -> Self {
         let query = request.clone();
-        let task = executor.spawn(async move { fetch_catalog(&query, &api, trace) });
+        let task = executor.spawn_with_priority(gpui::Priority::High, async move {
+            fetch_catalog(&query, &api, trace)
+        });
         Self { request, task }
     }
 }

@@ -245,13 +245,6 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.select_timeline((bvid, cid), cx);
-        let identity = ui_core::feed::BrowseIdentity::playback(cx);
-        self.request_timeline(cx, gpui::Priority::Medium, move |api, bvid, cid| {
-            api.timeline()
-                .video_chapters(bvid, cid, identity.cookie(api).ok()?.as_ref())
-                .ok()
-                .map(Metadata::Chapters)
-        });
         self.timeline.deferred = Some(Rc::new(DeferredMetadata { aid, scheduled: Cell::new(false) }));
         if self.media.audio_only {
             self.load_deferred_timeline(None, gpui::Priority::Low, cx);
@@ -282,6 +275,13 @@ impl DetailView {
         let Some(pending) = self.timeline.take_deferred(expected) else {
             return;
         };
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
+        self.request_timeline(cx, gpui::Priority::Medium, move |api, bvid, cid| {
+            api.timeline()
+                .video_chapters(bvid, cid, identity.cookie(api).ok()?.as_ref())
+                .ok()
+                .map(Metadata::Chapters)
+        });
         if let Some(aid) = pending.aid {
             self.request_timeline(cx, gpui::Priority::Low, move |api, bvid, cid| {
                 api.timeline()
@@ -291,7 +291,6 @@ impl DetailView {
                     .map(Metadata::Heat)
             });
         }
-        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         self.request_timeline(cx, preview_priority, move |api, bvid, cid| {
             api.timeline()
                 .video_storyboard(bvid, cid, identity.cookie(api).ok()?.as_ref())

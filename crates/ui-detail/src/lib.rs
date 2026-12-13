@@ -872,7 +872,7 @@ impl DetailView {
             let executor = cx.background_executor().clone();
             let detail = executor
                 .clone()
-                .spawn(async move {
+                .spawn_with_priority(gpui::Priority::High, async move {
                     let account = api.playback_account()?;
                     if let Some(season) = season_visit {
                         return api
@@ -1167,7 +1167,7 @@ impl DetailView {
             let executor = cx.background_executor().clone();
             let media = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_with_priority(gpui::Priority::High, async move {
                     match local {
                         Some(entry) => {
                             let item = entry.key();
