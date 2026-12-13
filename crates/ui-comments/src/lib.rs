@@ -294,7 +294,6 @@ pub struct CommentsView {
     expanded: std::collections::HashSet<Id>,
     notice: Option<String>,
     row_notice: Option<(Id, String)>,
-    emote_hint: Option<(Option<Id>, String)>,
     episodes_open: bool,
     download_panel: Option<AnyView>,
     integrations: Integrations,
@@ -457,7 +456,6 @@ impl CommentsView {
             expanded: Default::default(),
             notice: None,
             row_notice: None,
-            emote_hint: None,
             episodes_open: false,
             download_panel: None,
             integrations: *cx.global::<Integrations>(),
@@ -1227,13 +1225,12 @@ fn comment_visible(
     let description = prefs.hide_description
         && !text.is_empty()
         && description.is_some_and(|description| text == description.trim());
-    let mention_limit =
-        prefs.mention_limit != 0 && row.mentions.len() >= usize::from(prefs.mention_limit);
+    let mention_limit = app_core::comments::reaches_mention_limit(&row.mentions, prefs.mention_limit);
     let mentions_only = prefs.hide_mentions_only
         && row.pictures.is_empty()
         && row.emotes.is_empty()
         && row.links.is_empty()
-        && format::only_mentions(text, &row.mentions);
+        && app_core::comments::only_mentions(text, &row.mentions);
     !(keywords || commercial || description || mention_limit || mentions_only)
 }
 

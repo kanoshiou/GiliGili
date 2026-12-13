@@ -4,8 +4,8 @@ use std::{
 };
 
 use app_core::{
-    comments::CommentLink,
-    links::{LinkTarget, SHOP_SHORT_LINK_PREFIX, VideoLink},
+    comments::{CommentLink, CommentLinkKind},
+    links::{LinkTarget, PageLink, SHOP_SHORT_LINK_PREFIX, VideoLink},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -62,12 +62,22 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
         .collect();
     let links = object_entries(&content["jump_url"])
         .filter_map(|(token, data)| {
+            let url = jump_url(token, data)?;
+            let kind = if data["extra"]["is_word_search"] == true
+                && let Some(LinkTarget::Page(page)) = LinkTarget::parse(url.as_str())
+                && matches!(PageLink::from_url(&page), Some(PageLink::Search(_)))
+            {
+                CommentLinkKind::WordSearch { match_once: data["match_once"] != false }
+            } else {
+                CommentLinkKind::Regular
+            };
             Some((
                 token.to_owned(),
                 CommentLink {
-                    url: jump_url(token, data)?,
+                    url,
                     title: text(&data["title"]).map(str::to_owned),
                     icon: asset(&data["prefix_icon"]),
+                    kind,
                 },
             ))
         })
@@ -197,20 +207,8 @@ pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestErro
                 if let Some(word) = node["word"]["words"].as_str() {
                     line.push_str(word);
                 } else if let Some(token) = text(&rich["orig_text"]).or_else(|| text(&rich["text"])) {
-                    let emoji = &rich["emoji"];
-                    if let Some(url) = asset(&emoji["webp_url"])
-                        .or_else(|| asset(&emoji["gif_url"]))
-                        .or_else(|| asset(&emoji["icon_url"]))
-                    {
-                        emotes.insert(
-                            token.into(),
-                            Emote {
-                                token: token.into(),
-                                url,
-                                label: emote_label(token),
-                                size: emote_size(emoji),
-                            },
-                        );
+                    if let Some(emoji) = emote(&rich["emoji"], token) {
+                        emotes.insert(token.into(), emoji);
                     }
                     line.push_str(token);
                 }
@@ -265,9 +263,15 @@ pub(super) fn picture(value: &Value, prefix: &str) -> Option<Picture> {
 }
 
 fn emote(value: &Value, token: &str) -> Option<Emote> {
+    if token.trim().is_empty() {
+        return None;
+    }
+    let url = ["webp_url", "gif_url", "url", "icon_url"]
+        .into_iter()
+        .find_map(|key| asset(&value[key]))?;
     Some(Emote {
         token: token.into(),
-        url: asset(&value["url"])?,
+        url,
         label: if token.contains('_') {
             emote_label(token)
         } else {
@@ -399,6 +403,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn comment_emotes_prefer_animated_assets_and_skip_unusable_sources() {
+        let comment = reply(&json!({
+            "rpid": 12,
+            "content": {
+                "message": "[动图][表情][静态]",
+                "emote": {
+                    "[动图]": {"gif_url": "//i0.hdslb.com/a.gif", "url": "//i0.hdslb.com/a.png"},
+                    "[表情]": {"webp_url": "//i0.hdslb.com/b.webp"},
+                    "[静态]": {"gif_url": "invalid", "icon_url": "//i0.hdslb.com/c.png"},
+                    "": {"url": "//i0.hdslb.com/empty.png"}
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(comment.emotes.len(), 3);
+        assert_eq!(comment.emotes["[动图]"].url, "https://i0.hdslb.com/a.gif");
+        assert_eq!(comment.emotes["[表情]"].url, "https://i0.hdslb.com/b.webp");
+        assert_eq!(comment.emotes["[静态]"].url, "https://i0.hdslb.com/c.png");
+    }
+
+    #[test]
     fn reads_mentions_from_string_identifier_map() {
         let comment = reply(&json!({
             "rpid": 42,
@@ -409,6 +434,43 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(comment.mentions.get("用户").map(|uid| uid.get()), Some(9007199254740993));
+    }
+
+    #[test]
+    fn recognizes_only_marked_words_with_a_native_search_target() {
+        let comment = reply(&json!({
+            "rpid": 42,
+            "content": {
+                "message": "徽剑案",
+                "jump_url": {
+                    "徽剑案": {
+                        "pc_url": "//search.bilibili.com/all?from_source=webcommentline_search&keyword=%E5%BE%BD%E5%89%91%E6%A1%88",
+                        "extra": {"is_word_search": true},
+                        "match_once": true
+                    },
+                    "客户端": {
+                        "app_url_schema": "bilibili://search?keyword=Rust",
+                        "extra": {"is_word_search": true},
+                        "match_once": false
+                    },
+                    "网页": {"pc_url": "//search.bilibili.com/all?keyword=Rust"},
+                    "外部": {
+                        "pc_url": "//example.org/all?keyword=Rust",
+                        "extra": {"is_word_search": true}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let link = &comment.links["徽剑案"];
+        assert_eq!(link.kind, CommentLinkKind::WordSearch { match_once: true });
+        assert_eq!(PageLink::from_url(&link.url), Some(PageLink::Search("徽剑案".into())));
+        assert_eq!(
+            comment.links["客户端"].kind,
+            CommentLinkKind::WordSearch { match_once: false }
+        );
+        assert_eq!(comment.links["网页"].kind, CommentLinkKind::Regular);
+        assert_eq!(comment.links["外部"].kind, CommentLinkKind::Regular);
     }
 
     #[test]

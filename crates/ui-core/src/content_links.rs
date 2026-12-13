@@ -146,8 +146,8 @@ pub fn parse(input: &str) -> Option<Url> {
         Url::parse(&format!("https://{address}")).ok()
     })?;
     match url.scheme() {
-        "http" | "https" if url.has_host() => Some(url),
         "bilibili" => LinkTarget::parse_app_url(input).map(|_| url),
+        _ if crate::browser::can_open(&url) => Some(url),
         _ => None,
     }
 }
@@ -188,7 +188,7 @@ fn in_identifier(ch: char) -> bool {
 }
 
 fn matched_link<'a>(text: &'a str, part: Match<'a>) -> Option<(&'a str, Url)> {
-    let label = part.as_str().trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
+    let label = trim_address(part.as_str());
     if !label.contains("://")
         && text[..part.start()]
             .chars()
@@ -198,6 +198,33 @@ fn matched_link<'a>(text: &'a str, part: Match<'a>) -> Option<(&'a str, Url)> {
         return None;
     }
     Some((label, parse(label)?))
+}
+
+fn trim_address(address: &str) -> &str {
+    let punctuation = ['.', ',', ';', '!', '?', '}'];
+    let address = address.trim_end_matches(punctuation);
+    if !address.ends_with([')', ']']) {
+        return address;
+    }
+    let excess = |open, close| {
+        address
+            .matches(close)
+            .count()
+            .saturating_sub(address.matches(open).count())
+    };
+    let mut round = excess('(', ')');
+    let mut square = excess('[', ']');
+    address.trim_end_matches(|ch| match ch {
+        ')' if round > 0 => {
+            round -= 1;
+            true
+        }
+        ']' if square > 0 => {
+            square -= 1;
+            true
+        }
+        _ => punctuation.contains(&ch),
+    })
 }
 
 pub fn description_markup(description: &str) -> Option<String> {
@@ -276,6 +303,28 @@ mod tests {
         let false_links =
             "bilibili://unsupported/123 fakeb23.tv/abc example.b23.tv/abc other://b23.tv/abc";
         assert_eq!(in_prose(false_links).count(), 0);
+    }
+
+    #[test]
+    fn preserves_balanced_url_delimiters_and_excludes_surrounding_punctuation() {
+        let text = "(https://example.org/abc_(v2)). [https://example.org/?id[0]] https://[::1]";
+        let labels = in_prose_with_video_ids(text)
+            .map(|(range, _)| &text[range])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "https://example.org/abc_(v2)",
+                "https://example.org/?id[0]",
+                "https://[::1]"
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_addresses_that_the_browser_will_not_open() {
+        assert!(in_prose("https://name@example.org/a").next().is_none());
+        assert!(parse("https://name:password@example.org/a").is_none());
     }
 
     #[test]

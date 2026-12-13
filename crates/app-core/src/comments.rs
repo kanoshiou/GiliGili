@@ -1,3 +1,5 @@
+mod mentions;
+pub use mentions::{mention_ranges, only_mentions, reaches_mention_limit};
 mod window;
 pub use window::{REPLY_PAGE_SIZE, ReplyWindow};
 
@@ -76,6 +78,13 @@ pub struct CommentLink {
     pub url: Url,
     pub title: Option<String>,
     pub icon: Option<String>,
+    pub kind: CommentLinkKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CommentLinkKind {
+    Regular,
+    WordSearch { match_once: bool },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

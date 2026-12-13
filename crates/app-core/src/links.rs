@@ -454,6 +454,7 @@ impl LinkTarget {
             ["video", id] if number(id).is_some() => format!("www.bilibili.com/video/av{id}"),
             ["video", id] => format!("www.bilibili.com/video/{id}"),
             ["live", id] => format!("live.bilibili.com/{id}"),
+            ["search"] => "search.bilibili.com/all".into(),
             ["space", id] => format!("space.bilibili.com/{id}"),
             ["medialist", "detail", id] => {
                 let url = FavoriteFolderLink(number(id)?).to_url();

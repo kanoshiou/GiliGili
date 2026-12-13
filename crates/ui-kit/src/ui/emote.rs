@@ -1,18 +1,16 @@
 use std::{io::Cursor, sync::Arc, time::Duration};
 
-use gpui_kit::{App, ObjectFit, RenderImage, Window};
+use gpui_kit::{App, ElementId, ImageSource, ObjectFit, RenderImage, Window, img, prelude::*};
 use image::{
-    AnimationDecoder, DynamicImage, Frame, ImageFormat, ImageReader,
+    DynamicImage, ImageFormat, ImageReader,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
-use smallvec::SmallVec;
 
-use super::{CoverImage, CoverSource, CoverVariant, image_cache::ImageCache};
+use super::{CoverImage, CoverSource, CoverVariant, image_cache::ImageCache, raster::AnimationLimits};
 
 const MAX_SOURCE_EDGE: u32 = 2048;
 const MAX_EDGE: std::num::NonZeroU16 = std::num::NonZeroU16::new(128).unwrap();
-const MAX_FRAMES: usize = 100;
-const MAX_DECODED_BYTES: usize = 4 * 1024 * 1024;
+const LIMITS: AnimationLimits = AnimationLimits { frames: 100, bytes: 4 * 1024 * 1024 };
 const MIN_DELAY: Duration = Duration::from_millis(20);
 
 fn source(url: &Arc<str>) -> CoverSource {
@@ -31,6 +29,15 @@ pub fn image(url: &str) -> gpui_kit::Div {
     super::cover_image(Some(CoverVariant::Emote.source(url)), ObjectFit::Contain, gpui_kit::px(0.))
 }
 
+pub fn inline_source(url: &str) -> ImageSource {
+    let url: Arc<str> = url.into();
+    ImageSource::Custom(Arc::new(move |window, cx| load(&url, window, cx).map(Ok)))
+}
+
+pub fn inline_image(id: impl Into<ElementId>, source: ImageSource) -> impl IntoElement {
+    img(source).id(id).size_full().object_fit(ObjectFit::Contain)
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let format = image::guess_format(bytes).ok()?;
     let reader = || ImageReader::with_format(Cursor::new(bytes), format);
@@ -39,11 +46,11 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
         return None;
     }
     match format {
-        ImageFormat::Gif => animated(GifDecoder::new(Cursor::new(bytes)).ok()?),
+        ImageFormat::Gif => LIMITS.decode(GifDecoder::new(Cursor::new(bytes)).ok()?, fit),
         ImageFormat::WebP => {
             let decoder = WebPDecoder::new(Cursor::new(bytes)).ok()?;
             if decoder.has_animation() {
-                animated(decoder)
+                LIMITS.decode(decoder, fit)
             } else {
                 Some(super::render_cover(fit(DynamicImage::from_decoder(decoder).ok()?)))
             }
@@ -55,29 +62,6 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 fn fit(image: DynamicImage) -> DynamicImage {
     let size = app_core::CoverSize { width: MAX_EDGE, height: MAX_EDGE };
     super::raster::resize(image, size, super::raster::Fit::Inside)
-}
-
-fn animated<'a>(decoder: impl AnimationDecoder<'a>) -> Option<Arc<RenderImage>> {
-    let mut frames = SmallVec::<[Frame; 1]>::new();
-    let mut bytes = 0;
-    for frame in decoder.into_frames() {
-        let Ok(frame) = frame else {
-            frames.truncate(1);
-            break;
-        };
-        let delay = frame.delay();
-        let mut rgba = fit(DynamicImage::ImageRgba8(frame.into_buffer())).into_rgba8();
-        bytes += rgba.as_raw().len();
-        if bytes > MAX_DECODED_BYTES || frames.len() == MAX_FRAMES {
-            frames.truncate(1);
-            break;
-        }
-        for pixel in rgba.pixels_mut() {
-            pixel.0.swap(0, 2);
-        }
-        frames.push(Frame::from_parts(rgba, 0, 0, delay));
-    }
-    (!frames.is_empty()).then(|| Arc::new(RenderImage::new(frames)))
 }
 
 pub(super) fn frame_at(image: &RenderImage, elapsed: Duration) -> usize {
@@ -100,7 +84,7 @@ pub(super) fn frame_at(image: &RenderImage, elapsed: Duration) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{Delay, Rgba, RgbaImage, codecs::gif::GifEncoder};
+    use image::{Delay, Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
 
     fn gif(frames: usize) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -130,6 +114,6 @@ mod tests {
     #[test]
     fn invalid_images_fall_back_and_oversized_animations_keep_only_the_first_frame() {
         assert!(decode(b"broken").is_none());
-        assert_eq!(decode(&gif(MAX_FRAMES + 1)).unwrap().frame_count(), 1);
+        assert_eq!(decode(&gif(LIMITS.frames + 1)).unwrap().frame_count(), 1);
     }
 }

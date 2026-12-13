@@ -3,14 +3,14 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use app_core::{
     accounts::Purpose,
     download,
-    comments::{Action, Comment, Emote, Pin, Sort, Source, Vote},
+    comments::{Action, Comment, Pin, Sort, Source, Vote},
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior,
     MouseButton, ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
-    base::{Button as RowButton, GlobalState, SelectableText, TextSelection, input::TextareaState},
+    base::{Button as RowButton, GlobalState, TextSelection, input::TextareaState},
     component::{
         Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -33,7 +33,7 @@ use super::{
     sent::{Filter, Sent},
 };
 use ui_core::{
-    actions::{Dismiss, OpenContentLink, OpenSpace},
+    actions::{Dismiss, OpenSpace},
     browser,
     services::CurrentSettings,
     snapshot::Load,
@@ -185,23 +185,29 @@ impl Render for CommentsView {
                     .flex_col()
                     .gap_3()
                     .when(!content.description.trim().is_empty(), |body| {
-                        let text = without_emote_tokens(&content.description, &content.emotes);
-                        body.when(!text.trim().is_empty(), |body| {
-                            body.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(self.palette.muted))
-                                    .child(SelectableText::new("content-summary", text)),
-                            )
-                        })
+                        let links = BTreeMap::new();
+                        let summary = format::comment_body(
+                            &content.description,
+                            &content.emotes,
+                            &BTreeMap::new(),
+                            &links,
+                            false,
+                        );
+                        let message =
+                            super::inline::Message::from_fragments(summary.fragments, window.rem_size());
+                        body.child(
+                            div()
+                                .id("content-summary")
+                                .text_sm()
+                                .line_height(message.line_height())
+                                .text_color(rgb(self.palette.muted))
+                                .child(message.into_text(
+                                    Vec::new(),
+                                    self.interactions.emote_hints,
+                                    self.palette,
+                                )),
+                        )
                     })
-                    .children(self.resources(
-                        None,
-                        &content.description,
-                        &content.emotes,
-                        &BTreeMap::new(),
-                        cx,
-                    ))
                     .when(!content.episodes.is_empty(), |body| {
                         body.child(
                             flow().child(
@@ -322,7 +328,6 @@ impl CommentsView {
         self.expanded.clear();
         self.notice = None;
         self.row_notice = None;
-        self.emote_hint = None;
         self.episodes_open = false;
         self.request.take();
         self.thread_request.take();
@@ -954,26 +959,27 @@ impl CommentsView {
         let text_width =
             (width - avatar - gap - tree_indent).clamp(px(1.), BODY_MAX_WIDTH.to_pixels(rem_size));
         let lines = usize::from(self.prefs.fold_lines);
-        let body = format::comment_body(&row.message, &row.links, self.seek_timestamp.is_some());
-        let message = super::inline::Message::with_spans(&body.text, &row.emotes, rem_size, body.spans);
-        let links = body.chips;
+        let body = format::comment_body(
+            &row.message,
+            &row.emotes,
+            &row.mentions,
+            &row.links,
+            self.seek_timestamp.is_some(),
+        );
+        let message = super::inline::Message::from_fragments(body.fragments, rem_size);
         let inline_actions: std::rc::Rc<[_]> = if platform_fold {
             std::rc::Rc::default()
         } else {
+            let mut seen = std::collections::HashSet::new();
             message
                 .actions()
+                .filter(|(_, action)| seen.insert(*action))
                 .map(|(label, action)| (label.to_owned(), action.clone()))
+                .chain(body.additional_links)
                 .collect()
         };
         let long = message.exceeds_lines(text_width, lines, window);
         let clamped = long && !expanded;
-        let tokens = row
-            .mentions
-            .keys()
-            .map(|name| format!("@{name}"))
-            .chain(row.links.keys().cloned())
-            .collect();
-        let mentions = self.resources(Some(id), &row.message, &BTreeMap::new(), &row.mentions, cx);
         let card = div()
             .id(("comment-card", id.get() as usize))
             .group(COMMENT_CARD)
@@ -1081,7 +1087,7 @@ impl CommentsView {
                         let height = message.line_height();
                         let inline = message.has_images();
                         let message = message.into_interactive_text(
-                            tokens,
+                            Vec::new(),
                             self.interactions.emote_hints,
                             palette,
                             self.seek_timestamp.clone(),
@@ -1096,14 +1102,6 @@ impl CommentsView {
                                         .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
                                 })
                                 .child(message),
-                        )
-                    })
-                    .children(mentions)
-                    .when(!links.is_empty(), |body| {
-                        body.child(
-                            flow().children(
-                                links.into_iter().map(|(label, url)| self.link_chip(label, url)),
-                            ),
                         )
                     })
                     .when(!row.pictures.is_empty(), |body| {
@@ -1217,7 +1215,9 @@ impl CommentsView {
                 menu = menu.submenu("正文链接", window, cx, move |mut menu, _, _| {
                     for (label, action) in inline_actions.iter() {
                         let item = match action {
-                            format::InlineAction::Open(_) => PopupMenuItem::new(label.clone()),
+                            format::InlineAction::Open(_) | format::InlineAction::Mention(_) => {
+                                PopupMenuItem::new(label.clone())
+                            }
                             format::InlineAction::Seek(_) => {
                                 PopupMenuItem::new(format!("跳转到 {label}"))
                             }
@@ -1393,24 +1393,6 @@ impl CommentsView {
                 move |window, cx| Tooltip::new(label.clone()).build(window, cx)
             })
             .accessibility_label(label)
-    }
-
-    fn link_chip(&self, label: String, url: Url) -> RowButton {
-        let palette = self.palette;
-        let tooltip: gpui_kit::SharedString = url.as_str().to_owned().into();
-        self.row_button(format!("comment-link-{url}"))
-            .max_w_full()
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.hover).opacity(0.40))
-            .text_color(rgb(palette.muted))
-            .accessibility_label(label.clone())
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .child(Icon::new(IconName::Link2).size(rem(14.)))
-            .child(div().min_w_0().truncate().child(label))
-            .on_click(move |_, window, cx| {
-                window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx);
-            })
     }
 
     fn editor(&self, destination: Destination, window: &Window, cx: &Context<Self>) -> impl IntoElement {
@@ -1791,65 +1773,6 @@ impl CommentsView {
             )
     }
 
-    fn resources(
-        &self,
-        target: Option<Id>,
-        message: &str,
-        emotes: &BTreeMap<String, Emote>,
-        mentions: &BTreeMap<String, Id>,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        if emotes.is_empty() && mentions.is_empty() {
-            return None;
-        }
-        let mut emotes = emotes
-            .values()
-            .filter(|emote| !emote.token.is_empty())
-            .flat_map(|emote| message.match_indices(&emote.token).map(move |(at, _)| (at, emote)))
-            .collect::<Vec<_>>();
-        emotes.sort_by_key(|(at, _)| *at);
-        let hint = self
-            .emote_hint
-            .as_ref()
-            .filter(|(id, _)| self.interactions.emote_hints && *id == target)
-            .map(|(_, hint)| hint.clone());
-        Some(
-            flow()
-                .children(emotes.into_iter().enumerate().map(|(index, (_, emote))| {
-                    let hint = emote.label.clone();
-                    div()
-                        .id(("comment-emote", index))
-                        .size(rem(30.))
-                        .rounded_md()
-                        .when(self.interactions.emote_hints, |div| {
-                            div.cursor_pointer().on_click(cx.listener(move |view, _, _, cx| {
-                                let open = view
-                                    .emote_hint
-                                    .as_ref()
-                                    .is_some_and(|(id, text)| *id == target && *text == hint);
-                                view.emote_hint = (!open).then(|| (target, hint.clone()));
-                                cx.notify();
-                            }))
-                        })
-                        .child(ui::cover(Some(&emote.url), ObjectFit::Contain))
-                }))
-                .children(mentions.iter().map(|(name, uid)| {
-                    let uid = *uid;
-                    self.row_button(format!("comment-mention-{name}"))
-                        .h_8()
-                        .px_2p5()
-                        .text_sm()
-                        .child(format!("@{name}"))
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
-                        })
-                }))
-                .children(
-                    hint.map(|hint| div().text_sm().text_color(rgb(self.palette.accent)).child(hint)),
-                ),
-        )
-    }
-
     fn retry(
         &self,
         title: &str,
@@ -1922,14 +1845,6 @@ fn tree_text_indent(nested: bool, rem_size: Pixels) -> Pixels {
     } else {
         Pixels::ZERO
     }
-}
-
-fn without_emote_tokens(message: &str, emotes: &BTreeMap<String, Emote>) -> String {
-    let mut text = message.to_owned();
-    for emote in emotes.values().filter(|emote| !emote.token.is_empty()) {
-        text = text.replace(&emote.token, "");
-    }
-    text
 }
 
 pub(super) fn highlights(

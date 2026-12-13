@@ -1,12 +1,15 @@
 use std::{collections::BTreeMap, ops::Range};
 
-use app_core::comments::{Emote, EmoteSize};
+use app_core::{
+    comments::{Emote, EmoteSize},
+    links::SpaceLink,
+};
 use gpui_kit::{
     AnyElement, App, HighlightStyle, Pixels, Rems, SharedString, Window, assets::IconName,
     combine_highlights, div, prelude::*, rgb,
 };
 
-use ui_core::actions::OpenContentLink;
+use ui_core::actions::{OpenContentLink, OpenSpace};
 use ui_kit::ui::{
     self, INLINE_OBJECT, Palette,
     inline_text::{self, ImageSource, InlineImage, InlineText},
@@ -15,17 +18,16 @@ use ui_kit::ui::{
 
 use super::{
     SeekTimestamp,
-    format::{InlineAction, InlineIcon, InlineSpan},
+    format::{emote_parts, Fragment, InlineAction, InlineIcon},
     render::highlights,
 };
 
 const PADDING: Rems = rem(1.);
+const LINE_HEIGHT: Rems = rem(22.);
 const LINK_ICON_SIZE: Rems = rem(14.);
-
-enum Fragment<'a> {
-    Emote(&'a Emote),
-    Link(InlineSpan<'a>),
-}
+const WEB_ICON_SIZE: Rems = rem(12.);
+const SEARCH_ICON_SIZE: Rems = rem(10.);
+const SEARCH_ICON_RISE: Rems = rem(4.);
 
 struct Target {
     range: Range<usize>,
@@ -36,6 +38,7 @@ impl InlineAction {
     pub(super) fn activate(&self, seek: Option<&SeekTimestamp>, window: &mut Window, cx: &mut App) {
         match self {
             Self::Open(url) => window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx),
+            Self::Mention(uid) => window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(*uid))), cx),
             Self::Seek(seconds) => {
                 if let Some(seek) = seek {
                     seek(*seconds, window, cx);
@@ -55,38 +58,17 @@ pub struct Message {
 
 impl Message {
     pub fn new(message: &str, emotes: &BTreeMap<String, Emote>, rem_size: Pixels) -> Self {
-        Self::with_spans(message, emotes, rem_size, Vec::new())
+        Self::from_fragments(emote_parts(message, emotes), rem_size)
     }
 
-    pub(super) fn with_spans(
-        message: &str,
-        emotes: &BTreeMap<String, Emote>,
-        rem_size: Pixels,
-        spans: Vec<InlineSpan<'_>>,
-    ) -> Self {
-        let mut matches: Vec<_> = emotes
-            .values()
-            .filter(|emote| !emote.token.is_empty())
-            .flat_map(|emote| {
-                message
-                    .match_indices(&emote.token)
-                    .map(move |(offset, token)| (offset..offset + token.len(), Fragment::Emote(emote)))
-            })
-            .chain(spans.into_iter().map(|span| (span.range.clone(), Fragment::Link(span))))
-            .collect();
-        matches.sort_unstable_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    pub(super) fn from_fragments(fragments: Vec<Fragment<'_>>, rem_size: Pixels) -> Self {
         let (mut text, mut images, mut targets) = (String::new(), Vec::new(), Vec::new());
         let padding = PADDING.to_pixels(rem_size);
-        let mut consumed = 0;
         let mut has_large_emote = false;
-        for (range, fragment) in matches {
-            if range.start < consumed {
-                continue;
-            }
-            text.push_str(&message[consumed..range.start]);
-            consumed = range.end;
+        for fragment in fragments {
             let start = text.len();
             match fragment {
+                Fragment::Text(value) => text.push_str(value),
                 Fragment::Emote(emote) => {
                     let size = match emote.size {
                         EmoteSize::Small => rem(20.),
@@ -99,7 +81,7 @@ impl Message {
                     images.push(
                         InlineImage::new(
                             start,
-                            ImageSource::Url(emote.url.clone().into()),
+                            ImageSource::Emote(ui::emote::inline_source(&emote.url)),
                             size.to_pixels(rem_size),
                             padding,
                         )
@@ -110,27 +92,34 @@ impl Message {
                     );
                     text.push(INLINE_OBJECT);
                 }
-                Fragment::Link(span) => {
-                    if let Some(icon) = span.icon {
-                        let source = match icon {
-                            InlineIcon::Remote(url) => ImageSource::Url(url.to_owned().into()),
-                            InlineIcon::Video => ImageSource::Icon(IconName::CirclePlay),
-                            InlineIcon::Comment => ImageSource::Icon(IconName::MessageSquare),
+                Fragment::Link { label, icon, action } => {
+                    text.push_str(&label);
+                    if let Some(icon) = icon {
+                        let leading = |source| (start, source, LINK_ICON_SIZE, rem(0.));
+                        let (offset, source, size, rise) = match icon {
+                            InlineIcon::Remote(url) => leading(ImageSource::Url(url.to_owned().into())),
+                            InlineIcon::Video => leading(ImageSource::Icon(IconName::CirclePlay)),
+                            InlineIcon::Comment => leading(ImageSource::Icon(IconName::MessageSquare)),
+                            InlineIcon::Link => {
+                                (start, ImageSource::Icon(IconName::Link2), WEB_ICON_SIZE, rem(0.))
+                            }
+                            InlineIcon::Search => (
+                                text.len(),
+                                ImageSource::Icon(IconName::Search),
+                                SEARCH_ICON_SIZE,
+                                SEARCH_ICON_RISE,
+                            ),
                         };
-                        images.push(InlineImage::new(
-                            start,
-                            source,
-                            LINK_ICON_SIZE.to_pixels(rem_size),
-                            padding,
-                        ));
-                        text.push(INLINE_OBJECT);
+                        images.push(
+                            InlineImage::new(offset, source, size.to_pixels(rem_size), padding)
+                                .raised(rise.to_pixels(rem_size)),
+                        );
+                        text.insert(offset, INLINE_OBJECT);
                     }
-                    text.push_str(span.title.as_deref().unwrap_or(&message[range]));
-                    targets.push(Target { range: start..text.len(), action: span.action });
+                    targets.push(Target { range: start..text.len(), action });
                 }
             }
         }
-        text.push_str(&message[consumed..]);
         Self {
             text: text.into(),
             images,
@@ -145,18 +134,19 @@ impl Message {
     }
 
     pub(super) fn actions(&self) -> impl Iterator<Item = (&str, &InlineAction)> {
-        self.targets.iter().map(|target| {
-            (
-                self.text[target.range.clone()].trim_start_matches(INLINE_OBJECT),
-                &target.action,
-            )
-        })
+        self.targets
+            .iter()
+            .map(|target| (self.text[target.range.clone()].trim_matches(INLINE_OBJECT), &target.action))
     }
 
     pub(super) fn line_height(&self) -> Pixels {
-        if self.has_large_emote { rem(30.) } else { rem(22.) }
-            .to_pixels(self.rem_size)
-            .round()
+        if self.has_large_emote {
+            rem(30.)
+        } else {
+            LINE_HEIGHT
+        }
+        .to_pixels(self.rem_size)
+        .round()
     }
 
     pub(super) fn has_images(&self) -> bool {
@@ -221,10 +211,155 @@ impl Render for Preview {
             .text_color(rgb(self.palette.ink))
             .shadow_md()
             .child(
-                div()
-                    .size(rem(72.))
-                    .child(ui::fitted_image(&self.emote.url, gpui_kit::ObjectFit::Contain)),
+                div().size(rem(72.)).child(ui::emote::inline_image(
+                    "preview",
+                    ui::emote::inline_source(&self.emote.url),
+                )),
             )
             .child(div().text_sm().child(self.emote.label.clone()))
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use app_core::{
+        comments::{CommentLink, CommentLinkKind},
+        links::PageLink,
+    };
+    use gpui_kit::{Context, Modifiers, TestAppContext, TestDispatcher, component::Root, point, px};
+    use url::Url;
+
+    #[derive(Default)]
+    struct TestComment {
+        text: &'static str,
+        reference: &'static str,
+        width: Option<Pixels>,
+        mentions: BTreeMap<String, std::num::NonZeroU64>,
+        spaces: Vec<SpaceLink>,
+        links: BTreeMap<String, CommentLink>,
+        opened: Vec<Url>,
+    }
+
+    impl Render for TestComment {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let emotes = BTreeMap::new();
+            let body =
+                crate::format::comment_body(self.text, &emotes, &self.mentions, &self.links, false);
+            let message = Message::from_fragments(body.fragments, window.rem_size());
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .on_action(cx.listener(|view, event: &OpenContentLink, _, _| {
+                    view.opened.push(event.0.clone());
+                }))
+                .on_action(cx.listener(|view, event: &OpenSpace, _, _| {
+                    view.spaces.push(event.0);
+                }))
+                .child(div().debug_selector(|| "word".into()).child(self.reference))
+                .child(
+                    div()
+                        .debug_selector(|| "message".into())
+                        .when_some(self.width, |div, width| div.w(width))
+                        .line_height(message.line_height())
+                        .child(message.into_text(Vec::new(), false, Palette::LIGHT)),
+                )
+        }
+    }
+
+    #[test]
+    fn external_link_icon_and_wrapped_url_open_the_full_address() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let text = "https://game.bilibili.com/bdon/xmascamp1209/?source=comment#details";
+        let url = Url::parse(text).unwrap();
+        let view = app
+            .update(|cx| cx.new(|_| TestComment { text, width: Some(px(170.)), ..Default::default() }));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("message").unwrap();
+        let rem_size = cx.update(|window, _| window.rem_size());
+        let icon = (WEB_ICON_SIZE + PADDING * 2.).to_pixels(rem_size);
+        let line = LINE_HEIGHT.to_pixels(rem_size).round();
+        assert!(bounds.size.height > line);
+        for (x, y, count) in [
+            (icon / 2., line / 2., 1),
+            (icon + px(5.), line / 2., 2),
+            (px(4.), line * 1.5, 3),
+        ] {
+            cx.simulate_click(bounds.origin + point(x, y), Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(view.read(cx).opened, vec![url.clone(); count]));
+        }
+    }
+
+    #[test]
+    fn repeated_mentions_open_the_same_space_without_linking_extra_at_signs() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let uid = std::num::NonZeroU64::new(570041658).unwrap();
+        let view = app.update(|cx| {
+            cx.new(|_| TestComment {
+                text: "@sl星宫六喰 @sl星宫六喰 @@@@@@@@sl星宫六喰",
+                reference: "@sl星宫六喰",
+                mentions: BTreeMap::from([("sl星宫六喰".into(), uid)]),
+                ..Default::default()
+            })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
+        cx.run_until_parked();
+        let word = cx.debug_bounds("word").unwrap();
+        let bounds = cx.debug_bounds("message").unwrap();
+        let width = word.size.width;
+        let right = bounds.right();
+        for (x, count) in [
+            (word.center().x, 1),
+            (bounds.left() + width * 1.5, 2),
+            (right - width - px(6.), 2),
+            (right - width / 2., 3),
+        ] {
+            cx.simulate_click(point(x, bounds.center().y), Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(view.read(cx).spaces, vec![SpaceLink::home(uid); count]));
+        }
+    }
+
+    #[test]
+    fn word_and_trailing_icon_open_the_same_search_without_capturing_following_text() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let url = Url::parse("https://search.bilibili.com/all?keyword=Rust+GPUI").unwrap();
+        assert_eq!(PageLink::from_url(&url), Some(PageLink::Search("Rust GPUI".into())));
+        let link = CommentLink {
+            url: url.clone(),
+            title: None,
+            icon: None,
+            kind: CommentLinkKind::WordSearch { match_once: true },
+        };
+        let view = app.update(|cx| {
+            cx.new(|_| TestComment {
+                text: "徽剑案后文",
+                reference: "徽剑案",
+                links: BTreeMap::from([("徽剑案".into(), link)]),
+                ..Default::default()
+            })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
+        cx.run_until_parked();
+        let word = cx.debug_bounds("word").unwrap();
+        let y = cx.debug_bounds("message").unwrap().center().y;
+        let rem_size = cx.update(|window, _| window.rem_size());
+        let icon = (SEARCH_ICON_SIZE + PADDING * 2.).to_pixels(rem_size);
+        let icon_y = y - SEARCH_ICON_RISE.to_pixels(rem_size);
+        for (position, count) in [
+            (point(word.center().x, y), 1),
+            (point(word.right() + icon / 2., icon_y), 2),
+            (point(word.right() + icon + px(4.), y), 2),
+        ] {
+            cx.simulate_click(position, Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(view.read(cx).opened, vec![url.clone(); count]));
+        }
     }
 }

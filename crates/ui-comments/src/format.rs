@@ -6,7 +6,7 @@ use std::{
 };
 
 use app_core::{
-    comments::CommentLink,
+    comments::{CommentLink, CommentLinkKind, Emote, mention_ranges},
     links::{LinkTarget, SHOP_SHORT_LINK_PREFIX, VideoId},
     pgc::SeasonLink,
 };
@@ -15,23 +15,28 @@ use url::Url;
 
 use ui_core::content_links;
 
+#[derive(Default)]
 pub(super) struct CommentBody<'a> {
-    pub text: Cow<'a, str>,
-    pub spans: Vec<InlineSpan<'a>>,
-    pub chips: Vec<(String, Url)>,
+    pub fragments: Vec<Fragment<'a>>,
+    pub additional_links: Vec<(String, InlineAction)>,
 }
 
-pub(super) struct InlineSpan<'a> {
-    pub range: Range<usize>,
-    pub title: Option<Cow<'a, str>>,
-    pub icon: Option<InlineIcon<'a>>,
-    pub action: InlineAction,
+pub(super) enum Fragment<'a> {
+    Text(&'a str),
+    Emote(&'a Emote),
+    Link {
+        label: Cow<'a, str>,
+        icon: Option<InlineIcon<'a>>,
+        action: InlineAction,
+    },
 }
 
 pub(super) enum InlineIcon<'a> {
     Remote(&'a str),
     Video,
     Comment,
+    Search,
+    Link,
 }
 
 enum InlineLink {
@@ -39,6 +44,7 @@ enum InlineLink {
     Comment,
     Season,
     Short,
+    Web,
 }
 
 impl InlineLink {
@@ -74,91 +80,206 @@ impl InlineLink {
                 (Some(title), icon.or(Some(InlineIcon::Video)))
             }
             Self::Season | Self::Short => (title, icon),
+            Self::Web => (None, Some(InlineIcon::Link)),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum InlineAction {
     Open(Url),
+    Mention(NonZeroU64),
     Seek(u64),
+}
+
+fn append_fragments<'a>(
+    result: &mut Vec<Fragment<'a>>,
+    text: &'a str,
+    mut matches: Vec<(Range<usize>, Fragment<'a>)>,
+) {
+    matches.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    let mut cursor = 0;
+    for (range, part) in matches {
+        if range.start < cursor {
+            continue;
+        }
+        if cursor < range.start {
+            result.push(Fragment::Text(&text[cursor..range.start]));
+        }
+        result.push(part);
+        cursor = range.end;
+    }
+    if cursor < text.len() {
+        result.push(Fragment::Text(&text[cursor..]));
+    }
+}
+
+pub(super) fn emote_parts<'a>(
+    message: &'a str,
+    emotes: &'a BTreeMap<String, Emote>,
+) -> Vec<Fragment<'a>> {
+    let emotes = emotes
+        .values()
+        .filter(|emote| !emote.token.is_empty())
+        .flat_map(|emote| {
+            message
+                .match_indices(&emote.token)
+                .map(move |(start, token)| (start..start + token.len(), Fragment::Emote(emote)))
+        });
+    let mut parts = Vec::new();
+    append_fragments(&mut parts, message, emotes.collect());
+    parts
+}
+
+struct Prose<'a> {
+    words: Vec<(&'a str, &'a CommentLink)>,
+    timestamps: bool,
+}
+
+impl<'a> Prose<'a> {
+    fn new(supplied: &'a BTreeMap<String, CommentLink>, seen: &HashSet<&Url>, timestamps: bool) -> Self {
+        let mut words: Vec<_> = supplied
+            .iter()
+            .filter(|(token, link)| {
+                !token.is_empty() && (link.kind != CommentLinkKind::Regular || !seen.contains(&link.url))
+            })
+            .map(|(token, link)| (token.as_str(), link))
+            .collect();
+        words.sort_by_key(|(token, _)| std::cmp::Reverse(token.len()));
+        Self { words, timestamps }
+    }
+
+    fn append(
+        &mut self,
+        text: &'a str,
+        mentions: &BTreeMap<String, NonZeroU64>,
+        fragments: &mut Vec<Fragment<'a>>,
+    ) {
+        let mentions = mention_ranges(text, mentions).map(|(range, uid)| {
+            let label = Cow::Borrowed(&text[range.clone()]);
+            (
+                range,
+                Fragment::Link {
+                    label,
+                    icon: None,
+                    action: InlineAction::Mention(uid),
+                },
+            )
+        });
+        let mut matches: Vec<_> = mentions.collect();
+        if self.timestamps {
+            matches.extend(content_links::timecodes(text).map(|(range, seconds)| {
+                let label = Cow::Borrowed(&text[range.clone()]);
+                (
+                    range,
+                    Fragment::Link {
+                        label,
+                        icon: None,
+                        action: InlineAction::Seek(seconds),
+                    },
+                )
+            }));
+        }
+        self.words.retain(|&(word, link)| {
+            for (start, token) in text.match_indices(word) {
+                let range = start..start + token.len();
+                if matches
+                    .iter()
+                    .any(|(other, _)| other.start < range.end && range.start < other.end)
+                {
+                    continue;
+                }
+                let (icon, once) = match link.kind {
+                    CommentLinkKind::Regular => (InlineIcon::Link, false),
+                    CommentLinkKind::WordSearch { match_once } => (InlineIcon::Search, match_once),
+                };
+                matches.push((
+                    range,
+                    Fragment::Link {
+                        label: Cow::Borrowed(token),
+                        icon: Some(icon),
+                        action: InlineAction::Open(link.url.clone()),
+                    },
+                ));
+                if once {
+                    return false;
+                }
+            }
+            true
+        });
+        append_fragments(fragments, text, matches);
+    }
 }
 
 pub(super) fn comment_body<'a>(
     message: &'a str,
+    emotes: &'a BTreeMap<String, Emote>,
+    mentions: &BTreeMap<String, NonZeroU64>,
     supplied: &'a BTreeMap<String, CommentLink>,
     timestamps: bool,
 ) -> CommentBody<'a> {
-    let mut chips = Vec::new();
-    let mut spans = Vec::new();
     let mut seen = HashSet::new();
-    let mut body = String::new();
-    let mut consumed = 0;
-    for (range, url) in content_links::in_prose_with_video_ids(message) {
-        let raw = &message[range.clone()];
-        let before = &message[consumed..range.start];
-        consumed = range.end;
-        let entry = supplied
-            .get_key_value(raw)
-            .or_else(|| supplied.get_key_value(url.as_str()))
-            .or_else(|| supplied.iter().find(|(_, link)| link.url == url));
-        let supplied_url = entry.map(|(_, link)| &link.url).filter(|target| **target != url);
-        let inline = if let Some((_, link)) = entry
-            && is_shop_short(&url)
-            && (link.title.is_some() || link.icon.is_some())
-        {
-            Some((&link.url, InlineLink::Short))
-        } else {
-            inline_link(&url, supplied_url)
+    let mut parts = Vec::new();
+    for part in emote_parts(message, emotes) {
+        let Fragment::Text(text) = part else {
+            parts.push(part);
+            continue;
         };
-        if let Some((target, kind)) = inline {
-            body.push_str(before);
-            let start = body.len();
-            body.push_str(raw);
-            seen.insert(target.clone());
-            if let Some(supplied_url) = supplied_url {
-                seen.insert(supplied_url.clone());
+        let links = content_links::in_prose_with_video_ids(text).map(|(range, url)| {
+            let raw = &text[range.clone()];
+            let entry = supplied
+                .get(raw)
+                .or_else(|| supplied.get(url.as_str()))
+                .or_else(|| supplied.values().find(|link| link.url == url))
+                .filter(|link| link.kind == CommentLinkKind::Regular);
+            let supplied_url = entry.map(|link| &link.url).filter(|target| **target != url);
+            let (target, kind) = if let Some(link) = entry
+                && is_shop_short(&url)
+                && (link.title.is_some() || link.icon.is_some())
+            {
+                (&link.url, InlineLink::Short)
+            } else {
+                inline_link(&url, supplied_url).unwrap_or((&url, InlineLink::Web))
+            };
+            if let Some(link) = entry {
+                seen.insert(&link.url);
             }
-            let (title, icon) = kind.presentation(entry.map(|(_, link)| link));
-            spans.push(InlineSpan {
-                range: start..body.len(),
-                title,
-                icon,
-                action: InlineAction::Open(target.clone()),
-            });
-        } else {
-            body.push_str(before.trim_end_matches([' ', '\t']));
-            let target = supplied_url.unwrap_or(&url);
-            if seen.insert(target.clone()) {
-                let label = entry.map_or(raw, |(token, link)| link.title.as_deref().unwrap_or(token));
-                chips.push((link_label(label), target.clone()));
-            }
+            let (title, icon) = kind.presentation(entry);
+            (
+                range,
+                Fragment::Link {
+                    label: title.unwrap_or(Cow::Borrowed(raw)),
+                    icon,
+                    action: InlineAction::Open(target.clone()),
+                },
+            )
+        });
+        append_fragments(&mut parts, text, links.collect());
+    }
+    if !timestamps && supplied.is_empty() && mentions.is_empty() {
+        return CommentBody { fragments: parts, additional_links: Vec::new() };
+    }
+    let mut body = CommentBody::default();
+    let mut prose = Prose::new(supplied, &seen, timestamps);
+    for part in parts {
+        match part {
+            Fragment::Text(text) => prose.append(text, mentions, &mut body.fragments),
+            _ => body.fragments.push(part),
         }
     }
-    let text = if consumed == 0 {
-        Cow::Borrowed(message)
-    } else {
-        body.push_str(&message[consumed..]);
-        Cow::Owned(if spans.is_empty() {
-            body.trim().to_owned()
-        } else {
-            body
-        })
-    };
+    for part in &body.fragments {
+        if let Fragment::Link { action: InlineAction::Open(url), .. } = part {
+            seen.insert(url);
+        }
+    }
     for (token, link) in supplied {
-        if seen.insert(link.url.clone()) {
-            chips.push((link_label(link.title.as_deref().unwrap_or(token)), link.url.clone()));
+        if link.kind == CommentLinkKind::Regular && seen.insert(&link.url) {
+            let label = link.title.as_ref().unwrap_or(token).clone();
+            body.additional_links
+                .push((label, InlineAction::Open(link.url.clone())));
         }
     }
-    if timestamps {
-        spans.extend(content_links::timecodes(&text).map(|(range, seconds)| InlineSpan {
-            range,
-            title: None,
-            icon: None,
-            action: InlineAction::Seek(seconds),
-        }));
-    }
-    CommentBody { text, spans, chips }
+    body
 }
 
 fn inline_link<'a>(url: &'a Url, supplied: Option<&'a Url>) -> Option<(&'a Url, InlineLink)> {
@@ -183,18 +304,6 @@ fn is_shop_short(url: &Url) -> bool {
     url.as_str()
         .split_once("://")
         .is_some_and(|(_, address)| address.starts_with(SHOP_SHORT_LINK_PREFIX))
-}
-
-fn link_label(label: &str) -> String {
-    label
-        .split_once("://")
-        .filter(|(scheme, _)| {
-            ["http", "https", "bilibili"]
-                .iter()
-                .any(|prefix| scheme.eq_ignore_ascii_case(prefix))
-        })
-        .map_or(label, |(_, address)| address)
-        .to_owned()
 }
 
 pub(super) fn unicode_math(input: &str) -> String {
@@ -592,42 +701,6 @@ fn symbol(name: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn only_mentions(message: &str, mentions: &BTreeMap<String, NonZeroU64>) -> bool {
-    let mut remaining = message.trim_start();
-    if let Some(reply) = remaining.strip_prefix("回复")
-        && let Some(after_name) = tagged_name(reply.trim_start(), mentions, |ch| {
-            ch.is_whitespace() || matches!(ch, ':' | '：')
-        })
-        && let Some(body) = after_name.trim_start().strip_prefix([':', '：'])
-    {
-        remaining = body.trim_start();
-    }
-
-    let mut found = false;
-    while !remaining.is_empty() {
-        let Some(rest) = tagged_name(remaining, mentions, |ch| ch.is_whitespace() || ch == '@') else {
-            return false;
-        };
-        found = true;
-        remaining = rest.trim_start();
-    }
-    found
-}
-
-fn tagged_name<'a>(
-    text: &'a str,
-    mentions: &BTreeMap<String, NonZeroU64>,
-    boundary: impl Fn(char) -> bool,
-) -> Option<&'a str> {
-    let text = text.strip_prefix('@')?;
-    mentions
-        .keys()
-        .filter(|name| !name.is_empty())
-        .filter_map(|name| text.strip_prefix(name))
-        .filter(|rest| rest.chars().next().is_none_or(&boundary))
-        .min_by_key(|rest| rest.len())
-}
-
 pub(super) fn timestamp(seconds: u64) -> String {
     posted_time(seconds).map_or_else(String::new, |time| time.format("%Y-%m-%d %H:%M").to_string())
 }
@@ -656,25 +729,195 @@ fn posted_time(seconds: u64) -> Option<NaiveDateTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inline::Message;
+    use ui_kit::ui::{BASE_REM_SIZE, INLINE_OBJECT};
+
+    fn render(
+        text: &str,
+        supplied: &BTreeMap<String, CommentLink>,
+        timestamps: bool,
+    ) -> (Message, Vec<(String, InlineAction)>) {
+        let emotes = BTreeMap::new();
+        let body = comment_body(text, &emotes, &BTreeMap::new(), supplied, timestamps);
+        (Message::from_fragments(body.fragments, BASE_REM_SIZE), body.additional_links)
+    }
 
     fn link(url: &str) -> CommentLink {
         CommentLink {
             url: Url::parse(url).unwrap(),
             title: None,
             icon: None,
+            kind: CommentLinkKind::Regular,
+        }
+    }
+
+    fn emote(token: &str) -> Emote {
+        Emote {
+            token: token.into(),
+            label: "Love".into(),
+            url: "https://i0.hdslb.com/emote.png".into(),
+            size: app_core::comments::EmoteSize::Large,
         }
     }
 
     #[test]
-    fn external_links_keep_their_deduplicated_footer_chips() {
-        let url = "https://example.org/page";
+    fn each_mention_is_clickable_and_extra_at_signs_remain_plain() {
+        let uid = NonZeroU64::new(570041658).unwrap();
+        let mentions = BTreeMap::from([("sl星宫六喰".into(), uid)]);
+        let text = "@sl星宫六喰 @sl星宫六喰 @@@@@@@@sl星宫六喰";
+        let empty = BTreeMap::new();
+        let links = BTreeMap::new();
+        let body = comment_body(text, &empty, &mentions, &links, false);
+        assert!(body.additional_links.is_empty());
+        let rendered = Message::from_fragments(body.fragments, BASE_REM_SIZE);
+        assert_eq!(rendered.text().as_ref(), text);
+        assert_eq!(
+            rendered.actions().collect::<Vec<_>>(),
+            [("@sl星宫六喰", &InlineAction::Mention(uid)); 3]
+        );
+    }
+
+    #[test]
+    fn a_user_name_in_a_query_does_not_split_the_url_or_steal_the_real_mention() {
+        let uid = NonZeroU64::MIN;
+        let mentions = BTreeMap::from([("Alice".into(), uid)]);
+        let url = "https://example.org/?to=@Alice&at=1:20";
+        let text = format!("{url}，@Alice 1:20");
+        let emotes = BTreeMap::new();
+        let links = BTreeMap::new();
+        let body = comment_body(&text, &emotes, &mentions, &links, true);
+        let rendered = Message::from_fragments(body.fragments, BASE_REM_SIZE);
+        assert_eq!(
+            rendered.actions().collect::<Vec<_>>(),
+            [
+                (url, &InlineAction::Open(link(url).url)),
+                ("@Alice", &InlineAction::Mention(uid)),
+                ("1:20", &InlineAction::Seek(80)),
+            ]
+        );
+    }
+
+    #[test]
+    fn supplied_text_links_are_actionable_at_their_original_positions() {
+        let url = "https://example.org/event";
+        let supplied = BTreeMap::from([("活动详情".into(), link(url))]);
+        let (rendered, additional) = render("点击活动详情了解更多", &supplied, false);
+        assert_eq!(
+            rendered.actions().collect::<Vec<_>>(),
+            [("活动详情", &InlineAction::Open(link(url).url))]
+        );
+        assert!(additional.is_empty());
+    }
+
+    #[test]
+    fn visible_external_address_is_the_actual_destination() {
+        let url = "https://example.org/a";
+        let supplied = BTreeMap::from([(url.into(), link("https://example.org/b"))]);
+        let (rendered, _) = render(url, &supplied, false);
+        assert_eq!(rendered.actions().next(), Some((url, &InlineAction::Open(link(url).url))));
+    }
+
+    #[test]
+    fn adjacent_emotes_are_not_part_of_an_external_url() {
+        let token = "[Mygo表情包_Love]";
+        let url = "https://game.bilibili.com/bdon/xmascamp1209/";
+        let text = format!("更多活动详情查看：{url}{token}{token}");
+        let emotes = BTreeMap::from([(token.to_owned(), emote(token))]);
+        let links = BTreeMap::new();
+        let body = comment_body(&text, &emotes, &BTreeMap::new(), &links, true);
+        assert!(body.additional_links.is_empty());
+        let rendered = Message::from_fragments(body.fragments, BASE_REM_SIZE);
+        assert_eq!(
+            rendered.text().as_ref(),
+            format!("更多活动详情查看：{INLINE_OBJECT}{url}{INLINE_OBJECT}{INLINE_OBJECT}")
+        );
+        assert_eq!(
+            rendered.actions().collect::<Vec<_>>(),
+            [(url, &InlineAction::Open(link(url).url))]
+        );
+        assert!(rendered.has_images());
+    }
+
+    #[test]
+    fn words_and_timestamps_skip_mentions_emotes_and_link_destinations() {
+        let uid = NonZeroU64::MIN;
+        let mentions = BTreeMap::from([("Love".into(), uid)]);
+        let emotes = BTreeMap::from([("[Love]".into(), emote("[Love]"))]);
+        let search = "https://search.bilibili.com/all?keyword=Love";
+        let links = BTreeMap::from([(
+            "Love".into(),
+            CommentLink {
+                kind: CommentLinkKind::WordSearch { match_once: true },
+                ..link(search)
+            },
+        )]);
+        let text = "@Love[Love] https://example.org/Love[Love]Love 1:23[Love]Love";
+        let body = comment_body(text, &emotes, &mentions, &links, true);
+        assert!(body.additional_links.is_empty());
+        let rendered = Message::from_fragments(body.fragments, BASE_REM_SIZE);
+        assert_eq!(
+            rendered.actions().collect::<Vec<_>>(),
+            [
+                ("@Love", &InlineAction::Mention(uid)),
+                (
+                    "https://example.org/Love",
+                    &InlineAction::Open(link("https://example.org/Love").url)
+                ),
+                ("Love", &InlineAction::Open(link(search).url)),
+                ("1:23", &InlineAction::Seek(83))
+            ]
+        );
+    }
+
+    #[test]
+    fn word_search_keeps_the_original_text_and_respects_match_once() {
+        let url = "https://search.bilibili.com/all?keyword=Rust+GPUI";
+        for match_once in [true, false] {
+            let supplied = BTreeMap::from([(
+                "关键词".into(),
+                CommentLink {
+                    kind: CommentLinkKind::WordSearch { match_once },
+                    title: Some("Rust GPUI".into()),
+                    icon: Some("https://i0.hdslb.com/search.png".into()),
+                    ..link(url)
+                },
+            )]);
+            let (message, additional_links) = render("关键词在这里，关键词。", &supplied, false);
+            assert!(additional_links.is_empty());
+            let second = if match_once {
+                String::new()
+            } else {
+                INLINE_OBJECT.to_string()
+            };
+            assert_eq!(
+                message.text().as_ref(),
+                format!("关键词{INLINE_OBJECT}在这里，关键词{second}。")
+            );
+            assert!(message.has_images());
+            assert_eq!(message.actions().count(), if match_once { 1 } else { 2 });
+            for (label, action) in message.actions() {
+                assert_eq!(label, "关键词");
+                assert_eq!(action, &InlineAction::Open(link(url).url));
+            }
+        }
+    }
+
+    #[test]
+    fn external_links_stay_inline_at_every_occurrence_with_a_leading_icon() {
+        let url = "https://example.org/page?a=1&b=2#intro";
         let supplied =
             BTreeMap::from([("相关视频".into(), link(url)), ("另一个标题".into(), link(url))]);
         let message = format!("首曝 {url}，预告见 {url}。");
-        let body = comment_body(&message, &supplied, false);
-        assert_eq!(body.text, "首曝，预告见。");
-        assert_eq!(body.chips.len(), 1);
-        assert_eq!(body.chips[0].1.as_str(), url);
+        let (rendered, additional_links) = render(&message, &supplied, false);
+        assert!(additional_links.is_empty());
+        assert_eq!(
+            rendered.text().as_ref(),
+            format!("首曝 {INLINE_OBJECT}{url}，预告见 {INLINE_OBJECT}{url}。")
+        );
+        assert_eq!(
+            rendered.actions().collect::<Vec<_>>(),
+            [(url, &InlineAction::Open(link(url).url)); 2]
+        );
     }
 
     #[test]
@@ -685,16 +928,12 @@ mod tests {
             ("预告".into(), link(raw)),
             ("作者".into(), link("bilibili://space/456")),
         ]);
-        let body = comment_body(&message, &supplied, false);
-        assert_eq!(body.text, message);
-        assert_eq!(body.spans[0].title.as_deref(), Some("av123"));
-        assert_eq!(body.spans[0].action, InlineAction::Open(link(raw).url));
+        let (rendered, additional_links) = render(&message, &supplied, false);
+        assert_eq!(rendered.actions().next(), Some(("av123", &InlineAction::Open(link(raw).url))));
+        assert!(rendered.text().ends_with("。bilibili://unsupported/123"));
         assert_eq!(
-            body.chips
-                .iter()
-                .map(|(label, url)| (label.as_str(), url.as_str()))
-                .collect::<Vec<_>>(),
-            [("作者", "bilibili://space/456")]
+            additional_links,
+            [("作者".to_owned(), InlineAction::Open(link("bilibili://space/456").url))]
         );
     }
 
@@ -713,37 +952,23 @@ mod tests {
                 ..link(episode)
             },
         )]);
-        let body = comment_body(&message, &supplied, true);
-        assert_eq!(body.text, message);
-        assert!(body.chips.is_empty());
-        let mut spans = body.spans;
-        spans.sort_by_key(|span| span.range.start);
-        assert_eq!(
-            spans
-                .iter()
-                .map(|span| &message[span.range.clone()])
-                .collect::<Vec<_>>(),
-            ["0:50", episode, "1:01", season, "2:50", episode]
-        );
-        assert_eq!(spans[0].action, InlineAction::Seek(50));
-        assert_eq!(spans[1].action, InlineAction::Open(link(episode).url));
-        assert_eq!(spans[1].title.as_deref(), Some("龙王的工作！"));
-        assert_eq!(spans[2].action, InlineAction::Seek(61));
-        assert_eq!(spans[3].title, None);
-        assert_eq!(comment_body(&message, &supplied, false).spans.len(), 3);
-
+        assert_eq!(render(&message, &supplied, false).0.actions().count(), 3);
         let emote = app_core::comments::Emote {
             token: "[派对]".into(),
             label: "派对".into(),
             url: "https://i0.hdslb.com/emote.png".into(),
             size: app_core::comments::EmoteSize::Small,
         };
-        let rendered = super::super::inline::Message::with_spans(
-            &body.text,
-            &BTreeMap::from([(emote.token.clone(), emote)]),
-            ui_kit::ui::BASE_REM_SIZE,
-            spans,
-        );
+        let emotes = BTreeMap::from([(emote.token.clone(), emote)]);
+        let body = comment_body(&message, &emotes, &BTreeMap::new(), &supplied, true);
+        assert!(body.additional_links.is_empty());
+        let rendered = Message::from_fragments(body.fragments, BASE_REM_SIZE);
+        let actions = rendered.actions().collect::<Vec<_>>();
+        assert_eq!(actions[0].1, &InlineAction::Seek(50));
+        assert_eq!(actions[1].1, &InlineAction::Open(link(episode).url));
+        assert_eq!(actions[2].1, &InlineAction::Seek(61));
+        assert_eq!(actions[3].1, &InlineAction::Open(link(season).url));
+        assert!(rendered.text().starts_with(INLINE_OBJECT));
         assert_eq!(
             rendered.actions().map(|(label, _)| label).collect::<Vec<_>>(),
             ["0:50", "龙王的工作！", "1:01", season, "2:50", "龙王的工作！"]
@@ -768,18 +993,12 @@ mod tests {
             (reply.into(), link(video)),
             (short_reply.into(), link(shared_reply)),
         ]);
-        let body = comment_body(&message, &supplied, false);
-        assert_eq!(body.chips.iter().map(|(_, url)| url.as_str()).collect::<Vec<_>>(), [shop]);
-        let rendered = super::super::inline::Message::with_spans(
-            &body.text,
-            &BTreeMap::new(),
-            ui_kit::ui::BASE_REM_SIZE,
-            body.spans,
-        );
+        let (rendered, additional_links) = render(&message, &supplied, false);
+        assert!(additional_links.is_empty());
         let actions = rendered.actions().collect::<Vec<_>>();
         assert_eq!(
             actions.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
-            ["视频标题", "av123", bvid, "查看评论", "查看评论", unknown]
+            ["视频标题", "av123", bvid, "查看评论", "查看评论", unknown, shop]
         );
         assert_eq!(actions[2].1, &InlineAction::Open(link(part).url));
         assert_eq!(actions[3].1, &InlineAction::Open(link(reply).url));
@@ -808,14 +1027,8 @@ mod tests {
                 },
             ),
         ]);
-        let body = comment_body(&message, &supplied, false);
-        assert!(body.chips.is_empty());
-        let rendered = super::super::inline::Message::with_spans(
-            &body.text,
-            &BTreeMap::new(),
-            ui_kit::ui::BASE_REM_SIZE,
-            body.spans,
-        );
+        let (rendered, additional_links) = render(&message, &supplied, false);
+        assert!(additional_links.is_empty());
         assert_eq!(rendered.text().as_ref(), "领取优惠券 商品说明\n游戏上线！ 立即预约");
         assert_eq!(
             rendered.actions().next(),
@@ -835,19 +1048,5 @@ mod tests {
         assert_eq!(unicode_math(r"$x^2$ 与 \$x$"), r"x² 与 \$x$");
         assert_eq!(unicode_math(r"$x^2$$y_2$ / $$1+2$$$z^3$"), "x²y₂ / 1+2z³");
         assert_eq!(unicode_math("$5、$10、$20"), "$5、$10、$20");
-    }
-
-    #[test]
-    fn mentions_require_actual_names_and_a_nonempty_body() {
-        let uid = NonZeroU64::new(1).unwrap();
-        let mentions =
-            BTreeMap::from([("小明".into(), uid), ("小明 同学".into(), uid), ("Alice".into(), uid)]);
-        assert!(only_mentions(" @小明 同学 @Alice\n", &mentions));
-        assert!(only_mentions("回复 @小明 同学： @Alice@小明", &mentions));
-        assert!(!only_mentions("回复 @小明:", &mentions));
-        assert!(!only_mentions("@小明 后续文字", &mentions));
-        assert!(!only_mentions("@Alice@example.com", &mentions));
-        assert!(!only_mentions("@Alice2", &mentions));
-        assert!(!only_mentions("@普通文本", &mentions));
     }
 }

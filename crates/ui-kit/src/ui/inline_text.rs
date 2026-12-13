@@ -30,6 +30,7 @@ type ImageTooltip = Rc<dyn Fn(Palette, &mut Window, &mut App) -> AnyView>;
 
 pub enum ImageSource {
     Url(SharedString),
+    Emote(gpui_kit::ImageSource),
     Loaded(Arc<RenderImage>),
     Icon(IconName),
 }
@@ -39,6 +40,7 @@ pub struct InlineImage {
     source: ImageSource,
     size: Pixels,
     padding: Pixels,
+    rise: Pixels,
     copy_text: SharedString,
     tooltip: Option<ImageTooltip>,
 }
@@ -50,9 +52,15 @@ impl InlineImage {
             source,
             size,
             padding,
+            rise: px(0.),
             copy_text: SharedString::default(),
             tooltip: None,
         }
+    }
+
+    pub fn raised(mut self, rise: Pixels) -> Self {
+        self.rise = rise;
+        self
     }
 
     pub fn copy_as(mut self, text: impl Into<SharedString>) -> Self {
@@ -84,7 +92,7 @@ impl InlineImage {
         Some(Bounds::new(
             point(
                 end.x - self.size - self.padding,
-                end.y + (layout.line_height() - self.size) / 2.,
+                end.y + (layout.line_height() - self.size) / 2. - self.rise,
             ),
             size(self.size, self.size),
         ))
@@ -464,6 +472,18 @@ impl Element for TextElement {
                             .into_any_element(),
                         bounds,
                     ),
+                    ImageSource::Emote(source) => {
+                        let mut element = div()
+                            .id(("inline-emote", image.offset))
+                            .size(image.size)
+                            .child(super::emote::inline_image("picture", source.clone()));
+                        if self.show_tooltips
+                            && let Some(tooltip) = image.tooltip.clone()
+                        {
+                            element = element.tooltip(move |window, cx| tooltip(palette, window, cx));
+                        }
+                        (element.into_any_element(), bounds)
+                    }
                     _ if self.show_tooltips => {
                         let tooltip = image.tooltip.clone()?;
                         let hover = div()
@@ -539,7 +559,7 @@ impl Element for TextElement {
             let loaded = match &image.source {
                 ImageSource::Url(url) => load_contained_image(url, bounds.size, window, cx),
                 ImageSource::Loaded(image) => Some(image.clone()),
-                ImageSource::Icon(_) => continue,
+                ImageSource::Icon(_) | ImageSource::Emote(_) => continue,
             };
             if let Some(image) = loaded {
                 let image_bounds = ObjectFit::Contain.get_bounds(bounds, image.size(0));
@@ -558,6 +578,44 @@ impl Element for TextElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inline_emote_requests_animation_only_when_motion_is_allowed() {
+        use gpui_kit::{Context, Render, TestAppContext, TestDispatcher};
+        use image::{Frame, RgbaImage, Delay};
+
+        struct Message(Arc<RenderImage>);
+
+        impl Render for Message {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let frames = self.0.clone();
+                let source =
+                    gpui_kit::ImageSource::Custom(Arc::new(move |_, _| Some(Ok(frames.clone()))));
+                let emote =
+                    InlineImage::new(0, ImageSource::Emote(source), px(20.), px(1.)).copy_as("[表情]");
+                div().line_height(px(24.)).child(
+                    InlineText::new("message", INLINE_OBJECT.to_string().into(), Palette::LIGHT)
+                        .images(vec![emote], false)
+                        .build(),
+                )
+            }
+        }
+
+        let frame = || Frame::from_parts(RgbaImage::new(1, 1), 0, 0, Delay::from_numer_denom_ms(80, 1));
+        for reduced in [false, true] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(|cx| cx.set_reduce_motion(reduced));
+            let (_, cx) = app.add_window_view(|_, _| {
+                Message(Arc::new(RenderImage::new(smallvec::smallvec![frame(), frame()])))
+            });
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let requests = cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert_eq!(requests > 0, !reduced);
+        }
+    }
 
     #[test]
     fn copying_through_inline_objects_preserves_emote_tokens_and_omits_decorative_icons() {

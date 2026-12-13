@@ -4,10 +4,10 @@ use app_core::CoverSize;
 use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer, images::CroppedImage};
 use gpui_kit::RenderImage;
 use image::{
-    DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
-    metadata::Orientation,
+    AnimationDecoder, DynamicImage, Frame, GenericImageView, ImageDecoder, ImageFormat, ImageReader,
+    RgbaImage, metadata::Orientation,
 };
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 
 const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 
@@ -22,6 +22,40 @@ pub(crate) struct Decoded {
     pub image: Arc<RenderImage>,
     pub dimensions: (u32, u32),
     pub gif: bool,
+}
+
+pub(crate) struct AnimationLimits {
+    pub frames: usize,
+    pub bytes: usize,
+}
+
+impl AnimationLimits {
+    pub(crate) fn decode<'a>(
+        &self,
+        decoder: impl AnimationDecoder<'a>,
+        fit: impl Fn(DynamicImage) -> DynamicImage,
+    ) -> Option<Arc<RenderImage>> {
+        let mut frames = SmallVec::<[Frame; 1]>::new();
+        let mut bytes = 0;
+        for frame in decoder.into_frames() {
+            let Ok(frame) = frame else {
+                frames.truncate(1);
+                break;
+            };
+            let delay = frame.delay();
+            let mut rgba = fit(DynamicImage::ImageRgba8(frame.into_buffer())).into_rgba8();
+            bytes += rgba.as_raw().len();
+            if bytes > self.bytes || frames.len() == self.frames {
+                frames.truncate(1);
+                break;
+            }
+            for pixel in rgba.pixels_mut() {
+                pixel.0.swap(0, 2);
+            }
+            frames.push(Frame::from_parts(rgba, 0, 0, delay));
+        }
+        (!frames.is_empty()).then(|| Arc::new(RenderImage::new(frames)))
+    }
 }
 
 #[derive(Clone, Copy)]

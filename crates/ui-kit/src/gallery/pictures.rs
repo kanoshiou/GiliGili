@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::{io::Cursor, sync::Arc};
 
 use app_core::{CoverSize, comments::Picture};
 use gpui_kit::{
-    App, Asset, AvailableSpace, CursorStyle, ObjectFit, Rems, RenderImage, RenderOnce, Window, canvas,
-    div, prelude::*, px, rgb, rgba,
+    AnyElement, App, Asset, AvailableSpace, Bounds, CursorStyle, ObjectFit, Pixels, Rems, RenderImage,
+    RenderOnce, Window, canvas, div, img, prelude::*, px, rgb, rgba,
 };
+use image::{ImageDecoder, ImageFormat, codecs::gif::GifDecoder};
 
 use crate::ui::raster::{self, Fit as Crop, Decoded as Preview};
 
@@ -18,6 +19,9 @@ use crate::{
 };
 
 const THUMBNAIL_RADIUS: Rems = rem(8.);
+const GIF_LIMITS: raster::AnimationLimits =
+    raster::AnimationLimits { frames: 300, bytes: 24 * 1024 * 1024 };
+const MAX_GIF_PIXELS: u64 = 4 * 1024 * 1024;
 
 #[derive(IntoElement)]
 pub struct Thumbnail {
@@ -50,6 +54,45 @@ enum ThumbnailTarget {
     Single { dimensions: Option<(u32, u32)>, scale_bits: u32 },
 }
 
+impl ThumbnailTarget {
+    fn decode(self, bytes: &[u8], longest_edge: Option<u32>) -> Option<Preview> {
+        let dimensions = |raw| longest_edge.map_or(raw, |edge| scaled_dimensions(raw, edge));
+        if image::guess_format(bytes).ok()? == ImageFormat::Gif {
+            let decoder = GifDecoder::new(Cursor::new(bytes)).ok()?;
+            let (width, height) = decoder.dimensions();
+            if width.min(height) == 0 {
+                return None;
+            }
+            if u64::from(width) * u64::from(height) <= MAX_GIF_PIXELS {
+                let dimensions = dimensions((width, height));
+                let single = matches!(self, Self::Single { .. });
+                let (w, h, crop) = thumbnail_layout(single, Some(dimensions));
+                let size = cover_size(px(w), px(h), 1.);
+                let image = GIF_LIMITS.decode(decoder, |image| raster::resize(image, size, crop))?;
+                return Some(Preview { image, dimensions, gif: true });
+            }
+        }
+        let mut preview = raster::decode(bytes, |raw| match self {
+            Self::Grid(size) => (size, Crop::Center),
+            Self::Single { scale_bits, .. } => {
+                let (width, height, crop) = thumbnail_layout(true, Some(dimensions(raw)));
+                (cover_size(px(width), px(height), f32::from_bits(scale_bits)), crop)
+            }
+        })?;
+        preview.dimensions = dimensions(preview.dimensions);
+        Some(preview)
+    }
+}
+
+fn is_gif_url(url: &str) -> bool {
+    app_core::image_url(url).is_some_and(|url| {
+        url.path()
+            .split('@')
+            .next()
+            .is_some_and(|path| path.to_ascii_lowercase().ends_with(".gif"))
+    })
+}
+
 impl PageImage for ThumbnailAsset {
     fn key(source: &ThumbnailSource) -> ImageKey {
         ImageKey::Thumbnail(source.clone())
@@ -72,17 +115,11 @@ impl Asset for ThumbnailAsset {
         async move {
             let catalog = app.catalog();
             let decode = |bytes: Arc<[u8]>, longest_edge: Option<u32>| {
-                let dimensions = |raw| longest_edge.map_or(raw, |edge| scaled_dimensions(raw, edge));
-                let mut preview = raster::decode(&bytes, |raw| match source.target {
-                    ThumbnailTarget::Grid(size) => (size, Crop::Center),
-                    ThumbnailTarget::Single { scale_bits, .. } => {
-                        let (width, height, crop) = thumbnail_layout(true, Some(dimensions(raw)));
-                        (cover_size(px(width), px(height), f32::from_bits(scale_bits)), crop)
-                    }
-                })?;
-                preview.dimensions = dimensions(preview.dimensions);
-                Some(Arc::new(preview))
+                source.target.decode(&bytes, longest_edge).map(Arc::new)
             };
+            if is_gif_url(&source.url) {
+                return decode(catalog.original_cover(&source.url).ok()?, None);
+            }
             let derivative = match source.target {
                 ThumbnailTarget::Grid(size) => {
                     let url = app_core::original_image_url(&source.url)?;
@@ -141,6 +178,52 @@ fn thumbnail_layout(single: bool, dimensions: Option<(u32, u32)>) -> (f32, f32, 
     }
 }
 
+fn prepaint_preview(
+    mut preview: Option<Arc<Preview>>,
+    gif_url: bool,
+    tall: bool,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Option<Arc<Preview>>, Option<AnyElement>) {
+    let label = if gif_url || preview.as_ref().is_some_and(|preview| preview.gif) {
+        Some("GIF")
+    } else if tall {
+        Some("长图")
+    } else {
+        None
+    };
+    let animation = preview.take_if(|preview| preview.image.frame_count() > 1 && !cx.reduce_motion());
+    if animation.is_none() && label.is_none() {
+        return (preview, None);
+    }
+    let mut overlay = div()
+        .relative()
+        .size_full()
+        .children(animation.map(|preview| {
+            img(preview.image.clone())
+                .id("animated-thumbnail")
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .rounded(THUMBNAIL_RADIUS)
+        }))
+        .children(label.map(|label| {
+            div()
+                .absolute()
+                .right_1()
+                .bottom_1()
+                .rounded(rem(4.))
+                .bg(rgba(0x0a0c10a6))
+                .px_1()
+                .text_xs()
+                .text_color(rgb(Palette::DARK.ink))
+                .child(label)
+        }))
+        .into_any_element();
+    overlay.prepaint_as_root(bounds.origin, bounds.size.map(AvailableSpace::Definite), window, cx);
+    (preview, Some(overlay))
+}
+
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let picture = &self.pictures[self.index];
@@ -162,12 +245,7 @@ impl RenderOnce for Thumbnail {
             .or(dimensions);
         let (width, height, crop) = thumbnail_layout(single, dimensions);
         let tall = crop == Crop::Top;
-        let gif_url = app_core::image_url(&picture.url).is_some_and(|url| {
-            url.path()
-                .split('@')
-                .next()
-                .is_some_and(|path| path.to_ascii_lowercase().ends_with(".gif"))
-        });
+        let gif_url = is_gif_url(&picture.url);
         div()
             .id(("picture", self.index))
             .relative()
@@ -194,41 +272,9 @@ impl RenderOnce for Thumbnail {
                         }
                         let preview =
                             ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten();
-                        let label = if gif_url || preview.as_ref().is_some_and(|preview| preview.gif) {
-                            Some("GIF")
-                        } else if tall {
-                            Some("长图")
-                        } else {
-                            None
-                        };
-                        let badge = label.map(|label| {
-                            let mut element = div()
-                                .relative()
-                                .size_full()
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .right_1()
-                                        .bottom_1()
-                                        .rounded(rem(4.))
-                                        .bg(rgba(0x0a0c10a6))
-                                        .px_1()
-                                        .text_xs()
-                                        .text_color(rgb(Palette::DARK.ink))
-                                        .child(label),
-                                )
-                                .into_any_element();
-                            element.prepaint_as_root(
-                                bounds.origin,
-                                bounds.size.map(AvailableSpace::Definite),
-                                window,
-                                cx,
-                            );
-                            element
-                        });
-                        (preview, badge)
+                        prepaint_preview(preview, gif_url, tall, bounds, window, cx)
                     },
-                    move |bounds, (preview, badge), window, cx| {
+                    move |bounds, (preview, overlay), window, cx| {
                         if let Some(preview) = preview {
                             let mut image_bounds =
                                 ObjectFit::Cover.get_bounds(bounds, preview.image.size(0));
@@ -244,8 +290,8 @@ impl RenderOnce for Thumbnail {
                                 false,
                             );
                         }
-                        if let Some(mut badge) = badge {
-                            badge.paint(window, cx);
+                        if let Some(mut overlay) = overlay {
+                            overlay.paint(window, cx);
                         }
                     },
                 )
@@ -269,9 +315,86 @@ impl RenderOnce for Thumbnail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{Context, TestAppContext, TestDispatcher};
     use image::{
-        DynamicImage, GenericImageView, ImageEncoder as _, Rgba, RgbaImage, codecs::jpeg::JpegEncoder,
+        Delay, DynamicImage, Frame, GenericImageView, ImageEncoder as _, Rgba, RgbaImage,
+        codecs::{gif::GifEncoder, jpeg::JpegEncoder},
     };
+
+    fn gif() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        GifEncoder::new(&mut bytes)
+            .encode_frames([(40, [255, 0, 0, 255]), (80, [0, 0, 255, 255])].map(|(ms, color)| {
+                Frame::from_parts(
+                    RgbaImage::from_pixel(320, 180, Rgba(color)),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(ms, 1),
+                )
+            }))
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn gif_thumbnails_preserve_frames_and_timing_at_display_size() {
+        let gif = gif();
+        assert!(is_gif_url("//i0.hdslb.com/bfs/test.GIF@480w.webp"));
+        let single = ThumbnailTarget::Single { dimensions: None, scale_bits: 2_f32.to_bits() };
+        let grid = ThumbnailTarget::Grid(cover_size(px(96.), px(96.), 2.));
+        for (target, pixels) in [(single, 240 * 135), (grid, 96 * 96)] {
+            let preview = target.decode(&gif, None).unwrap();
+            assert!(preview.gif);
+            assert_eq!(preview.dimensions, (320, 180));
+            assert_eq!(preview.image.frame_count(), 2);
+            for (index, ms, bgra) in [(0, 40, [0, 0, 255, 255]), (1, 80, [255, 0, 0, 255])] {
+                let data = preview.image.as_bytes(index).unwrap();
+                assert_eq!(data.len(), pixels * 4);
+                assert_eq!(data[..4], bgra);
+                assert_eq!(std::time::Duration::from(preview.image.delay(index)).as_millis(), ms);
+            }
+        }
+    }
+
+    #[test]
+    fn gif_preview_autoplays_unless_motion_is_reduced() {
+        struct View(Arc<Preview>);
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let preview = self.0.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        prepaint_preview(Some(preview), true, false, bounds, window, cx)
+                    },
+                    |_, (still, overlay), window, cx| {
+                        assert_eq!(still.is_some(), cx.reduce_motion());
+                        if let Some(mut element) = overlay {
+                            element.paint(window, cx);
+                        }
+                    },
+                )
+                .size(px(96.))
+            }
+        }
+
+        let grid = ThumbnailTarget::Grid(cover_size(px(96.), px(96.), 1.));
+        let preview = Arc::new(grid.decode(&gif(), None).unwrap());
+        for reduced in [false, true] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(|cx| cx.set_reduce_motion(reduced));
+            let (_, cx) = app.add_window_view(|_, _| View(preview.clone()));
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            cx.update(|window, _| {
+                assert!(window.is_window_active());
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let requests = cx.update(|window, cx| window.simulate_next_frame(cx));
+            assert_eq!(requests > 0, !reduced);
+        }
+    }
 
     #[test]
     fn exif_rotated_single_thumbnail_uses_oriented_long_image_geometry() {
