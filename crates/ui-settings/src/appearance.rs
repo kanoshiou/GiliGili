@@ -33,7 +33,7 @@ fn theme_width(mode: AppearanceMode) -> Rems {
     if mode == AppearanceMode::System {
         crate::controls::SELECT_WIDTH
     } else {
-        rems(200. / 14.)
+        rems(186. / 14.)
     }
 }
 
