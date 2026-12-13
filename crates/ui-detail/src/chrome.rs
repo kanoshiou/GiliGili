@@ -426,7 +426,7 @@ impl DetailView {
                                     "next-episode",
                                     "skip-next",
                                     format!("下一集 · {title}"),
-                                    None,
+                                    Some(Shortcut::NextEpisode),
                                     cx,
                                 )
                                 .tooltip_placement(Placement::Top)
@@ -721,7 +721,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Button {
         let label = label.into();
-        vod::icon_control(id, icon, label.clone(), cx).when(
+        vod::hinted_icon_control(id, icon, label.clone(), shortcut.and_then(|action| self.shortcut_hints.get(action)), cx).when(
             self.control_menu.active().is_none(),
             |button| {
                 if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {

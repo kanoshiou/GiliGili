@@ -263,7 +263,7 @@ impl LiveView {
         } else {
             "显示直播聊天"
         };
-        live_icon("live-chat-toggle", "panel-right", label, Some(Shortcut::PlayerSidebar), cx)
+        self.live_icon("live-chat-toggle", "panel-right", label, Some(Shortcut::PlayerSidebar), cx)
             .selected(open)
             .aria_expanded(open)
             .track_focus(&self.expanded_chat.toggle)
@@ -362,7 +362,7 @@ impl LiveView {
     }
 
     pub(super) fn controls_shown(&self, window: &Window) -> bool {
-        self.overlay.visibility.shown() && !self.controls_locked && !window.is_fullscreen_transitioning()
+        (self.overlay.visibility.shown() || !self.shortcut_hints.is_empty()) && !self.controls_locked && !window.is_fullscreen_transitioning()
     }
 
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -479,7 +479,7 @@ impl LiveView {
                     .child(controls),
             )
             .children(fullscreen.then(|| {
-                let back = live_icon("live-fullscreen-back", "arrow-left", "退出全屏", None, cx)
+                let back = self.live_icon("live-fullscreen-back", "arrow-left", "退出全屏", None, cx)
                     .tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
                     .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)));
                 player::FullscreenHeader {
@@ -507,7 +507,9 @@ fn stream_holds_controls(audio_only: bool, playback: Option<(&Phase, bool)>) -> 
     audio_only || !matches!(playback, Some((Phase::Playing, false)))
 }
 
+impl LiveView {
 pub(super) fn live_icon(
+    &self,
     id: &'static str,
     icon: &'static str,
     label: &'static str,
@@ -524,10 +526,11 @@ pub(super) fn live_icon(
             .next()?;
         Some(display_key(key, cx.platform_info().os))
     });
-    player::vod::icon_control(id, icon, label, cx)
+    player::vod::hinted_icon_control(id, icon, label, shortcut.and_then(|action| self.shortcut_hints.get(action)), cx)
         .tooltip(key.map_or_else(|| label.to_owned(), |key| format!("{label}  [{key}]")))
 }
 
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -155,6 +155,7 @@ impl VisibleStatusPanel {
 }
 
 pub struct LiveView {
+    shortcut_hints: ui_kit::ui::keycaps::ShortcutHints,
     room: NonZeroU64,
     surface: PlaybackSurface,
     info: Option<Arc<LiveRoomInfo>>,
@@ -301,6 +302,7 @@ impl LiveView {
             quality: None,
             cdn: CdnChoice::Preferred,
             audio_only: false,
+            shortcut_hints: Default::default(),
             control_menu: ControlMenu::default(),
             chat_panel: ui_kit::ui::player::CachedPanel::new(cx, |view, _, cx| view.chat_panel(cx)),
             messages,

@@ -27,6 +27,20 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str
         .accessibility_label(label)
 }
 
+pub fn hinted_icon_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: &'static str,
+    hint: Option<gpui_kit::SharedString>,
+    cx: &App,
+) -> Button {
+    match hint {
+        Some(key) => Button::new(id).ghost().tooltip(label).accessibility_label(label)
+            .child(super::keycaps::hint_cap(key, 1., cx)),
+        None => icon_button(id, icon, label, TOOLBAR_BUTTON),
+    }
+}
+
 type BuildMenu = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 
 pub struct ToolbarButton {
@@ -72,7 +86,7 @@ impl ToolbarButton {
             .with_size(Size::Size(px(TOOLBAR_BUTTON * 2. / 3. * scale)))
             .w(px(self.width * scale))
             .h(px(TOOLBAR_BUTTON * scale))
-            .px(px(8. * scale))
+            .px(px(if self.label.is_some() { 8. * scale } else { 0. }))
             .flex_none()
             .when_some(self.label, |button, label| {
                 button.child(
@@ -132,7 +146,7 @@ impl ToolbarTab {
     pub fn segment(self, scale: f32, palette: Palette) -> Tab {
         let width = self.width();
         let Self { label, selected, select } = self;
-        let ring = rgb(palette.accent).into();
+        let ring = rgb(palette.focus_ring()).into();
         Tab::new(label)
             .selected(selected)
             .accessibility_label(label)
@@ -151,7 +165,7 @@ impl ToolbarTab {
                         gpui_kit::component::tab::light_segment_thumb(tab)
                     };
                     let ink = if palette.has_wallpaper() {
-                        palette.accent
+                        palette.chrome_accent()
                     } else {
                         palette.ink
                     };

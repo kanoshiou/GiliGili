@@ -25,7 +25,7 @@ use gpui_kit::{
 use ui_core::actions::OpenSpace;
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::player::compose;
-use crate::presentation::live_icon;
+
 use ui_core::preferences::media::ChatMedals;
 use ui_kit::ui::{self, Palette, feedback::copy_button, player::input::focus_after_pointer};
 
@@ -173,7 +173,7 @@ impl LiveView {
             return compose::ToolbarEditor::Inline(editor().into_any_element());
         }
         let trigger =
-            live_icon("live-edit-danmaku", "pencil", "编辑弹幕", Some(Shortcut::ComposeDanmaku), cx)
+            self.live_icon("live-edit-danmaku", "pencil", "编辑弹幕", Some(Shortcut::ComposeDanmaku), cx)
                 .track_focus(&self.chat.player_focus.trigger)
                 .on_click(cx.listener(|view, _, window, cx| view.focus_player_chat(window, cx)));
         let popup = compose::popup(
@@ -333,7 +333,9 @@ impl LiveView {
                     .label(like_label)
                     .selected(count > 0)
                     .when(count > 0, |button| {
-                        button.bg(palette.accent_fill(0.15)).text_color(rgb(palette.accent))
+                        button
+                            .bg(palette.soft_fill(0.15))
+                            .text_color(rgb(palette.selection_ink()))
                     })
                     .icon(IconName::Heart)
                     .on_click(cx.listener(|view, event, window, cx| {
@@ -927,7 +929,7 @@ impl LiveView {
     fn medal_badge(&self, name: &str, level: u64, lit: bool) -> Div {
         let palette = self.palette;
         let (fill, ink, divider): (Hsla, Hsla, Hsla) = if lit {
-            let accent = Hsla::from(rgb(palette.accent));
+            let accent = Hsla::from(rgb(palette.selection_ink()));
             (
                 palette.selection_fill().into(),
                 accent,

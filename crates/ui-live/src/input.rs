@@ -11,6 +11,13 @@ use ui_kit::ui::player::{
 use super::LiveView;
 
 impl LiveView {
+    pub fn set_shortcut_hints(&mut self, hints: ui_kit::ui::keycaps::ShortcutHints, cx: &mut Context<Self>) {
+        if !self.shortcut_hints.is_empty() || !hints.is_empty() {
+            self.shortcut_hints = hints;
+            cx.notify();
+        }
+    }
+
     pub fn is_player_fullscreen(&self, window: &Window) -> bool {
         FullscreenMode::active(self.fullscreen, window)
     }

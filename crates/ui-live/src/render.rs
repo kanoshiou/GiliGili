@@ -40,7 +40,7 @@ use ui_kit::ui::{
 
 use super::{
     AvailableStreams, CdnChoice, LiveView, Panel, Phase, State, ToolPage,
-    presentation::{CONTROLS_HEIGHT, live_icon},
+    presentation::CONTROLS_HEIGHT,
 };
 
 const STACKED_CHROME_SPACE: f32 = 104.;
@@ -473,7 +473,7 @@ impl LiveView {
         let danmaku = self.prefs.live_display.danmaku;
         let leading = player::control_group()
             .child(
-                live_icon(
+                self.live_icon(
                     "live-play-toggle",
                     if playing { "pause" } else { "play" },
                     if playing { "暂停" } else { "播放" },
@@ -488,7 +488,7 @@ impl LiveView {
                 })),
             )
             .child(
-                live_icon("refresh-live", "refresh", "刷新直播", None, cx).on_click(cx.listener(
+                self.live_icon("refresh-live", "refresh", "刷新直播", None, cx).on_click(cx.listener(
                     |view, event, window, cx| {
                         focus_after_pointer(event, &view.focus, window, cx);
                         view.load(window, cx);
@@ -512,7 +512,7 @@ impl LiveView {
             .child(self.tools_popover(available, fullscreen || theater, palette, cx))
             .when(self.theater_available(window), |group| {
                 group.child(
-                    live_icon(
+                    self.live_icon(
                         "live-theater-toggle",
                         "media-video",
                         if theater {
@@ -533,7 +533,7 @@ impl LiveView {
             })
             .when(!fullscreen && !self.audio_only, |group| {
                 group.child(
-                    live_icon("live-pip", "window-restore", "小窗", Some(Shortcut::Pip), cx)
+                    self.live_icon("live-pip", "window-restore", "小窗", Some(Shortcut::Pip), cx)
                         .disabled(active.is_none())
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.close_control_panel();
@@ -543,7 +543,7 @@ impl LiveView {
             })
             .when(!self.audio_only, |group| {
                 group.child(
-                    live_icon(
+                    self.live_icon(
                         "live-fullscreen",
                         if fullscreen { "collapse" } else { "expand" },
                         if fullscreen { "退出全屏" } else { "全屏" },
@@ -575,7 +575,7 @@ impl LiveView {
                     .when(!self.audio_only, |row| {
                         row.child(player::danmaku_toolbar(
                             player::danmaku_toggle(
-                                live_icon(
+                                self.live_icon(
                                     "live-toggle-danmaku",
                                     if danmaku { "chat-lines" } else { "chat-lines-off" },
                                     if danmaku { "关闭弹幕" } else { "开启弹幕" },
@@ -870,7 +870,7 @@ impl LiveView {
                 palette,
             },
             |id, icon, label| {
-                player::vod::icon_control(id, icon, label.clone(), cx)
+                player::vod::hinted_icon_control(id, icon, label.clone(), self.shortcut_hints.get(Shortcut::Mute), cx)
                     .when(self.control_menu.active().is_none(), |trigger| trigger.tooltip(label))
             },
             Self::on_volume_action,

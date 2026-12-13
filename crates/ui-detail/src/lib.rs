@@ -426,6 +426,7 @@ enum DetailMetadata {
 }
 
 pub struct DetailView {
+    shortcut_hints: ui_kit::ui::keycaps::ShortcutHints,
     api: Application,
     mode: PlaybackMode,
     title_placement: PlaybackTitlePlacement,
@@ -763,6 +764,7 @@ impl DetailView {
             screenshot: screenshot::Screenshot::default(),
             cast: cast::Cast::default(),
             paused_while_hidden: false,
+            shortcut_hints: Default::default(),
             control_menu: player::menu::ControlMenu::default(),
             keyboard_picker: None,
             settings_error: None,

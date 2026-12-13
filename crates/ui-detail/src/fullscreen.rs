@@ -286,7 +286,7 @@ impl DetailView {
             "toggle-fullscreen",
             if fullscreen { "collapse" } else { "expand" },
             label,
-            (!fullscreen).then_some(ui_core::shortcuts::Shortcut::Fullscreen),
+            Some(ui_core::shortcuts::Shortcut::Fullscreen),
             cx,
         )
         .when(fullscreen && self.control_menu.active().is_none(), |button| {

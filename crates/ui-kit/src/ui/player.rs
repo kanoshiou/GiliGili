@@ -89,10 +89,23 @@ pub mod vod {
         label: impl Into<SharedString>,
         cx: &App,
     ) -> Button {
+        hinted_icon_control(id, icon, label, None, cx)
+    }
+
+    pub fn hinted_icon_control(
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        label: impl Into<SharedString>,
+        hint: Option<SharedString>,
+        cx: &App,
+    ) -> Button {
         control(id, CONTROL_SIZE, cx)
             .w(px(CONTROL_SIZE))
             .px_0()
-            .child(control_glyph(icon))
+            .map(|button| match hint {
+                Some(key) => button.child(crate::ui::keycaps::hint_cap(key, 1., cx)),
+                None => button.child(control_glyph(icon)),
+            })
             .accessibility_label(label)
     }
 }

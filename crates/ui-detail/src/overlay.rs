@@ -203,7 +203,7 @@ impl DetailView {
     }
 
     pub(super) fn controls_shown(&self, window: &Window) -> bool {
-        self.overlay.visibility.shown()
+        (self.overlay.visibility.shown() || !self.shortcut_hints.is_empty())
             && !self.controls_locked(window)
             && !window.is_fullscreen_transitioning()
     }
