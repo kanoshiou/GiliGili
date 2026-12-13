@@ -97,7 +97,7 @@ pub struct Author {
     pub verified: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Picture {
     pub url: String,
     pub width: u32,

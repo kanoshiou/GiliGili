@@ -236,6 +236,14 @@ impl SpaceSession for SpaceClient {
         Self::profile(self, uid)
     }
 
+    fn mine_profile(&self) -> Result<Profile, RequestError> {
+        Self::mine_profile(self)
+    }
+
+    fn mine_dynamic_count(&self) -> Result<u64, RequestError> {
+        Self::mine_dynamic_count(self)
+    }
+
     fn medals(&self, uid: NonZeroU64) -> Result<Vec<Medal>, RequestError> {
         Self::medals(self, uid)
     }

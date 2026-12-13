@@ -14,11 +14,31 @@ use super::{
 };
 
 impl SpaceClient {
-    pub fn profile(&self, uid: NonZeroU64) -> Result<Profile, RequestError> {
+    fn profile_data(&self, uid: NonZeroU64) -> Result<ProfileData, RequestError> {
         let mid = uid.to_string();
         let mut query = Vec::from(APP_PARAMS);
         query.push(("vmid", &mid));
-        let data: ProfileData = self.get_app("https://app.bilibili.com/x/v2/space", &query)?;
+        self.get_app("https://app.bilibili.com/x/v2/space", &query)
+    }
+
+    pub fn mine_profile(&self) -> Result<Profile, RequestError> {
+        let uid = self.auth()?.account().mid;
+        Ok(self.profile_data(uid)?.into_profile(uid, None))
+    }
+
+    pub fn mine_dynamic_count(&self) -> Result<u64, RequestError> {
+        #[derive(Deserialize)]
+        struct Stats {
+            dynamic_count: u64,
+        }
+        let uid = self.auth()?.account().mid;
+        let stats: Stats =
+            self.get_for("/x/web-interface/nav/stat", LinkTarget::user_home(uid).as_str(), &[])?;
+        Ok(stats.dynamic_count)
+    }
+
+    pub fn profile(&self, uid: NonZeroU64) -> Result<Profile, RequestError> {
+        let data = self.profile_data(uid)?;
         let banner = self.profile_banner(uid).unwrap_or_else(|error| {
             let reason = match error {
                 RequestError::Retryable(_) => "请求失败",

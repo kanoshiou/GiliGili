@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 mod profile;
 pub use profile::{Live, Medal, Profile, Reservation, SpaceTab, Tab};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ContentKind {
     Dynamics,
     Videos,
@@ -47,7 +47,7 @@ impl ContentKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum CollectionId {
     Season(NonZeroU64),
     Series(NonZeroU64),
@@ -86,7 +86,7 @@ impl ContentPage {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ContentItem {
     pub article_id: Option<NonZeroU64>,
     pub title: String,
@@ -98,14 +98,14 @@ pub struct ContentItem {
     pub pictures: Vec<Picture>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VideoMetadata {
     pub duration: Option<Duration>,
     pub views: Option<u64>,
     pub published_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ItemTarget {
     Link(LinkTarget),
     Collection(CollectionId),

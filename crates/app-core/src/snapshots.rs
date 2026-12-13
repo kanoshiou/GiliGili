@@ -418,6 +418,16 @@ pub const fn favorite_folders(uid: NonZeroU64) -> Snapshot<Vec<Folder>> {
     )
 }
 
+const MINE: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(5), DAY);
+
+pub const fn mine_profile(uid: NonZeroU64) -> Snapshot<crate::space::content::Profile> {
+    Snapshot::new(SnapshotScope::Account(uid), "mine-profile", 1, MINE)
+}
+
+pub const fn mine_dynamic_count(uid: NonZeroU64) -> Snapshot<u64> {
+    Snapshot::new(SnapshotScope::Account(uid), "mine-dynamic-count", 1, MINE)
+}
+
 pub const fn account_profile(uid: NonZeroU64) -> Snapshot<ProfileSummary> {
     Snapshot::new(
         SnapshotScope::Account(uid),
@@ -481,6 +491,8 @@ mod tests {
             assert_policy(followed_authors(uid), scope, 5, WEEK);
             assert_policy(favorite_folders(uid), scope, 10, WEEK);
             assert_policy(account_profile(uid), scope, 30, WEEK);
+            assert_policy(mine_profile(uid), scope, 5, DAY);
+            assert_policy(mine_dynamic_count(uid), scope, 5, DAY);
         }
     }
 }

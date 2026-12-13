@@ -159,7 +159,11 @@ pub(super) fn video_metadata(
 
 pub(super) fn season(entry: VideoEntry) -> ContentItem {
     let link = entry.video_id().map(|id| web_page(Origin::Web, "bangumi/play/ss", id));
-    entry.into_item(target(link))
+    let mut item = entry.into_item(target(link));
+    if let Ok(episodes) = item.description.trim().parse::<NonZeroU64>() {
+        item.description = format!("共 {episodes} 集");
+    }
+    item
 }
 
 pub(super) fn comic(entry: VideoEntry) -> ContentItem {
@@ -228,7 +232,7 @@ pub(super) fn favorite(entry: FavoriteEntry) -> ContentItem {
         entry
             .intro
             .filter(|text| !text.is_empty())
-            .or_else(|| count(entry.media_count.or(entry.count), "个内容")),
+            .or_else(|| count(entry.media_count.or(entry.count), "个视频")),
         entry.cover,
         target,
     )
@@ -578,4 +582,24 @@ fn text_preview(text: Option<String>) -> (Option<String>, Option<String>) {
     }
     let description = (title != text).then(|| text.to_owned());
     (Some(title), description)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn season_counts_have_units_and_text_is_preserved() {
+        for (value, expected) in [("12", "共 12 集"), ("更新至第 3 话", "更新至第 3 话"), ("OVA", "OVA")]
+        {
+            let entry = serde_json::from_value(serde_json::json!({"newest_ep_index": value})).unwrap();
+            assert_eq!(season(entry).description, expected);
+        }
+    }
+
+    #[test]
+    fn favorite_count_has_a_video_unit() {
+        let entry = serde_json::from_value(serde_json::json!({"media_count": 43})).unwrap();
+        assert_eq!(favorite(entry).description, "43 个视频");
+    }
 }

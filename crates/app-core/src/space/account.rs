@@ -14,6 +14,7 @@ pub struct ProfileSummary {
     pub avatar: Option<String>,
     pub level: Option<u8>,
     pub coin_balance: Option<CoinBalance>,
+    pub bcoin_balance: Option<CoinBalance>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

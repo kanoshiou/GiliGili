@@ -1,4 +1,6 @@
 mod login;
+mod switcher;
+pub use switcher::switcher;
 pub mod privacy;
 
 use std::{
@@ -284,7 +286,7 @@ pub fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
         .items_center()
         .justify_center()
         .bg(palette.selection_fill())
-        .text_color(rgb(palette.accent))
+        .text_color(rgb(palette.selection_ink()))
         .child(match url {
             Some(url) => ui::avatar(Some(url)).into_any_element(),
             None => Icon::new(IconName::User).size(diameter * 0.56).into_any_element(),
@@ -1207,6 +1209,7 @@ mod tests {
             avatar: Some("https://i0.hdslb.com/avatar.jpg".into()),
             level: Some(5),
             coin_balance: CoinBalance::new(4.5),
+            bcoin_balance: None,
         }
     }
 

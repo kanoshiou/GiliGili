@@ -110,7 +110,7 @@ impl VideoId {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VideoLink {
     pub id: VideoId,
     pub part: Option<NonZeroU32>,
@@ -183,7 +183,7 @@ impl VideoLink {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkTarget {
     Video(VideoLink),
     VideoComment(VideoLink, CommentAnchor),
@@ -338,7 +338,7 @@ impl SpaceLink {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentAnchor {
     pub id: NonZeroU64,
     pub root: Option<NonZeroU64>,

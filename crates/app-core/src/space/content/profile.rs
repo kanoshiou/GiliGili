@@ -2,7 +2,7 @@ use super::{CollectionId, ContentItem, ContentKind};
 use std::num::NonZeroU64;
 use url::Url;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Profile {
     pub uid: NonZeroU64,
     pub name: String,
@@ -20,14 +20,14 @@ pub struct Profile {
     pub medals_visible: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Tab {
     pub kind: SpaceTab,
     pub sections: Vec<ContentKind>,
     pub collections: Vec<(String, CollectionId)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SpaceTab {
     Home,
     Dynamics,
@@ -50,14 +50,14 @@ impl SpaceTab {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Live {
     pub room: NonZeroU64,
     pub title: String,
     pub online: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reservation {
     pub title: String,
     pub time: Option<String>,

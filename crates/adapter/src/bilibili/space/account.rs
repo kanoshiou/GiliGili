@@ -174,6 +174,7 @@ impl OwnSpaceSession for OwnSpace {
             face: Option<String>,
             level_info: Option<Level>,
             money: Option<f64>,
+            wallet: Option<Wallet>,
             vip: Option<WireMembership>,
             #[serde(rename = "vipType")]
             vip_type: Option<u8>,
@@ -186,6 +187,11 @@ impl OwnSpaceSession for OwnSpace {
         #[derive(Deserialize)]
         struct Level {
             current_level: Option<u8>,
+        }
+
+        #[derive(Deserialize)]
+        struct Wallet {
+            bcoin_balance: Option<f64>,
         }
 
         let owner = self.0.auth()?.account().mid;
@@ -213,6 +219,10 @@ impl OwnSpaceSession for OwnSpace {
             }),
             avatar,
             level: summary.level_info.and_then(|level| level.current_level),
+            bcoin_balance: summary
+                .wallet
+                .and_then(|wallet| wallet.bcoin_balance)
+                .and_then(app_core::space::account::CoinBalance::new),
             coin_balance: summary.money.and_then(app_core::space::account::CoinBalance::new),
         })
     }
