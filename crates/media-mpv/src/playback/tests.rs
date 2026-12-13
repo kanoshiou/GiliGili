@@ -5,7 +5,7 @@ use std::{
 };
 
 use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start, Update};
-use media_core::source::LocalMedia;
+use media_core::source::{LocalMedia, Media};
 
 use super::*;
 
@@ -118,6 +118,40 @@ fn video() -> tempfile::NamedTempFile {
         video.write_all(&[128; 384]).unwrap();
     }
     video
+}
+
+#[test]
+fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let mut audio = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+    audio
+        .write_all(b"RIFF\x24\xfa\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0")
+        .unwrap();
+    audio
+        .write_all(b"\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\0\xfa\0\0")
+        .unwrap();
+    audio.write_all(&[128; 64_000]).unwrap();
+    let missing = audio.path().with_extension("missing").to_string_lossy().into_owned();
+    let source = Source::Online(Media {
+        candidates: vec![MediaCandidate {
+            url: video.path().to_string_lossy().into_owned(),
+            audio: Some(Arc::new(AudioCandidates {
+                primary: missing.clone(),
+                backups: vec![missing, audio.path().to_string_lossy().into_owned()],
+            })),
+        }],
+        referer: "https://example.org/".into(),
+    });
+    let (player, mut updates) = backend
+        .start(source, String::new(), video_options(true), "GiliGili test")
+        .unwrap();
+    let first = next_matching(&mut updates, |update| update.frame.is_some());
+    let status = first.status.unwrap();
+    assert!(status.phase == Phase::Paused);
+    assert!(status.info.unwrap().audio.is_some());
+    drop(player);
+    backend.wait_for_stopped_players();
 }
 
 #[test]

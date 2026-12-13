@@ -73,6 +73,7 @@ pub struct StreamState {
     seek: Option<PendingSeek>,
     seek_restarted: bool,
     seek_revision: u64,
+    waiting_for_progress: bool,
     clock: Clock,
 }
 
@@ -86,6 +87,7 @@ impl StreamState {
             seek: None,
             seek_restarted: false,
             seek_revision: 0,
+            waiting_for_progress: false,
             clock: Clock::default(),
         }
     }
@@ -166,6 +168,7 @@ impl StreamState {
                 return Err(StreamError::MissingAudio);
             }
             self.load = Load::Ready;
+            self.waiting_for_progress = self.frame_required && self.audio_required;
             return Ok(true);
         }
         if !self.ready() && elapsed >= START_TIMEOUT {
@@ -181,7 +184,12 @@ impl StreamState {
             _ => return,
         };
         self.clock.reset();
+        self.waiting_for_progress = false;
         self.seek = Some(PendingSeek { position, revision, started: false });
+    }
+
+    pub fn waiting_for_progress(&self) -> bool {
+        self.waiting_for_progress
     }
 
     pub fn should_report(&self, periodic: bool) -> bool {
@@ -220,8 +228,14 @@ impl StreamState {
         status.confirmed_position =
             confirmed.map(|position| Duration::from_millis((position * 1000.) as u64));
         if let Some(position) = confirmed {
-            self.clock
-                .observe(position, status.phase == Phase::Playing, status.speed, observed_at);
+            if self.waiting_for_progress
+                && let Some((initial, _)) = self.clock.position(observed_at)
+                && position > initial
+            {
+                self.waiting_for_progress = false;
+            }
+            let moving = status.phase == Phase::Playing && !self.waiting_for_progress;
+            self.clock.observe(position, moving, status.speed, observed_at);
         } else {
             self.clock.reset();
         }

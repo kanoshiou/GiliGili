@@ -691,6 +691,7 @@ fn play_url(
     let split_audio = candidate.audio.as_ref().filter(|_| online && renderer.is_some());
     let mut audio_backups = split_audio.into_iter().flat_map(|audio| &audio.backups);
     let mut audio_add: Option<AudioAdd<'_>> = None;
+    let mut check_audio = split_audio.is_some_and(|audio| !audio.backups.is_empty());
     mute.update(mpv).map_err(stream_error)?;
     if split_audio.is_some() {
         pause.set_startup_hold(mpv, true).map_err(stream_error)?;
@@ -984,6 +985,7 @@ fn play_url(
             match command.poll() {
                 Some(attached) => {
                     audio_add = None;
+                    check_audio = !attached;
                     if let Some(trace) = *startup_trace {
                         trace.mark(if attached && audio_available() {
                             StartupStage::AudioFallbackAttached
@@ -1000,6 +1002,9 @@ fn play_url(
             Ok(false)
         } else if audio_add.is_some() {
             Err(StreamError::Timeout)
+        } else if stream.waiting_for_playback() && std::mem::take(&mut check_audio) && !audio_available()
+        {
+            Err(StreamError::MissingAudio)
         } else {
             stream.prepare(elapsed, pending_frame.is_some(), audio_available)
         };
@@ -1041,13 +1046,14 @@ fn play_url(
         if stream.ready() && (reconfigured || became_ready || info.is_none()) {
             info = Some(Arc::new(playback_info(mpv, online.then_some(candidate))));
         }
+        let position_due =
+            active && (now >= next_position || (frame.is_some() && stream.waiting_for_progress()));
         #[cfg(target_os = "macos")]
         if stream.ready() && !became_ready && frame.is_some() {
             measurements.frame();
             reporter.publish(None, frame.take());
         }
         let refresh_status = became_ready || status_changed || reconfigured || status_due;
-        let position_due = active && now >= next_position;
         let status_update = if stream.should_report(refresh_status || position_due) {
             next_position = now + POSITION_INTERVAL;
             let mut current = status.clone();

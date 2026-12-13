@@ -318,9 +318,11 @@ impl Overlay {
                         );
                     }
                 });
-                let animate = moving && layout.has_animation();
+                let has_animation = layout.has_animation();
+                let animate = moving && has_animation;
                 *next_paint = match timeline {
-                    Timeline::Video { .. } if !animate => layout.next_visual_change(),
+                    Timeline::Video { .. } if !moving && has_animation => Some(position),
+                    Timeline::Video { .. } if !has_animation => layout.next_visual_change(),
                     _ => None,
                 };
                 let changed = hitbox.is_some_and(|hitbox| {

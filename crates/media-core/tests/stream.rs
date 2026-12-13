@@ -6,6 +6,34 @@ use media_core::playback::{
 };
 
 #[test]
+fn split_audio_start_waits_for_progress_before_animating_danmaku() {
+    let mut stream = StreamState::new(true, true);
+    stream.observe(StreamEvent::Loaded);
+    stream.observe(StreamEvent::Restarted);
+    assert_eq!(stream.prepare(Duration::ZERO, true, || true), Ok(true));
+    let mut status = Status { speed: 1., ..Status::default() };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let sample = |position| PositionSample {
+        position: Some(position),
+        seeking: Some(false),
+        ..PositionSample::default()
+    };
+
+    for ms in [0, 100, 200] {
+        stream.update_status(&mut status, sample(12.), at(ms));
+        assert!(stream.waiting_for_progress());
+        assert!(status.phase == Phase::Playing);
+        assert_eq!(status.confirmed_position, Some(Duration::from_secs(12)));
+        assert_eq!(status.danmaku_clock.position(at(ms + 90)), Some((12., false)));
+    }
+    stream.update_status(&mut status, sample(12.08), at(350));
+    assert!(!stream.waiting_for_progress());
+    assert_eq!(status.danmaku_clock.position(at(350)), Some((12.08, true)));
+    assert_eq!(status.danmaku_clock.position(at(400)), Some((12.08 + 0.05, true)));
+}
+
+#[test]
 fn starts_after_file_restart_and_first_frame_even_at_deadline() {
     let mut stream = StreamState::new(true, false);
     let before_deadline = Duration::from_secs(11);
