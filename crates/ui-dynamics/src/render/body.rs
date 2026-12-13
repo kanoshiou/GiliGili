@@ -20,7 +20,6 @@ pub(super) struct BodyText {
     id: DynamicId,
     plan: Rc<BodyPlan>,
     palette: Palette,
-    emote_hints: bool,
     view: WeakEntity<DynamicsView>,
 }
 
@@ -30,7 +29,6 @@ impl DynamicsView {
             id,
             plan,
             palette: self.palette,
-            emote_hints: self.interactions.emote_hints,
             view: cx.weak_entity(),
         }
     }
@@ -47,7 +45,6 @@ struct ResolvedBody<T> {
 fn resolve_body<T>(
     plan: &BodyPlan,
     accent: HighlightStyle,
-    emote_hints: bool,
     mut load: impl FnMut(&str) -> Option<T>,
 ) -> ResolvedBody<T> {
     let mut text = String::new();
@@ -65,10 +62,8 @@ fn resolve_body<T>(
             text.push(ui::INLINE_OBJECT);
             source_end = span.range.end;
             images.push((start, image, plan.text[span.range.clone()].to_owned().into()));
-            if emote_hints {
-                ranges.push(start..text.len());
-                actions.push(index);
-            }
+            ranges.push(start..text.len());
+            actions.push(index);
             continue;
         }
         if span.range.is_empty() {
@@ -77,7 +72,7 @@ fn resolve_body<T>(
 
         let (highlight, clickable) = match &span.kind {
             SpanKind::Accent(action) => (true, action.is_some()),
-            SpanKind::Emoji { .. } => (emote_hints, emote_hints),
+            SpanKind::Emoji { .. } => (true, true),
         };
         let range = start..start + span.range.len();
         if highlight {
@@ -106,7 +101,7 @@ impl RenderOnce for BodyText {
         };
         let emoji_size = EMOJI_SIZE.to_pixels(window.rem_size());
         let ResolvedBody { text, highlights, ranges, actions, images } =
-            resolve_body(&self.plan, accent, self.emote_hints, |url| {
+            resolve_body(&self.plan, accent, |url| {
                 ui::load_contained_image(url, gpui_kit::size(emoji_size, emoji_size), window, cx)
             });
         let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
@@ -173,8 +168,8 @@ mod tests {
             ],
             None,
         );
-        let resolve = |ready, hints| {
-            resolve_body(&plan, HighlightStyle::default(), hints, |url| {
+        let resolve = |ready| {
+            resolve_body(&plan, HighlightStyle::default(), |url| {
                 (ready && url == "ready").then_some(())
             })
         };
@@ -184,7 +179,7 @@ mod tests {
                 .map(|range| text[range].to_owned())
                 .collect::<Vec<_>>()
         };
-        let ready = resolve(true, true);
+        let ready = resolve(true);
         let object = ui::INLINE_OBJECT.to_string();
         assert_eq!(ready.text.as_ref(), format!("前言{object}#活动#[稍后]🎁 抽奖链接"));
         assert_eq!(ready.images, [("前言".len(), (), "[就绪]".into())]);
@@ -198,13 +193,9 @@ mod tests {
             ["#活动#", "[稍后]", "🎁 抽奖", "链接"]
         );
 
-        let fallback = resolve(false, true);
+        let fallback = resolve(false);
         assert_eq!(fallback.text.as_ref(), "前言[就绪]#活动#[稍后]🎁 抽奖链接");
         assert!(fallback.images.is_empty());
         assert_eq!(shown(&fallback.text, fallback.ranges), ["[就绪]", "#活动#", "[稍后]", "链接"]);
-
-        let without_hints = resolve(true, false);
-        assert_eq!(without_hints.text, ready.text);
-        assert_eq!(shown(&without_hints.text, without_hints.ranges), ["#活动#", "链接"]);
     }
 }

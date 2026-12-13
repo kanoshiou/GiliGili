@@ -201,11 +201,7 @@ impl Render for CommentsView {
                                 .text_sm()
                                 .line_height(message.line_height())
                                 .text_color(rgb(self.palette.muted))
-                                .child(message.into_text(
-                                    Vec::new(),
-                                    self.interactions.emote_hints,
-                                    self.palette,
-                                )),
+                                .child(message.into_text(Vec::new(), true, self.palette)),
                         )
                     })
                     .when(!content.episodes.is_empty(), |body| {
@@ -1088,7 +1084,7 @@ impl CommentsView {
                         let inline = message.has_images();
                         let message = message.into_interactive_text(
                             Vec::new(),
-                            self.interactions.emote_hints,
+                            true,
                             palette,
                             self.seek_timestamp.clone(),
                         );
