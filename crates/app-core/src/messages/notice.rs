@@ -1,4 +1,5 @@
 use std::num::NonZeroU64;
+use super::MessageTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NoticeKind {
@@ -39,7 +40,16 @@ pub enum NoticeSubject {
 #[derive(Clone, Debug)]
 pub enum SystemNoticeSegment {
     Text(String),
-    Link { label: String, url: String },
+    Link { label: String, target: MessageTarget },
+    Unavailable(String),
+}
+
+impl SystemNoticeSegment {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(text) | Self::Unavailable(text) | Self::Link { label: text, .. } => text,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -52,7 +62,7 @@ pub struct Notification {
     pub quoted_reply: Option<String>,
     pub cover: Option<String>,
     pub system_segments: Vec<SystemNoticeSegment>,
-    pub url: Option<String>,
+    pub target: Option<MessageTarget>,
     pub timestamp: String,
     pub likes: u64,
     pub muted: bool,

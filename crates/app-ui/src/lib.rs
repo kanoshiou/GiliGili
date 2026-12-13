@@ -790,6 +790,7 @@ impl MainView {
                         }
                         _ if view.current_messages() != Some(&messages) => {}
                         MessageEvent::Open(url) => view.open_content_url(url, window, cx),
+                        MessageEvent::OpenContent(target) => view.open_link_target(target, window, cx),
                         MessageEvent::SelectTab(tab) => {
                             view.open_message_tab(*tab, &messages, window, cx)
                         }

@@ -306,7 +306,7 @@ impl MessagesView {
             .pl_2()
             .min_w_0()
             .border_l_2()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .text_sm()
             .text_color(rgb(self.palette.muted))
             .line_clamp(1)
@@ -397,7 +397,7 @@ impl MessagesView {
             .into(),
             _ => "回复了你的评论".into(),
         };
-        let href = notice.url.clone();
+        let href = notice.target.clone();
         let mut quick = Vec::new();
         if liked {
             let state = notice.clone();
@@ -418,9 +418,9 @@ impl MessagesView {
             let url = url.clone();
             quick.push(
                 ui::page::icon_button("open-reply", IconName::ExternalLink, "打开原文").on_click(
-                    cx.listener(move |_, _, _, cx| {
+                    cx.listener(move |view, _, window, cx| {
                         cx.stop_propagation();
-                        cx.emit(MessageEvent::Open(url.clone()));
+                        view.open_target(&url, window, cx);
                     }),
                 ),
             );
@@ -436,11 +436,11 @@ impl MessagesView {
             .gap_3()
             .px_2()
             .py_2()
-            .when(divider, |row| row.border_b_1().border_color(rgb(palette.border)))
-            .hover(move |row| row.bg(rgb(palette.hover).opacity(0.42)))
+            .when(divider, |row| row.border_b_1().border_color(palette.panel_border()))
+            .hover(move |row| row.bg(palette.hover_fill().opacity(0.42)))
             .when_some(href, |row, url| {
-                row.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(MessageEvent::Open(url.clone()));
+                row.cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_target(&url, window, cx);
                 }))
             })
             .child(avatar)
@@ -464,12 +464,11 @@ impl MessagesView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(if names.is_empty() { "用户".into() } else { names }),
                             )
-                            .child(div().text_xs().text_color(rgb(palette.muted)).child(action))
+                            .child(ui::caption(palette).text_xs().child(action))
                             .when(!notice.timestamp.is_empty(), |header| {
                                 header.child(
-                                    div()
+                                    ui::caption(palette)
                                         .text_xs()
-                                        .text_color(rgb(palette.muted))
                                         .font_features(ui::tabular_numbers())
                                         .child(format!("· {}", short_notice_time(&notice.timestamp))),
                                 )
@@ -490,7 +489,7 @@ impl MessagesView {
                             .child(self.notice_quote(quote, notice.kind == NoticeKind::Reply))
                     }))
                     .when(
-                        mentioned && message.is_empty() && quote.is_none() && notice.url.is_some(),
+                        mentioned && message.is_empty() && quote.is_none() && notice.target.is_some(),
                         |body| {
                             let text = match notice.subject {
                                 NoticeSubject::Dynamic => "查看关联动态 ↗",
@@ -507,7 +506,7 @@ impl MessagesView {
                     .w(px(72.))
                     .h(px(45.))
                     .border_1()
-                    .border_color(rgb(palette.border))
+                    .border_color(palette.panel_border())
                     .rounded_md()
                     .overflow_hidden()
                     .child(ui::cover(Some(cover), ObjectFit::Cover))
@@ -523,7 +522,7 @@ impl MessagesView {
                         .justify_end()
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(palette.border))
+                        .border_color(palette.panel_border())
                         .text_color(rgb(palette.muted))
                         .font_features(ui::tabular_numbers())
                         .icon(Icon::new(IconName::Heart).size(px(14.)))
@@ -592,7 +591,7 @@ impl MessagesView {
                         .items_center()
                         .p_2()
                         .rounded_md()
-                        .bg(rgb(view.palette.surface))
+                        .bg(view.palette.surface_fill())
                         .child(view.avatar(person.avatar.as_ref(), &person.name))
                         .child(view.title(person.name.clone()).flex_1())
                         .children(person.uid.map(|id| {

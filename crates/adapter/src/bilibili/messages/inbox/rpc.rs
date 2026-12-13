@@ -7,8 +7,8 @@ use super::SessionGroup;
 use crate::bilibili::{
     RequestError, image_url,
     messages::{
-        Conversation, ConversationId, Inbox, InboxCursor, InboxEntry, InboxLink, InboxMenu,
-        MessagesClient, unavailable,
+        Conversation, ConversationId, Inbox, InboxCursor, InboxEntry, InboxMenu, MessageTarget,
+        NoticeKind, MessagesClient, unavailable,
     },
 };
 use app_core::messages::{InboxOffset, InboxPosition};
@@ -52,12 +52,15 @@ impl MessagesClient {
                 8 => menu.contacts = true,
                 9 => menu.clear = true,
                 _ if cursor.is_none() && !action.url.is_empty() && !action.title.is_empty() => {
+                    let Some(target) = MessageTarget::parse(&action.url) else {
+                        continue;
+                    };
                     entries.push(InboxEntry::Link {
                         title: action.title,
                         preview: String::new(),
                         avatar: image_url(&action.icon).map(Into::into),
                         unread: 0,
-                        target: InboxLink::Url(action.url),
+                        target,
                     });
                 }
                 _ => {}
@@ -220,9 +223,10 @@ impl Session {
             }
             session_id::Kind::System(_) | session_id::Kind::Customer(_) => {
                 let target = match id {
-                    session_id::Kind::System(Fold { kind: 8 }) => InboxLink::SystemNotices,
-                    _ if !self.url.is_empty() => InboxLink::Url(self.url),
-                    _ => return None,
+                    session_id::Kind::System(Fold { kind: 8 }) => {
+                        MessageTarget::Notices(NoticeKind::System)
+                    }
+                    _ => MessageTarget::parse(&self.url)?,
                 };
                 return Some(InboxEntry::Link { title: info.name, preview, avatar, unread, target });
             }

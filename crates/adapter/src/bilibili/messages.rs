@@ -291,44 +291,110 @@ impl WireMessage {
     }
 
     fn body(&self) -> MessageBody {
-        if self.msg_status == 1 || matches!(self.msg_type, RECALL | 8) {
-            return MessageBody::Recalled;
-        }
-        let Ok(content) = serde_json::from_str::<Value>(&self.content) else {
-            return MessageBody::Unsupported;
-        };
-        match self.msg_type {
-            TEXT | 15 => value_text(&content, &["content"])
-                .map(MessageBody::Text)
-                .unwrap_or(MessageBody::Unsupported),
-            IMAGE | CUSTOM_FACE => image(&content, &["url"])
-                .map(|url| MessageBody::Image {
-                    url,
-                    width: number(&content["width"])
-                        .and_then(|n| n.try_into().ok())
-                        .unwrap_or_default(),
-                    height: number(&content["height"])
-                        .and_then(|n| n.try_into().ok())
-                        .unwrap_or_default(),
-                })
-                .unwrap_or(MessageBody::Unsupported),
-            4 | SHARE | 9..=COMMON_SHARE | 16 => message_card(self.msg_type, &content),
-            18 => {
-                let text = content
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|value| value_text(value, &["text"]))
-                    .collect::<String>();
-                if text.is_empty() {
-                    MessageBody::Unsupported
-                } else {
-                    MessageBody::Text(text)
-                }
-            }
-            _ => MessageBody::Unsupported,
-        }
+        message_body(self.msg_type, self.msg_status, &self.content)
     }
+}
+
+fn message_body(kind: i32, status: i32, raw: &str) -> MessageBody {
+    if status == 1 || matches!(kind, RECALL | 8) {
+        return MessageBody::Recalled;
+    }
+    let Ok(content) = serde_json::from_str::<Value>(raw) else {
+        return MessageBody::Unsupported;
+    };
+    match kind {
+        TEXT | 15 => value_text(&content, &["content"])
+            .map(MessageBody::Text)
+            .unwrap_or(MessageBody::Unsupported),
+        IMAGE | CUSTOM_FACE => image(&content, &["url"])
+            .map(|url| MessageBody::Image {
+                url,
+                width: number(&content["width"])
+                    .and_then(|n| n.try_into().ok())
+                    .unwrap_or_default(),
+                height: number(&content["height"])
+                    .and_then(|n| n.try_into().ok())
+                    .unwrap_or_default(),
+            })
+            .unwrap_or(MessageBody::Unsupported),
+        10 => service_notice(&content),
+        4 | SHARE | 9 | 11..=COMMON_SHARE | 16 => message_card(kind, &content),
+        18 => system_message(content),
+        _ => MessageBody::Unsupported,
+    }
+}
+
+fn system_message(mut content: Value) -> MessageBody {
+    if let Some(inner) = content.get_mut("content") {
+        content = inner.take();
+    }
+    let items = match content {
+        Value::Array(items) => items,
+        Value::String(encoded) => {
+            let Ok(items) = serde_json::from_str::<Vec<Value>>(&encoded) else {
+                return MessageBody::Unsupported;
+            };
+            items
+        }
+        _ => return MessageBody::Unsupported,
+    };
+    let parts: Vec<_> = items
+        .iter()
+        .filter_map(|item| {
+            let text = item["text"].as_str()?.to_owned();
+            Some(notice::segment(text, item["jump_url"].as_str()))
+        })
+        .collect();
+    if parts.iter().all(|part| part.text().trim().is_empty()) {
+        MessageBody::Unsupported
+    } else {
+        MessageBody::System(parts)
+    }
+}
+
+fn service_notice(content: &Value) -> MessageBody {
+    let title = value_text(content, &["title"]).unwrap_or_default();
+    let text = value_text(content, &["text", "content"]).unwrap_or_default();
+    let details: Vec<_> = content["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let title = value_text(item, &["title"]).unwrap_or_default();
+            let detail = value_text(item, &["detail"]).unwrap_or_default();
+            (!title.is_empty() || !detail.is_empty()).then_some((title, detail))
+        })
+        .collect();
+    let mut actions = Vec::new();
+    let mut unavailable = false;
+    for suffix in ["", "_2", "_3"] {
+        let config = &content[format!("jump_uri{suffix}_config")];
+        let mut links = [
+            &config["web_uri"],
+            &config["all_uri"],
+            &content[format!("jump_uri{suffix}")],
+        ]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .filter(|url| !url.trim().is_empty())
+        .peekable();
+        if links.peek().is_none() {
+            unavailable |= value_text(config, &["android_uri", "iphone_uri", "ipad_uri"]).is_some();
+            continue;
+        }
+        let Some(target) = links.find_map(MessageTarget::parse) else {
+            unavailable = true;
+            continue;
+        };
+        let label = value_text(config, &["text"])
+            .or_else(|| value_text(content, &[&format!("jump_text{suffix}")]))
+            .unwrap_or_else(|| "查看详情".into());
+        actions.push(MessageAction { label, target });
+    }
+    if title.is_empty() && text.is_empty() && details.is_empty() && actions.is_empty() {
+        return MessageBody::Unsupported;
+    }
+    MessageBody::Service(ServiceNotice { title, text, details, actions, unavailable })
 }
 
 fn message_card(kind: i32, content: &Value) -> MessageBody {
@@ -337,27 +403,31 @@ fn message_card(kind: i32, content: &Value) -> MessageBody {
         .or_else(|| content.get("rid"))
         .or_else(|| content.get("sourceID"))
         .and_then(number);
-    let url = value_text(content, &["url", "jump_url", "jumpUrl", "uri"]).or_else(|| {
-        if kind == 11
-            && let Some(bvid) = value_text(content, &["bvid"])
-        {
-            return super::links::Bvid::parse(&bvid)
-                .map(|bvid| format!("https://www.bilibili.com/video/{bvid}"));
-        }
-        let pattern = match (kind, number(&content["source"]), content["source"].as_str()) {
-            (SHARE, Some(ALBUM_SHARE), _) => {
-                return id.and_then(NonZeroU64::new).map(|id| AlbumId(id).url().into());
+    let target = ["url", "jump_url", "jumpUrl", "uri", "jump_uri"]
+        .into_iter()
+        .filter_map(|key| content[key].as_str())
+        .find_map(MessageTarget::parse)
+        .or_else(|| {
+            if kind == 11
+                && let Some(bvid) = value_text(content, &["bvid"])
+            {
+                let bvid = super::links::Bvid::parse(&bvid)?;
+                return MessageTarget::parse(&format!("https://www.bilibili.com/video/{bvid}"));
             }
-            (11, _, _) | (_, Some(5), _) => "https://www.bilibili.com/video/av",
-            (12, _, _) | (_, Some(6), _) => "https://www.bilibili.com/read/cv",
-            (_, Some(7), _) => "https://www.bilibili.com/bangumi/play/ss",
-            (_, Some(11), _) => "https://t.bilibili.com/",
-            (_, Some(16), _) => "https://www.bilibili.com/bangumi/play/ep",
-            (_, Some(4), _) | (_, _, Some("直播")) => "https://live.bilibili.com/",
-            _ => return None,
-        };
-        Some(format!("{pattern}{}", id?))
-    });
+            let pattern = match (kind, number(&content["source"]), content["source"].as_str()) {
+                (SHARE, Some(ALBUM_SHARE), _) => {
+                    return MessageTarget::parse(AlbumId(NonZeroU64::new(id?)?).url().as_str());
+                }
+                (11, _, _) | (_, Some(5), _) => "https://www.bilibili.com/video/av",
+                (12, _, _) | (_, Some(6), _) => "https://www.bilibili.com/read/cv",
+                (_, Some(7), _) => "https://www.bilibili.com/bangumi/play/ss",
+                (_, Some(11), _) => "https://t.bilibili.com/",
+                (_, Some(16), _) => "https://www.bilibili.com/bangumi/play/ep",
+                (_, Some(4), _) | (_, _, Some("直播")) => "https://live.bilibili.com/",
+                _ => return None,
+            };
+            MessageTarget::parse(&format!("{pattern}{}", NonZeroU64::new(id?)?))
+        });
     let title = value_text(content, &["title", "headline", "name"]).unwrap_or_default();
     let expired = content["expired"].as_bool().unwrap_or_default()
         || (kind == 11 && number(&content["times"]) == Some(0))
@@ -384,7 +454,7 @@ fn message_card(kind: i32, content: &Value) -> MessageBody {
                 .and_then(image_url)
                 .map(Into::into)
         }),
-        url: if expired { None } else { url },
+        target: if expired { None } else { target },
         expired,
     }
 }
@@ -597,6 +667,13 @@ impl MessagesSession for MessagesClient {
         self.send_wire(id, RECALL, key.to_string())
     }
 
+    fn assistant_messages(
+        &self,
+        cursor: Option<&AssistantCursor>,
+    ) -> Result<AssistantPage, RequestError> {
+        self.fetch_assistant(cursor)
+    }
+
     fn unread(&self) -> Result<UnreadCounts, RequestError> {
         Self::unread(self)
     }
@@ -746,7 +823,109 @@ impl app_core::Sessions for Api {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use app_core::dynamics::Person;
+    use app_core::{dynamics::Person, links::LinkTarget};
+
+    #[test]
+    fn service_actions_resolve_each_slot_independently() {
+        let body = message_body(10, 0, &json!({
+            "title": "登录操作通知",
+            "text": "账号有新的登录操作",
+            "modules": [{"title":"设备", "detail":"桌面客户端"}, null, {}],
+            "jump_uri_config": {"web_uri":"https://example.org/auth", "all_uri":"https://example.org/app", "text":"检查登录"},
+            "jump_text":"备用",
+            "jump_uri":"https://example.org/",
+            "jump_uri_2_config":{"web_uri":"javascript:invalid", "all_uri":"bilibili://im/chat/personal/42?from=notice"},
+            "jump_text_2":"联系",
+            "jump_uri_3_config":{"all_uri":"bilibili://unsupported"},
+            "jump_uri_3":"bilibili://video/123"
+        }).to_string());
+        let MessageBody::Service(notice) = body else {
+            panic!()
+        };
+        assert_eq!(notice.title, "登录操作通知");
+        assert_eq!(notice.text, "账号有新的登录操作");
+        assert_eq!(notice.details, [("设备".into(), "桌面客户端".into())]);
+        assert!(!notice.unavailable);
+        assert_eq!(
+            notice
+                .actions
+                .iter()
+                .map(|action| action.label.as_str())
+                .collect::<Vec<_>>(),
+            ["检查登录", "联系", "查看详情"]
+        );
+        assert!(matches!(&notice.actions[0].target, MessageTarget::Web(url) if url.path() == "/auth"));
+        assert_eq!(
+            notice.actions[1].target,
+            MessageTarget::Conversation(ConversationId::Direct(NonZeroU64::new(42).unwrap()))
+        );
+        assert!(matches!(
+            notice.actions[2].target,
+            MessageTarget::Content(LinkTarget::Video(_))
+        ));
+    }
+
+    #[test]
+    fn no_destination_is_distinct_from_an_invalid_action() {
+        for (url, invalid) in [
+            ("", false),
+            ("bilibili://im/chat/personal/0", true),
+            ("https://user@example.org/", true),
+            ("file:///tmp/test", true),
+        ] {
+            let MessageBody::Service(notice) =
+                service_notice(&json!({"text":"正文","jump_uri":url,"jump_text":"详情"}))
+            else {
+                panic!()
+            };
+            assert!(notice.actions.is_empty());
+            assert_eq!(notice.text, "正文");
+            assert_eq!(notice.unavailable, invalid);
+        }
+        assert!(matches!(
+            message_card(9, &json!({"url":"javascript:invalid"})),
+            MessageBody::Card { target: None, .. }
+        ));
+        assert!(matches!(
+            message_card(9, &json!({"jump_uri":"bilibili://im/group/assistant"})),
+            MessageBody::Card { target: Some(MessageTarget::FanGroupAssistant), .. }
+        ));
+    }
+
+    #[test]
+    fn private_system_prompts_decode_the_serialized_content_array() {
+        let text = "对方主动回复或关注你前，最多发送1条消息";
+        let parts = json!([{"text":text, "color_day":"#9499A0", "color_nig":"#9499A0"}]);
+        for encoded in [parts.clone(), Value::String(parts.to_string())] {
+            let raw = json!({"content":encoded}).to_string();
+            let body = message_body(18, 0, &raw);
+            assert!(matches!(body, MessageBody::System(_)));
+            assert_eq!(body.preview(), text);
+        }
+        for invalid in ["{", "[]", "null", r#"[{"text":" "}]"#] {
+            let raw = json!({"content":invalid}).to_string();
+            assert!(matches!(message_body(18, 0, &raw), MessageBody::Unsupported));
+        }
+    }
+
+    #[test]
+    fn chat_system_text_preserves_links_and_recall_takes_precedence() {
+        let raw = r#"[{"text":"进入 "},{"text":"助手","jump_url":"bilibili://im/group/assistant"},{"text":"帮助","jump_url":"bilibili://im/unknown"}]"#;
+        let body = message_body(18, 0, raw);
+        let MessageBody::System(parts) = &body else {
+            panic!()
+        };
+        assert!(matches!(
+            parts.as_slice(),
+            [
+                SystemNoticeSegment::Text(_),
+                SystemNoticeSegment::Link { target: MessageTarget::FanGroupAssistant, .. },
+                SystemNoticeSegment::Unavailable(_)
+            ]
+        ));
+        assert_eq!(body.preview(), "进入 助手帮助");
+        assert!(matches!(message_body(10, 1, raw), MessageBody::Recalled));
+    }
 
     #[test]
     fn album_share_uses_the_album_id_and_opens_as_an_album() {
@@ -780,10 +959,14 @@ mod tests {
             })
         );
 
-        let MessageBody::Card { url: Some(url), .. } = message_card(kind, &content) else {
+        let MessageBody::Card {
+            target: Some(MessageTarget::Content(LinkTarget::Page(url))),
+            ..
+        } = message_card(kind, &content)
+        else {
             panic!("expected a link to the album");
         };
-        assert_eq!(url, "https://t.bilibili.com/43?type=2");
-        assert_eq!(app_core::comments::Source::from_url(&url::Url::parse(&url).unwrap()), None);
+        assert_eq!(url.as_str(), "https://t.bilibili.com/43?type=2");
+        assert_eq!(app_core::comments::Source::from_url(&url), None);
     }
 }

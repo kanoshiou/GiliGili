@@ -16,7 +16,7 @@ use app_core::{
     RequestError,
     accounts::Purpose,
     comments::Emote,
-    messages::{MessagesClient, NoticeKind, UnreadCounts},
+    messages::{AssistantCursor, AssistantMessage, MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
     Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, ListState, ListAlignment,
@@ -51,12 +51,14 @@ const UNREAD_FRESHNESS: Duration = Duration::from_secs(30);
 
 pub enum MessageEvent {
     Open(String),
+    OpenContent(app_core::links::LinkTarget),
     SelectTab(MessageTab),
     UnreadChanged,
 }
 
 enum Screen {
     Inbox,
+    Assistant(Paged<AssistantMessage, AssistantCursor>),
     Notices(Notices),
     Contacts(Contacts),
 }
@@ -64,7 +66,7 @@ enum Screen {
 impl Screen {
     fn tab(&self) -> MessageTab {
         match self {
-            Self::Inbox => MessageTab::Inbox,
+            Self::Inbox | Self::Assistant(_) => MessageTab::Inbox,
             Self::Notices(page) => MessageTab::Notices(page.kind),
             Self::Contacts(page) => page.from_tab,
         }
@@ -160,6 +162,14 @@ impl MessageLayout {
         }
     }
 
+    fn chat_width(self) -> f32 {
+        if self.narrow() {
+            self.width
+        } else {
+            self.width - self.inbox_width()
+        }
+    }
+
     fn inbox_width_limit(self) -> f32 {
         (self.width - MIN_CHAT_WIDTH).clamp(MIN_INBOX_WIDTH, MAX_INBOX_WIDTH)
     }
@@ -185,6 +195,7 @@ pub struct MessagesView {
     #[cfg(target_os = "linux")]
     notification_poll: Option<Task<()>>,
     inbox: InboxState,
+    assistant_trigger: gpui_kit::FocusHandle,
     screen: Screen,
     notice_emotes: Option<BTreeMap<String, Emote>>,
     notice_emote_request: Option<Task<()>>,
@@ -227,6 +238,7 @@ impl MessagesView {
             #[cfg(target_os = "linux")]
             notification_poll: None,
             inbox: InboxState::default(),
+            assistant_trigger: cx.focus_handle().tab_stop(true),
             screen: Screen::Inbox,
             notice_emotes: None,
             notice_emote_request: None,
@@ -273,6 +285,7 @@ impl MessagesView {
                 self.load_inbox(true, cx);
                 self.load_history(true, cx);
             }
+            Screen::Assistant(_) => self.load_assistant(true, cx),
             Screen::Notices(_) => self.refresh_notices(cx),
             Screen::Contacts(_) => self.load_contacts(true, cx),
         }
@@ -330,7 +343,7 @@ impl MessagesView {
         if !matches!(self.client, Ok(Some(_))) {
             return;
         }
-        if self.inbox.needs_load() && matches!(self.screen, Screen::Inbox) {
+        if self.inbox.needs_load() && matches!(self.screen, Screen::Inbox | Screen::Assistant(_)) {
             self.load_inbox(true, cx);
         }
         if self.unread_request.is_none()
@@ -502,7 +515,8 @@ impl MessagesView {
         } else {
             tab
         };
-        if !matches!(self.screen, Screen::Contacts(_)) && self.screen.tab() == tab {
+        if !matches!(self.screen, Screen::Contacts(_) | Screen::Assistant(_)) && self.screen.tab() == tab
+        {
             return;
         }
         match tab {
@@ -525,6 +539,7 @@ impl MessagesView {
                 self.load_inbox(true, cx);
                 self.refresh_unread(cx);
             }
+            Screen::Assistant(_) => self.load_assistant(true, cx),
             Screen::Notices(_) => self.refresh_notices(cx),
             Screen::Contacts(_) => self.load_contacts(true, cx),
         }
@@ -572,11 +587,11 @@ impl MessagesView {
     }
 
     fn caption(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
-        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
+        ui::caption(self.palette).text_sm().child(text.into())
     }
 
     fn divider(&self) -> Div {
-        div().border_b_1().border_color(rgb(self.palette.border)).flex_none()
+        div().border_b_1().border_color(self.palette.panel_border()).flex_none()
     }
 
     fn scroll_panel(&self, id: &'static str, content: Div) -> Div {
@@ -591,7 +606,7 @@ impl MessagesView {
             .flex_none()
             .rounded_full()
             .overflow_hidden()
-            .bg(rgb(self.palette.hover))
+            .bg(self.palette.subtle_fill())
             .flex()
             .items_center()
             .justify_center()
@@ -643,6 +658,15 @@ impl Render for MessagesView {
         if matches!(self.screen, Screen::Inbox) {
             self.acknowledge_displayed_chat(cx);
         }
+        let tab_style = |button: Button, selected: bool| {
+            button
+                .selected(selected)
+                .when(selected && self.palette.has_wallpaper(), |tab| {
+                    tab.bg(self.palette.selection_fill())
+                        .text_color(rgb(self.palette.accent))
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+        };
         let private_count = self.unread_counts().map_or(0, |counts| counts.conversations);
         let tabs = div()
             .flex()
@@ -655,7 +679,9 @@ impl Render for MessagesView {
                         .label(count_label("私信", private_count))
                         .icon(IconName::MessagesSquare)
                         .ghost()
-                        .selected(matches!(self.screen, Screen::Inbox))
+                        .map(|tab| {
+                            tab_style(tab, matches!(self.screen, Screen::Inbox | Screen::Assistant(_)))
+                        })
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(MessageEvent::SelectTab(MessageTab::Inbox));
                         })),
@@ -672,7 +698,12 @@ impl Render for MessagesView {
                             .accessibility_label(count_label(kind.label(), count))
                             .icon(icon)
                             .ghost()
-                            .selected(matches!(&self.screen, Screen::Notices(page) if page.kind == kind))
+                            .map(|tab| {
+                                tab_style(
+                                    tab,
+                                    matches!(&self.screen, Screen::Notices(page) if page.kind == kind),
+                                )
+                            })
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(MessageEvent::SelectTab(MessageTab::Notices(kind)));
                             }))
@@ -693,9 +724,13 @@ impl Render for MessagesView {
                             .then(|| self.mark_group_read_button(cx))
                             .flatten(),
                     )
+                    .children(
+                        matches!(self.screen, Screen::Inbox | Screen::Assistant(_))
+                            .then(|| self.inbox_shortcuts(cx)),
+                    )
                     .child(
                         self.header_button("messages-contacts", "通讯录", IconName::Users)
-                            .selected(matches!(self.screen, Screen::Contacts(_)))
+                            .map(|tab| tab_style(tab, matches!(self.screen, Screen::Contacts(_))))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.open_contacts(None, view.screen.tab(), window, cx)
                             })),
@@ -713,7 +748,7 @@ impl Render for MessagesView {
                     }),
             );
         let body = match &self.screen {
-            Screen::Inbox => self.inbox_view(window, cx),
+            Screen::Inbox | Screen::Assistant(_) => self.inbox_view(window, cx),
             Screen::Notices(page) => self.notices_view(page, cx),
             Screen::Contacts(page) => self.contacts_view(page, cx),
         };
@@ -734,7 +769,7 @@ impl Render for MessagesView {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .bg(rgb(self.palette.surface))
+                    .bg(self.palette.control_fill())
                     .child(tabs)
                     .children(
                         matches!(self.screen, Screen::Inbox)

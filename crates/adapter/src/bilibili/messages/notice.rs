@@ -1,7 +1,7 @@
 use app_core::messages::MessagesSession;
 use app_core::messages::{
     LikeActor, LikeCursor, LikePage, NoticeActor, NoticeCursor, NoticeKind, NoticePage, NoticeSubject,
-    Notification, SystemNoticeSegment,
+    Notification, SystemNoticeSegment, MessageTarget,
 };
 
 use std::{collections::HashSet, num::NonZeroU64, sync::LazyLock};
@@ -18,6 +18,7 @@ use super::{
 use crate::bilibili::{image_url, links::LinkTarget};
 
 mod system;
+pub(super) use system::segment;
 
 const PAGE_SIZE: usize = 20;
 
@@ -346,19 +347,21 @@ struct WireNoticeContent {
 }
 
 impl WireNoticeContent {
-    fn subject(&self, url: Option<&str>) -> NoticeSubject {
+    fn subject(&self, target: Option<&MessageTarget>) -> NoticeSubject {
         let business = self.business.as_deref().unwrap_or_default();
         let kind = self.kind.as_ref().and_then(Value::as_str).unwrap_or_default();
         if business.contains("评论") || matches!(kind, "reply" | "comment") {
             return NoticeSubject::Comment;
         }
-        match url.and_then(LinkTarget::parse) {
-            Some(LinkTarget::VideoComment(_, _)) => NoticeSubject::Comment,
-            Some(LinkTarget::Page(url)) if url.path().starts_with("/opus/") => NoticeSubject::Dynamic,
+        match target {
+            Some(MessageTarget::Content(LinkTarget::VideoComment(_, _))) => NoticeSubject::Comment,
+            Some(MessageTarget::Content(LinkTarget::Page(url))) if url.path().starts_with("/opus/") => {
+                NoticeSubject::Dynamic
+            }
             _ if business.contains("动态") || matches!(kind, "dynamic" | "opus") => {
                 NoticeSubject::Dynamic
             }
-            Some(LinkTarget::Video(_)) => NoticeSubject::Video,
+            Some(MessageTarget::Content(LinkTarget::Video(_))) => NoticeSubject::Video,
             _ if business.contains("视频") || matches!(kind, "video" | "archive") => {
                 NoticeSubject::Video
             }
@@ -379,12 +382,12 @@ impl WireNotice {
                 avatar: actor.avatar.as_deref().and_then(image_url).map(Into::into),
             })
             .collect();
-        let url = notice
+        let target = notice
             .native_uri
-            .clone()
-            .and_then(notice_link)
-            .or_else(|| notice.uri.clone().and_then(notice_link));
-        let subject = notice.subject(url.as_deref());
+            .as_deref()
+            .and_then(MessageTarget::parse)
+            .or_else(|| notice.uri.as_deref().and_then(MessageTarget::parse));
+        let subject = notice.subject(target.as_ref());
         let (content, quoted_reply) = if matches!(kind, NoticeKind::Reply | NoticeKind::Mention) {
             let content = notice.source_content.unwrap_or_default();
             let title = notice
@@ -420,7 +423,7 @@ impl WireNotice {
                 .and_then(image_url)
                 .map(Into::into),
             system_segments: Vec::new(),
-            url,
+            target,
             timestamp: self
                 .reply_time
                 .or(self.at_time)
@@ -478,17 +481,14 @@ impl SystemNotice {
             content = web.to_owned();
         }
         let system_segments = system::segments(&content);
-        let url = (!system_segments
+        let target = (!system_segments
             .iter()
             .any(|segment| matches!(segment, SystemNoticeSegment::Link { .. })))
         .then(|| system_link(&content))
         .flatten();
         let content = system_segments
             .iter()
-            .map(|segment| match segment {
-                SystemNoticeSegment::Text(text) => text.as_str(),
-                SystemNoticeSegment::Link { label, .. } => label.as_str(),
-            })
+            .map(SystemNoticeSegment::text)
             .collect::<String>();
         Notification {
             kind: NoticeKind::System,
@@ -499,7 +499,7 @@ impl SystemNotice {
             quoted_reply: None,
             cover: None,
             system_segments,
-            url,
+            target,
             timestamp: self.time_at.unwrap_or_default(),
             likes: 0,
             muted: false,
@@ -510,7 +510,7 @@ impl SystemNotice {
     }
 }
 
-fn system_link(content: &str) -> Option<String> {
+fn system_link(content: &str) -> Option<MessageTarget> {
     #[expect(
         clippy::expect_used,
         reason = "the system notice link regex is a fixed valid pattern"
@@ -528,27 +528,22 @@ fn system_link(content: &str) -> Option<String> {
                 .trim_end_matches(['。', '，', '、', '！', '；', ')', ']'])
                 .replace("&amp;", "&");
             if link.starts_with("www.") {
-                return notice_link(format!("https://{link}"));
+                return MessageTarget::parse(&format!("https://{link}"));
             }
-            return notice_link(link);
+            return MessageTarget::parse(&link);
         }
         if let Some(video) = parts.get(2) {
             return video
                 .as_str()
                 .split_whitespace()
                 .find_map(|word| match LinkTarget::parse(word) {
-                    Some(LinkTarget::Video(link)) => Some(link.to_url().to_string()),
+                    Some(LinkTarget::Video(link)) => {
+                        Some(MessageTarget::Content(LinkTarget::Video(link)))
+                    }
                     _ => None,
                 });
         }
         let id: NonZeroU64 = parts.get(3)?.as_str().parse().ok()?;
-        Some(format!("https://www.bilibili.com/opus/{id}"))
+        MessageTarget::parse(&format!("https://www.bilibili.com/opus/{id}"))
     })
-}
-
-fn notice_link(link: String) -> Option<String> {
-    let parsed = url::Url::parse(&link).ok()?;
-    let supported = matches!(parsed.scheme(), "https" | "http")
-        || parsed.scheme() == "bilibili" && LinkTarget::parse(&link).is_some();
-    (supported && parsed.username().is_empty() && parsed.password().is_none()).then_some(link)
 }

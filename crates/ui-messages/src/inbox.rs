@@ -1,4 +1,6 @@
 mod render;
+mod assistant;
+mod text;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -11,7 +13,8 @@ use app_core::{
     comments::Emote,
     messages::{
         ChatSettings, Conversation, ConversationId, HistoryCursor, Inbox, InboxCursor, InboxEntry,
-        InboxMenu, Message, MessagesClient, Outgoing, ReadReceipt, ReportReason, SessionGroup,
+        InboxMenu, Message, MessageTarget, MessagesClient, Outgoing, ReadReceipt, ReportReason,
+        SessionGroup,
     },
 };
 use gpui_kit::{
@@ -22,12 +25,13 @@ use gpui_kit::{
 
 use ui_kit::ui::ConfirmAction;
 
-use super::{Load, MessagesView, Paged, input};
+use super::{Load, MessageEvent, MessageTab, MessagesView, Paged, Screen, input};
 
 pub(super) struct InboxState {
     group: SessionGroup,
     title: String,
     entries: Paged<InboxEntry, InboxCursor>,
+    shortcuts: Vec<Peer>,
     removed_through: HashMap<ConversationId, u64>,
     matches: Option<Vec<usize>>,
     filter: Option<(Entity<InputState>, Subscription)>,
@@ -44,6 +48,7 @@ impl Default for InboxState {
             group: SessionGroup::MAIN,
             title: "会话".into(),
             entries: Paged::default(),
+            shortcuts: Vec::new(),
             removed_through: HashMap::new(),
             matches: None,
             filter: None,
@@ -65,29 +70,61 @@ impl InboxState {
         self.request = None;
         self.matches = None;
         self.loaded = true;
-        self.entries.complete(
-            result.map(|mut page| {
-                if first_page {
-                    self.menu = Some(page.menu);
+        let result = result.map(|mut page| {
+            if first_page {
+                self.menu = Some(page.menu);
+            }
+            Self::filter_removed(&mut page.entries, &self.removed_through);
+            let mut seen: HashSet<_> = self
+                .entries
+                .items
+                .iter()
+                .filter_map(|entry| match entry {
+                    InboxEntry::Conversation(chat) => Some(chat.id),
+                    _ => None,
+                })
+                .collect();
+            page.entries.retain(|entry| match entry {
+                InboxEntry::Conversation(chat) => seen.insert(chat.id),
+                InboxEntry::Link {
+                    title,
+                    avatar,
+                    target: MessageTarget::Conversation(id),
+                    ..
+                } => {
+                    if !self.shortcuts.iter().any(|peer| peer.id == *id) {
+                        self.shortcuts.push(Peer {
+                            id: *id,
+                            name: title.clone(),
+                            avatar: avatar.clone(),
+                        });
+                    }
+                    false
                 }
-                Self::filter_removed(&mut page.entries, &self.removed_through);
-                (page.entries, page.next)
-            }),
-            false,
-        );
-        self.fill_chat_avatar();
+                InboxEntry::Link { target: MessageTarget::FanGroupAssistant, .. } => false,
+                _ => true,
+            });
+            self.shortcuts.retain(|peer| !seen.contains(&peer.id));
+            (page.entries, page.next)
+        });
+        self.entries.complete(result, false);
+        self.fill_chat_peer();
     }
 
-    fn fill_chat_avatar(&mut self) {
-        if let Some(chat) = self.chat.as_mut()
-            && chat.peer.avatar.is_none()
-        {
-            chat.peer.avatar = self.entries.items.iter().find_map(|entry| match entry {
-                InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
-                    conversation.avatar.clone()
-                }
-                _ => None,
-            });
+    fn fill_chat_peer(&mut self) {
+        let Some(chat) = self.chat.as_mut() else { return };
+        if let Some(peer) = self.entries.items.iter().find_map(|entry| match entry {
+            InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
+                Some(conversation)
+            }
+            _ => None,
+        }) {
+            if peer.avatar.is_some() {
+                chat.peer.avatar.clone_from(&peer.avatar);
+            }
+            if !peer.name.is_empty() && peer.name != peer.id.uid().to_string() {
+                chat.peer.name.clone_from(&peer.name);
+            }
         }
     }
 
@@ -175,7 +212,7 @@ enum ChatPane {
     Messages,
     Settings(Load<ChatSettings>),
     Report {
-        message: Option<Message>,
+        message: Option<Box<Message>>,
         reason: ReportReason,
         details: Entity<InputState>,
     },
@@ -188,6 +225,7 @@ struct Chat {
     receipt: Option<ReadReceipt>,
     history_emotes: BTreeMap<String, String>,
     deleted_messages: HashSet<NonZeroU64>,
+    expanded: HashSet<NonZeroU64>,
     pane: ChatPane,
     settings_request: Option<Task<()>>,
     composer: Entity<TextareaState>,
@@ -219,6 +257,7 @@ impl MessagesView {
         }
         let group = self.inbox.group;
         if reset {
+            self.inbox.shortcuts.clear();
             self.inbox.matches = None;
         }
         let cursor = self.inbox.entries.begin(reset);
@@ -236,11 +275,76 @@ impl MessagesView {
     }
 
     fn open_group(&mut self, group: SessionGroup, title: String, cx: &mut Context<Self>) {
+        self.change_screen(Screen::Inbox, cx);
+        if self.inbox.group != group {
+            self.inbox.filter = None;
+        }
         self.inbox.group = group;
         self.inbox.title = title;
         self.inbox.menu = None;
         self.inbox.chat = None;
         self.load_inbox(true, cx);
+    }
+
+    pub(super) fn open_target(
+        &mut self,
+        target: &MessageTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from_inbox = self.screen.tab() == MessageTab::Inbox;
+        match target {
+            MessageTarget::Conversation(id) => {
+                let peer = self
+                    .inbox
+                    .shortcuts
+                    .iter()
+                    .find(|peer| peer.id == *id)
+                    .cloned()
+                    .unwrap_or_else(|| Peer { id: *id, name: id.uid().to_string(), avatar: None });
+                self.open_chat(peer, window, cx);
+            }
+            MessageTarget::FanGroupAssistant => {
+                self.change_screen(Screen::Assistant(Paged::default()), cx);
+                if self.inbox.needs_load() {
+                    self.load_inbox(true, cx);
+                }
+                self.load_assistant(true, cx);
+            }
+            MessageTarget::Notices(kind) => {
+                return cx.emit(MessageEvent::SelectTab(MessageTab::Notices(*kind)));
+            }
+            MessageTarget::Content(link) => return cx.emit(MessageEvent::OpenContent(link.clone())),
+            MessageTarget::Web(url) => return cx.emit(MessageEvent::Open(url.to_string())),
+        }
+        if !from_inbox {
+            cx.emit(MessageEvent::SelectTab(MessageTab::Inbox));
+        }
+    }
+
+    pub(super) fn load_assistant(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let (Screen::Assistant(page), Ok(Some(client))) =
+            (&mut self.screen, self.client.as_ref().cloned())
+        else {
+            return;
+        };
+        if !reset && self.page_request.is_some() {
+            return;
+        }
+        let cursor = page.begin(reset);
+        self.page_request = Some(Self::fetch(
+            cx,
+            client,
+            move |client| client.assistant_messages(cursor.as_ref()),
+            |view, result, cx| {
+                view.page_request = None;
+                if let Screen::Assistant(page) = &mut view.screen {
+                    page.complete(result.map(|response| (response.messages, response.next)), false);
+                    cx.notify();
+                }
+            },
+        ));
+        cx.notify();
     }
 
     pub fn message_user(
@@ -287,6 +391,7 @@ impl MessagesView {
             receipt: None,
             history_emotes: BTreeMap::new(),
             deleted_messages: HashSet::new(),
+            expanded: HashSet::new(),
             pane: ChatPane::Messages,
             settings_request: None,
             composer,
@@ -297,7 +402,7 @@ impl MessagesView {
             emotes: None,
             emote_request: None,
         });
-        self.inbox.fill_chat_avatar();
+        self.inbox.fill_chat_peer();
         self.load_history(true, cx);
     }
 
@@ -657,6 +762,7 @@ impl MessagesView {
             move |view, _, _| {
                 if let Some(chat) = view.inbox.chat.as_mut().filter(|chat| chat.peer.id == id) {
                     chat.deleted_messages.insert(key);
+                    chat.expanded.remove(&key);
                     let mut position = 1;
                     chat.messages.items.retain(|message| {
                         if message.key == Some(key) {
@@ -698,7 +804,7 @@ impl MessagesView {
         if let Some(chat) = &mut self.inbox.chat {
             chat.settings_request = None;
             chat.pane = ChatPane::Report {
-                message,
+                message: message.map(Box::new),
                 reason: ReportReason::Spam,
                 details: input("补充说明", window, cx),
             };
@@ -726,7 +832,7 @@ impl MessagesView {
         self.run(
             window,
             cx,
-            move |client| client.report(id, message.as_ref(), reason, &details),
+            move |client| client.report(id, message.as_deref(), reason, &details),
             move |view, window, cx| {
                 if view.inbox.chat.as_ref().is_some_and(|chat| {
                     chat.peer.id == id && matches!(chat.pane, ChatPane::Report { .. })
@@ -778,6 +884,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn real_conversations_replace_shortcuts_across_pages_without_losing_metadata() {
+        let id = ConversationId::Direct(NonZeroU64::MIN);
+        let later = ConversationId::Direct(NonZeroU64::new(2).unwrap());
+        let shortcut = |target| InboxEntry::Link {
+            title: "快捷入口".into(),
+            preview: String::new(),
+            avatar: None,
+            unread: 0,
+            target,
+        };
+        let mut initial = page(&[(id, 123)]);
+        let InboxEntry::Conversation(chat) = &mut initial.entries[0] else {
+            panic!()
+        };
+        chat.pinned = true;
+        chat.unread = 3;
+        initial.entries.extend([
+            shortcut(MessageTarget::Conversation(id)),
+            shortcut(MessageTarget::FanGroupAssistant),
+            shortcut(MessageTarget::Conversation(later)),
+            shortcut(MessageTarget::Conversation(later)),
+        ]);
+        let mut state = InboxState::default();
+        state.complete_page(Ok(initial), true);
+        assert_eq!(state.entries.items.len(), 1);
+        assert_eq!(state.shortcuts.len(), 1);
+        assert_eq!(state.shortcuts[0].id, later);
+        state.complete_page(Ok(page(&[(id, 122), (later, 120)])), false);
+        assert!(state.shortcuts.is_empty());
+        assert_eq!(visible_conversations(&state), [(id, 123), (later, 120)]);
+        assert!(
+            matches!(&state.entries.items[0], InboxEntry::Conversation(chat) if chat.pinned && chat.unread == 3)
+        );
     }
 
     #[test]

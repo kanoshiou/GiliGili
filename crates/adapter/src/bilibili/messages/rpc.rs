@@ -1,4 +1,8 @@
-use std::io::{Read, Write};
+use std::{
+    io::{Read, Write},
+    num::NonZeroU64,
+};
+use app_core::messages::{AssistantCursor, AssistantMessage, AssistantPage, MessageBody, MessagesSession};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
@@ -19,7 +23,111 @@ const IM_INTERFACE: &str = "bilibili.im.interface.v1.ImInterface";
 const GRPC_GZIP_THRESHOLD: usize = 64;
 const REPLY_REQUIRED: i32 = 21_047;
 
+#[derive(Message)]
+struct AssistantRequest {
+    #[prost(uint64, tag = "1")]
+    client_seqno: u64,
+    #[prost(uint32, tag = "2")]
+    size: u32,
+}
+
+#[derive(Message)]
+struct AssistantResponse {
+    #[prost(message, repeated, tag = "1")]
+    messages: Vec<AssistantItem>,
+    #[prost(int32, tag = "2")]
+    has_more: i32,
+    #[prost(uint64, tag = "4")]
+    max_seqno: u64,
+}
+
+#[derive(Message)]
+struct AssistantItem {
+    #[prost(int32, tag = "5")]
+    kind: i32,
+    #[prost(string, tag = "6")]
+    content: String,
+    #[prost(uint64, tag = "7")]
+    sequence: u64,
+    #[prost(uint64, tag = "8")]
+    timestamp: u64,
+    #[prost(int32, tag = "12")]
+    status: i32,
+}
+
+impl AssistantItem {
+    fn into_message(self) -> AssistantMessage {
+        let body = match super::message_body(self.kind, self.status, &self.content) {
+            MessageBody::Unsupported => {
+                let label = match self.kind {
+                    201 => "应援团已解散",
+                    202 => "已加入应援团",
+                    203 => "成员退出应援团",
+                    204 => "管理员权限已取消",
+                    205 => "成员已被移出应援团",
+                    206 => "管理员已移出成员",
+                    207 => "已成为应援团管理员",
+                    208 => "应援团已创建",
+                    212 => "收到加入应援团的申请",
+                    213 => "加入应援团的申请已通过",
+                    _ => "应援团通知",
+                };
+                let content = serde_json::from_str(&self.content).unwrap_or_default();
+                let detail = super::value_text(&content, &["text", "content", "title", "group_name"]);
+                MessageBody::Text(
+                    detail.map_or_else(|| label.into(), |text| format!("{label} · {text}")),
+                )
+            }
+            body => body,
+        };
+        AssistantMessage { timestamp: self.timestamp, body }
+    }
+}
+
+impl AssistantResponse {
+    fn into_page(mut self, owner: NonZeroU64, after: u64) -> Result<AssistantPage, RequestError> {
+        let invalid = || RequestError::InvalidResponse("应援团助手返回的消息序号无效。".into());
+        self.messages.sort_by_key(|item| item.sequence);
+        let last = self.messages.last().map_or(0, |item| item.sequence);
+        if self.messages.first().is_some_and(|item| item.sequence == 0) || (last != 0 && last <= after) {
+            return Err(invalid());
+        }
+        self.messages.dedup_by_key(|item| item.sequence);
+        let next = if self.has_more != 0 {
+            let sequence = NonZeroU64::new(self.max_seqno)
+                .filter(|seq| last != 0 && seq.get() == last)
+                .ok_or_else(invalid)?;
+            Some(AssistantCursor { owner, sequence })
+        } else {
+            None
+        };
+        let messages = self
+            .messages
+            .into_iter()
+            .filter(|item| item.sequence > after)
+            .map(AssistantItem::into_message)
+            .collect();
+        Ok(AssistantPage { messages, next })
+    }
+}
+
 impl MessagesClient {
+    pub(super) fn fetch_assistant(
+        &self,
+        cursor: Option<&AssistantCursor>,
+    ) -> Result<AssistantPage, RequestError> {
+        if cursor.is_some_and(|cursor| cursor.owner != self.owner()) {
+            return Err(unavailable("这条分页记录属于其他账号。"));
+        }
+        let after = cursor.map_or(0, |cursor| cursor.sequence.get());
+        let response: AssistantResponse = self.im_rpc(
+            IM_INTERFACE,
+            "GroupAssisMsg",
+            AssistantRequest { client_seqno: after, size: 20 },
+        )?;
+        response.into_page(self.owner(), after)
+    }
+
     pub(super) fn send_album_share(
         &self,
         recipient: ConversationId,
@@ -235,6 +343,39 @@ struct SendResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_distinguishes_empty_results_and_nonadvancing_pages() {
+        let owner = NonZeroU64::MIN;
+        let empty = AssistantResponse::default().into_page(owner, 0).unwrap();
+        assert!(empty.messages.is_empty() && empty.next.is_none());
+        let item = |sequence| AssistantItem {
+            sequence,
+            kind: 10,
+            content: r#"{"title":"群通知","text":"欢迎"}"#.into(),
+            ..Default::default()
+        };
+        let response = || AssistantResponse {
+            messages: vec![item(12), item(10), item(11), item(11)],
+            max_seqno: 12,
+            has_more: 1,
+        };
+        let page = response().into_page(owner, 10).unwrap();
+        assert_eq!(page.messages.len(), 2);
+        assert!(matches!(&page.messages[0].body, MessageBody::Service(notice) if notice.text == "欢迎"));
+        let next = page.next.unwrap();
+        assert_eq!(next.owner, owner);
+        assert_eq!(next.sequence.get(), 12);
+        assert!(matches!(
+            response().into_page(owner, 12),
+            Err(RequestError::InvalidResponse(_))
+        ));
+        assert!(
+            AssistantResponse { has_more: 1, ..Default::default() }
+                .into_page(owner, 0)
+                .is_err()
+        );
+    }
 
     #[test]
     fn compressed_request_frame_carries_the_protobuf_body() {

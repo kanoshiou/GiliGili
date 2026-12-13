@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb,
+    px,
 };
 
 use ui_kit::ui;
@@ -212,7 +212,7 @@ impl MessagesView {
                     .items_center()
                     .gap_3()
                     .p_3()
-                    .bg(rgb(self.palette.surface))
+                    .bg(self.palette.surface_fill())
                     .children(draft.card.cover.as_ref().map(|cover| {
                         div()
                             .w(px(84.))
@@ -317,7 +317,7 @@ impl MessagesView {
                             .gap_3()
                             .p_2()
                             .rounded_md()
-                            .bg(rgb(view.palette.surface))
+                            .bg(view.palette.surface_fill())
                             .child(view.avatar(person.avatar.as_ref(), &person.name))
                             .child(
                                 div()

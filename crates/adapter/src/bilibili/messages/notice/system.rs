@@ -3,7 +3,17 @@ use std::sync::LazyLock;
 use app_core::messages::SystemNoticeSegment;
 use regex::Regex;
 
-use super::notice_link;
+use super::MessageTarget;
+
+pub(crate) fn segment(label: String, url: Option<&str>) -> SystemNoticeSegment {
+    let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return SystemNoticeSegment::Text(label);
+    };
+    match MessageTarget::parse(&url.replace("&amp;", "&")) {
+        Some(target) => SystemNoticeSegment::Link { label, target },
+        None => SystemNoticeSegment::Unavailable(label),
+    }
+}
 
 pub(super) fn segments(content: &str) -> Vec<SystemNoticeSegment> {
     #[expect(
@@ -24,16 +34,13 @@ pub(super) fn segments(content: &str) -> Vec<SystemNoticeSegment> {
         let Some(raw_url) = capture.get(2).or_else(|| capture.get(3)) else {
             continue;
         };
-        let Some(url) = notice_link(raw_url.as_str().trim().replace("&amp;", "&")) else {
-            continue;
-        };
         if label.is_empty() {
             continue;
         }
         if span.start() > position {
             segments.push(SystemNoticeSegment::Text(content[position..span.start()].to_owned()));
         }
-        segments.push(SystemNoticeSegment::Link { label: label.to_owned(), url });
+        segments.push(segment(label.to_owned(), Some(raw_url.as_str())));
         position = span.end();
     }
     if position < content.len() {
@@ -53,19 +60,21 @@ mod tests {
         );
         assert!(matches!(&parts[..], [
             SystemNoticeSegment::Text(first),
-            SystemNoticeSegment::Link { label, url },
+            SystemNoticeSegment::Link { label, target: MessageTarget::Web(url) },
             SystemNoticeSegment::Text(between),
-            SystemNoticeSegment::Link { label: second, url: destination },
+            SystemNoticeSegment::Link { label: second, target: MessageTarget::Web(destination) },
             SystemNoticeSegment::Text(last),
         ] if first == "请阅读" && label == "《社区公约》"
-            && url == "https://www.bilibili.com/p?a=1&b=2" && between == "，再"
-            && second == "查看详情>>" && destination == "https://www.bilibili.com/d" && last == "。"));
+            && url.as_str() == "https://www.bilibili.com/p?a=1&b=2" && between == "，再"
+            && second == "查看详情>>" && destination.as_str() == "https://www.bilibili.com/d" && last == "。"));
     }
 
     #[test]
-    fn leaves_malformed_or_unsupported_markup_as_text() {
+    fn keeps_unsupported_labels_inert_and_malformed_markup_as_text() {
         let content =
             r#"#{查看}{javascript:alert(1)} #{其他}{"https://example.com} https://example.com"#;
-        assert!(matches!(&segments(content)[..], [SystemNoticeSegment::Text(text)] if text == content));
+        assert!(
+            matches!(&segments(content)[..], [SystemNoticeSegment::Unavailable(label), SystemNoticeSegment::Text(text)] if label == "查看" && text.starts_with(" #{其他}"))
+        );
     }
 }
