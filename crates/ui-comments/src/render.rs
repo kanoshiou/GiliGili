@@ -1156,12 +1156,15 @@ impl CommentsView {
                     .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx))),
             )
             .when(long || row.folded, |bar| {
+                let (icon, label) = if expanded {
+                    ("chevron-up", "收起")
+                } else {
+                    ("chevron-down", "展开")
+                };
                 bar.child(
-                    self.row_button("expand-comment")
-                        .h_8()
-                        .px_2p5()
-                        .text_sm()
-                        .child(if expanded { "收起正文" } else { "展开正文" })
+                    self.action_icon("expand-comment", icon, label, false)
+                        .child(label)
+                        .aria_expanded(expanded)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if !view.expanded.remove(&id) {
                                 view.expanded.insert(id);
