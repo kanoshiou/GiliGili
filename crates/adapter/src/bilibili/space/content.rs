@@ -17,8 +17,8 @@ use crate::bilibili::{
 };
 
 use self::entries::{
-    ArticleCollectionEntry, ArticleEntry, AudioEntry, CourseEntry, DynamicEntry, FavoriteEntry,
-    OpusEntry, VideoEntry, article_collection, favorite, season, video,
+    ArticleCollectionEntry, ArticleEntry, AudioEntry, CourseEntry, FavoriteEntry, OpusEntry, VideoEntry,
+    article_collection, favorite, season, video,
 };
 
 const APP_PARAMS: [(&str, &str); 8] = [
@@ -49,14 +49,30 @@ impl SpaceClient {
         let offset = cursor.and_then(|cursor| cursor.offset.as_deref()).unwrap_or_default();
         let keyword = keyword.trim();
         match kind {
-            ContentKind::Dynamics => self.dynamics(uid, keyword, page, offset),
+            ContentKind::AllUploads => {
+                ContentPage::uploads(cursor, |kind, position| self.content(uid, kind, keyword, position))
+            }
+            ContentKind::Dynamics | ContentKind::Articles => {
+                if kind == ContentKind::Articles && keyword.is_empty() {
+                    return self.opus(&mid, page, offset);
+                }
+                let filter = if kind == ContentKind::Articles {
+                    app_core::dynamics::Source::TextAndImage
+                } else {
+                    app_core::dynamics::Source::User(uid)
+                };
+                let result = self.dynamics(uid, keyword, page, offset, filter)?;
+                Ok(ContentPage {
+                    items: result.items.into_iter().filter_map(entries::post_item).collect(),
+                    next: result.next.map(|offset| Cursor::next(page, Some(offset))),
+                })
+            }
             ContentKind::Videos if !keyword.is_empty() => self.search_videos(uid, keyword, page),
             ContentKind::Videos
             | ContentKind::ChargingVideos
             | ContentKind::Bangumi
             | ContentKind::Comics => self.native_archive(&mid, kind, page, offset),
             ContentKind::Collections => self.collections(&mid, page),
-            ContentKind::Articles => self.opus(&mid, page, offset),
             ContentKind::ArticleCollections => self.article_collections(&mid),
             ContentKind::Audio => {
                 let data: AudioPage = self.get(
@@ -306,16 +322,29 @@ impl SpaceClient {
         }
     }
 
-    fn dynamics(
+    pub(super) fn dynamics(
         &self,
         uid: NonZeroU64,
         keyword: &str,
         page: u64,
         offset: &str,
-    ) -> Result<ContentPage, RequestError> {
+        filter: app_core::dynamics::Source,
+    ) -> Result<app_core::dynamics::FeedPage, RequestError> {
+        let parse = |data: serde_json::Value, current: &str| {
+            if !data["items"].is_array() && data["load_next"] != true {
+                return Err(RequestError::InvalidResponse("动态列表缺少内容。".into()));
+            }
+            let mut result =
+                crate::bilibili::dynamics::read::response::feed_page(&data, Some(current), filter);
+            if data["load_next"] == true {
+                result.next = data["offset"].as_str().filter(|s| *s != current).map(str::to_owned);
+            }
+            result.next = result.next.filter(|s| !matches!(s.as_str(), "" | "-1"));
+            Ok(result)
+        };
         let referer = format!("{}/dynamic", LinkTarget::user_home(uid));
         if !keyword.is_empty() {
-            let data: OffsetPage<DynamicEntry> = self.get_for(
+            let data: serde_json::Value = self.get_for(
                 "/x/polymer/web-dynamic/v1/feed/space/search",
                 &referer,
                 &[
@@ -327,42 +356,28 @@ impl SpaceClient {
                     ("web_location", WEB_LOCATION),
                 ],
             )?;
-            return Ok(data.into_page(page, offset, DynamicEntry::into_item));
+            return parse(data, offset);
         }
 
-        let mut offset = offset.to_owned();
-        for _ in 0..3 {
-            let data: OffsetPage<DynamicEntry> = self.get_wbi(
-                "/x/polymer/web-dynamic/v1/feed/space",
-                &referer,
-                [
-                    ("host_mid", uid.to_string()),
-                    ("offset", offset.clone()),
-                    ("timezone_offset", "-480".into()),
-                    ("features", DYNAMIC_FEATURES.into()),
-                    ("platform", "web".into()),
-                    ("web_location", WEB_LOCATION.into()),
-                    ("dm_img_list", "[]".into()),
-                    ("dm_img_inter", r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#.into()),
-                    (
-                        "x-bili-device-req-json",
-                        r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#.into(),
-                    ),
-                ],
-            )?;
-            if data.load_next
-                && data.items.as_ref().is_none_or(Vec::is_empty)
-                && let Some(next) = data.next_offset(&offset)
-            {
-                offset = next.to_owned();
-                continue;
-            }
-            return Ok(data.into_page(page, &offset, DynamicEntry::into_item));
-        }
-        Ok(ContentPage {
-            items: Vec::new(),
-            next: Some(Cursor::next(page, Some(offset))),
-        })
+        let data: serde_json::Value = self.get_wbi(
+            "/x/polymer/web-dynamic/v1/feed/space",
+            &referer,
+            [
+                ("host_mid", uid.to_string()),
+                ("offset", offset.to_owned()),
+                ("timezone_offset", "-480".into()),
+                ("features", DYNAMIC_FEATURES.into()),
+                ("platform", "web".into()),
+                ("web_location", WEB_LOCATION.into()),
+                ("dm_img_list", "[]".into()),
+                ("dm_img_inter", r#"{"ds":[],"wh":[0,0,0],"of":[0,0,0]}"#.into()),
+                (
+                    "x-bili-device-req-json",
+                    r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#.into(),
+                ),
+            ],
+        )?;
+        parse(data, offset)
     }
 
     fn opus(&self, uid: &str, page: u64, offset: &str) -> Result<ContentPage, RequestError> {
@@ -552,9 +567,8 @@ fn content_from_favorites(data: FavoritePage, page: u64) -> ContentPage {
                 image: item.cover,
                 target: item.target.map_or(ItemTarget::None, ItemTarget::Link),
                 video_metadata: None,
-                dynamic_video: None,
+
                 article_id: None,
-                pictures: Vec::new(),
             })
             .collect(),
         page,

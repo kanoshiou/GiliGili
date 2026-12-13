@@ -9187,6 +9187,7 @@ dependencies = [
  "http",
  "ui-account",
  "ui-core",
+ "ui-dynamics",
  "ui-kit",
 ]
 

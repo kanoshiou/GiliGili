@@ -66,6 +66,8 @@ pub struct Reservation {
 
 #[derive(Clone)]
 pub struct Medal {
+    pub creator: Option<String>,
+    pub avatar: Option<String>,
     pub name: String,
     pub level: u32,
     pub user: Option<NonZeroU64>,

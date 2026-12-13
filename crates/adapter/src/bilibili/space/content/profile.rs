@@ -23,7 +23,7 @@ impl SpaceClient {
 
     pub fn mine_profile(&self) -> Result<Profile, RequestError> {
         let uid = self.auth()?.account().mid;
-        Ok(self.profile_data(uid)?.into_profile(uid, None))
+        self.profile(uid)
     }
 
     pub fn mine_dynamic_count(&self) -> Result<u64, RequestError> {
@@ -370,6 +370,7 @@ struct MedalWall {
 #[derive(Deserialize)]
 struct MedalEntry {
     target_name: Option<String>,
+    target_icon: Option<String>,
     uinfo_medal: Option<MedalInfo>,
 }
 
@@ -405,8 +406,30 @@ fn medal_from_entry(entry: MedalEntry) -> Option<Medal> {
         return None;
     }
     Some(Medal {
-        name: medal.name.or(entry.target_name)?,
+        creator: entry.target_name.filter(|s| !s.trim().is_empty()),
+        avatar: image(entry.target_icon),
+        name: medal.name?,
         level: medal.level.unwrap_or_default(),
         user: medal.ruid.as_ref().and_then(Number::get),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn medal_keeps_creator_separate_from_badge() {
+        let entry = serde_json::from_value(serde_json::json!({
+            "target_name":"主播", "target_icon":"https://i0.hdslb.com/test.jpg",
+            "uinfo_medal":{"name":"粉丝牌","level":12,"ruid":42,"is_light":1}
+        }))
+        .unwrap();
+        let medal = medal_from_entry(entry).unwrap();
+        assert_eq!(medal.name, "粉丝牌");
+        assert_eq!(medal.level, 12);
+        assert_eq!(medal.user, NonZeroU64::new(42));
+        assert_eq!(medal.creator.as_deref(), Some("主播"));
+        assert!(medal.avatar.is_some());
+    }
 }

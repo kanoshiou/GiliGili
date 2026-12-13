@@ -4,13 +4,7 @@ use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::bilibili::{
-    Origin,
-    comments::Picture,
-    dynamics::read::response::number,
-    image_url,
-    links::{Bvid, VideoId, VideoLink},
-};
+use crate::bilibili::{Origin, dynamics::read::response::number};
 
 use super::{CollectionId, ContentItem, ItemTarget, LinkTarget, VideoMetadata};
 
@@ -33,8 +27,6 @@ fn item(
         image: image(cover),
         target,
         video_metadata: None,
-        dynamic_video: None,
-        pictures: Vec::new(),
     }
 }
 
@@ -68,6 +60,12 @@ impl Number {
 
 #[derive(Deserialize)]
 pub(super) struct VideoEntry {
+    #[serde(default)]
+    owner: Value,
+    #[serde(default)]
+    author: Value,
+    #[serde(default)]
+    name: Value,
     title: Option<String>,
     description: Option<String>,
     desc: Option<String>,
@@ -128,6 +126,12 @@ impl VideoEntry {
 pub(super) fn video(entry: VideoEntry) -> ContentItem {
     let link = entry.video_link();
     let metadata = video_metadata(
+        [&entry.owner["name"], &entry.author["name"], &entry.author, &entry.name]
+            .into_iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .map(str::to_owned),
         number(&entry.duration),
         number(&entry.stat["view"]).or_else(|| number(&entry.play)),
         published_at(number(&entry.pubdate)).or_else(|| published_at(number(&entry.ctime))),
@@ -143,6 +147,7 @@ pub(super) fn published_at(seconds: Option<u64>) -> Option<chrono::DateTime<chro
 }
 
 pub(super) fn video_metadata(
+    creator: Option<String>,
     seconds: Option<u64>,
     views: Option<u64>,
     published_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -150,11 +155,8 @@ pub(super) fn video_metadata(
     let duration = seconds
         .and_then(NonZeroU64::new)
         .map(|seconds| Duration::from_secs(seconds.get()));
-    (duration.is_some() || views.is_some() || published_at.is_some()).then_some(VideoMetadata {
-        duration,
-        views,
-        published_at,
-    })
+    (creator.is_some() || duration.is_some() || views.is_some() || published_at.is_some())
+        .then_some(VideoMetadata { creator, duration, views, published_at })
 }
 
 pub(super) fn season(entry: VideoEntry) -> ContentItem {
@@ -340,6 +342,10 @@ impl CourseEntry {
 #[derive(Deserialize)]
 pub(super) struct OpusEntry {
     opus_id: Option<Number>,
+    #[serde(default)]
+    pub_ts: Value,
+    #[serde(default)]
+    stat: Value,
     jump_url: Option<String>,
     content: Option<String>,
     cover: Option<OpusImage>,
@@ -359,212 +365,46 @@ impl OpusEntry {
                 .map(|id| web_page(Origin::Web, "opus/", id))
         });
         let (title, description) = text_preview(self.content);
+        let date = published_at(number(&self.pub_ts))
+            .map(|date| date.with_timezone(&chrono::Local).format("%Y年%-m月%-d日").to_string());
+        let likes = number(&self.stat["like"]).map(|likes| format!("{likes} 赞"));
+        let details = [date, likes, description]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
         item(
             Some(title.unwrap_or_else(|| "图文".into())),
-            description,
+            Some(details),
             self.cover.and_then(|cover| cover.url),
             target(link),
         )
     }
 }
 
-#[derive(Deserialize)]
-pub(super) struct DynamicEntry {
-    id_str: Option<Number>,
-    modules: Option<DynamicModules>,
-    orig: Option<Box<DynamicEntry>>,
-}
-
-#[derive(Deserialize)]
-struct DynamicModules {
-    module_author: Option<DynamicAuthor>,
-    module_dynamic: Option<DynamicBody>,
-}
-
-#[derive(Deserialize)]
-struct DynamicAuthor {
-    pub_time: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DynamicBody {
-    desc: Option<DynamicText>,
-    major: Option<DynamicMajor>,
-}
-
-#[derive(Deserialize)]
-struct DynamicText {
-    text: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct DynamicMajor {
-    archive: Option<DynamicCard>,
-    ugc_season: Option<DynamicCard>,
-    article: Option<DynamicCard>,
-    pgc: Option<DynamicCard>,
-    music: Option<DynamicCard>,
-    live: Option<DynamicCard>,
-    common: Option<DynamicCard>,
-    opus: Option<DynamicOpus>,
-    draw: Option<DynamicDraw>,
-}
-
-#[derive(Deserialize)]
-struct DynamicCard {
-    aid: Option<Number>,
-    bvid: Option<String>,
-    jump_url: Option<String>,
-    title: Option<String>,
-    desc: Option<String>,
-    cover: Option<String>,
-    covers: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-struct DynamicOpus {
-    title: Option<String>,
-    summary: Option<DynamicText>,
-    pics: Option<Vec<DynamicPicture>>,
-}
-
-#[derive(Deserialize)]
-struct DynamicDraw {
-    items: Option<Vec<DynamicPicture>>,
-}
-
-#[derive(Deserialize)]
-struct DynamicPicture {
-    url: Option<String>,
-    src: Option<String>,
-    live_url: Option<String>,
-    live_video_url: Option<String>,
-    width: Option<Number>,
-    height: Option<Number>,
-}
-
-impl DynamicEntry {
-    pub(super) fn into_item(self) -> ContentItem {
-        let link = self
-            .id_str
-            .as_ref()
-            .and_then(Number::get)
-            .map(|id| web_page(Origin::Web, "opus/", id));
-        let original = self.orig.map(|original| original.into_item());
-        let (published, body) = self.modules.map_or((None, None), |modules| {
-            (
-                modules.module_author.and_then(|author| author.pub_time),
-                modules.module_dynamic,
-            )
-        });
-        let (desc, major) =
-            body.map_or((None, None), |body| (body.desc.and_then(|desc| desc.text), body.major));
-        let video = major
-            .as_ref()
-            .and_then(|major| major.archive.as_ref().or(major.ugc_season.as_ref()))
-            .and_then(DynamicCard::video);
-        let photos = major.as_ref().map_or_else(Vec::new, DynamicMajor::pictures);
-        let (title, detail, cover) = major.map_or((None, None, None), DynamicMajor::fields);
-        let (title, description) = if title.as_deref().is_some_and(|title| !title.is_empty()) {
-            (title, desc.or(detail))
-        } else {
-            text_preview(desc.or(detail))
-        };
-        let description = [published, description]
-            .into_iter()
-            .flatten()
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let (original_title, original_cover, original_video, original_photos) = original
-            .map_or((None, None, None, Vec::new()), |item| {
-                (Some(item.title), item.image, item.dynamic_video, item.pictures)
-            });
-        let mut entry = item(
-            title.or(original_title).or_else(|| Some("动态".into())),
-            Some(description),
-            cover.or(original_cover),
-            target(link),
-        );
-        entry.dynamic_video = video.or(original_video);
-        entry.pictures = if photos.is_empty() {
-            original_photos
-        } else {
-            photos
-        };
-        entry
-    }
-}
-
-impl DynamicCard {
-    fn video(&self) -> Option<VideoId> {
-        self.bvid
-            .as_deref()
-            .and_then(Bvid::parse)
-            .map(VideoId::Bv)
-            .or_else(|| self.aid.as_ref().and_then(Number::get).map(VideoId::Av))
-            .or_else(|| self.jump_url.as_deref().and_then(VideoLink::parse).map(|link| link.id))
-    }
-}
-
-impl DynamicMajor {
-    fn pictures(&self) -> Vec<Picture> {
-        self.opus
-            .as_ref()
-            .and_then(|opus| opus.pics.as_ref())
-            .or_else(|| self.draw.as_ref()?.items.as_ref())
-            .into_iter()
-            .flatten()
-            .filter_map(|picture| {
-                Some(Picture {
-                    url: image_url(picture.url.as_deref().or(picture.src.as_deref())?)?.into(),
-                    motion: picture
-                        .live_url
-                        .as_deref()
-                        .or(picture.live_video_url.as_deref())
-                        .and_then(image_url),
-                    width: picture
-                        .width
-                        .as_ref()
-                        .and_then(Number::get)
-                        .and_then(|width| width.get().try_into().ok())
-                        .unwrap_or_default(),
-                    height: picture
-                        .height
-                        .as_ref()
-                        .and_then(Number::get)
-                        .and_then(|height| height.get().try_into().ok())
-                        .unwrap_or_default(),
-                })
-            })
-            .collect()
-    }
-
-    fn fields(self) -> (Option<String>, Option<String>, Option<String>) {
-        if let Some(card) = self
-            .archive
-            .or(self.ugc_season)
-            .or(self.article)
-            .or(self.pgc)
-            .or(self.music)
-            .or(self.live)
-            .or(self.common)
-        {
-            return (card.title, card.desc, card.cover.or_else(|| card.covers?.into_iter().next()));
-        }
-        if let Some(opus) = self.opus {
-            return (
-                opus.title,
-                opus.summary.and_then(|summary| summary.text),
-                first_picture(opus.pics),
-            );
-        }
-        (None, None, first_picture(self.draw.and_then(|draw| draw.items)))
-    }
-}
-
-fn first_picture(pictures: Option<Vec<DynamicPicture>>) -> Option<String> {
-    pictures?.into_iter().find_map(|picture| picture.url.or(picture.src))
+pub(super) fn post_item(entry: app_core::dynamics::FeedItem) -> Option<ContentItem> {
+    let app_core::dynamics::FeedItem::Post(post) = entry else {
+        return None;
+    };
+    let body = post.body.iter().map(|segment| segment.text()).collect::<String>();
+    let (title, _) = text_preview(Some(if post.title.is_empty() { body } else { post.title }));
+    let cover = post
+        .pictures
+        .first()
+        .map(|picture| picture.url.to_string())
+        .or(post.media.and_then(|media| media.cover));
+    let stats = format!("{} 赞", post.stats.likes);
+    let details = if post.published.is_empty() {
+        stats
+    } else {
+        format!("{} · {stats}", post.published)
+    };
+    Some(item(
+        title,
+        Some(details),
+        cover,
+        target(Some(LinkTarget::Page(post.id.url()))),
+    ))
 }
 
 fn text_preview(text: Option<String>) -> (Option<String>, Option<String>) {
@@ -595,6 +435,20 @@ mod tests {
             let entry = serde_json::from_value(serde_json::json!({"newest_ep_index": value})).unwrap();
             assert_eq!(season(entry).description, expected);
         }
+    }
+
+    #[test]
+    fn creator_is_independent_of_video_description() {
+        for data in [
+            serde_json::json!({"owner": {"name": "作者"}, "desc": "简介"}),
+            serde_json::json!({"author": "作者"}),
+            serde_json::json!({"name": "作者"}),
+        ] {
+            let item = video(serde_json::from_value(data).unwrap());
+            assert_eq!(item.video_metadata.unwrap().creator.as_deref(), Some("作者"));
+        }
+        let item = video(serde_json::from_value(serde_json::json!({"desc": "简介"})).unwrap());
+        assert!(item.video_metadata.is_none());
     }
 
     #[test]

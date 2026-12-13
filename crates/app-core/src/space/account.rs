@@ -54,6 +54,10 @@ impl CoinBalance {
         (value.is_finite() && value >= 0.).then_some(Self(value))
     }
 
+    pub fn is_zero(self) -> bool {
+        self.0 == 0.
+    }
+
     pub fn covers(self, amount: crate::video::CoinAmount) -> bool {
         self.0 >= f64::from(amount.count())
     }

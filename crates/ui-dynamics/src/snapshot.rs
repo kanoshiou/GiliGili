@@ -1,5 +1,6 @@
 use std::{
     cell::OnceCell,
+    collections::HashMap,
     num::NonZeroU64,
     ops::{Deref, Range},
     rc::Rc,
@@ -179,7 +180,57 @@ pub(super) enum TextAction {
     Link(Url),
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the emote pattern is a fixed regular expression"
+)]
+static EMOTES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\[\]\r\n]+\]").expect("emote token"));
+
+pub fn has_emote_token(text: &str) -> bool {
+    EMOTES.is_match(text)
+}
+
 impl BodyPlan {
+    pub(super) fn upload(title: &str, emotes: Option<&HashMap<String, String>>) -> Self {
+        let mut text = String::with_capacity(title.len());
+        let mut spans = Vec::new();
+        let mut end = 0;
+        for range in topic_ranges(title) {
+            text.push_str(&title[end..range.start]);
+            if range.start > 0 {
+                text.push('\u{200b}');
+            }
+            let start = text.len();
+            for ch in title[range.clone()].chars() {
+                if text.len() > start {
+                    text.push('\u{2060}');
+                }
+                text.push(ch);
+            }
+            spans.push(Span {
+                range: start..text.len(),
+                kind: SpanKind::Accent(None),
+            });
+            end = range.end;
+        }
+        text.push_str(&title[end..]);
+        if let Some(emotes) = emotes {
+            for token in EMOTES.find_iter(&text) {
+                if let Some(url) = emotes.get(token.as_str()) {
+                    spans.push(Span {
+                        range: token.range(),
+                        kind: SpanKind::Emoji {
+                            token: token.as_str().into(),
+                            url: Some(url.clone()),
+                        },
+                    });
+                }
+            }
+            spans.sort_by_key(|span| span.range.start);
+        }
+        Self { text: text.into(), spans, long: false }
+    }
+
     pub(super) fn new(segments: &[Segment], topic: Option<&Topic>) -> Self {
         let mut text = String::new();
         let mut spans = Vec::new();
@@ -226,6 +277,15 @@ impl BodyPlan {
 )]
 static TOPICS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic"));
+
+pub fn topic_ranges(text: &str) -> impl Iterator<Item = Range<usize>> {
+    plain_actions(text, None)
+        .into_iter()
+        .filter_map(move |(range, action)| {
+            (matches!(action, TextAction::Search(_)) && text[range.clone()].ends_with('#'))
+                .then_some(range)
+        })
+}
 
 fn plain_actions(plain: &str, topic: Option<&Topic>) -> Vec<(Range<usize>, TextAction)> {
     let topics = |range: Range<usize>| {

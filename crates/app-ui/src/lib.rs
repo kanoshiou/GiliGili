@@ -933,7 +933,6 @@ impl MainView {
                 return;
             }
             match event {
-                DynamicsEvent::Open(screen) => view.open_dynamics(screen.clone(), window, cx),
                 DynamicsEvent::SelectFeed(tab) => {
                     let subpage = Subpage::Dynamics(*tab);
                     if view.history.subpage().as_ref() == Some(&subpage) {
@@ -942,21 +941,7 @@ impl MainView {
                         view.open_subpage(subpage, window, cx);
                     }
                 }
-                DynamicsEvent::SignIn => {
-                    view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
-                }
-                DynamicsEvent::User(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
-                DynamicsEvent::Search(query) => {
-                    view.navigate(Destination::Search, window, cx);
-                    if let Some(search) = view.current_search() {
-                        search.update(cx, |search, cx| search.search_text(query, window, cx));
-                    }
-                }
-                DynamicsEvent::Link(url) => {
-                    view.open_content_url(url.as_str(), window, cx)
-                }
-                DynamicsEvent::Share(card) => view.share_message(card.clone(), window, cx),
-                DynamicsEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
+                _ => view.handle_dynamic(event,window,cx),
             }
         });
         let toolbar = cx.observe_in(&dynamics, window, |view, dynamics, _, cx| {
@@ -967,6 +952,26 @@ impl MainView {
         Route::Dynamics {
             view: dynamics,
             _subscriptions: Rc::new([events, toolbar]),
+        }
+    }
+
+    fn handle_dynamic(&mut self, event: &DynamicsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            DynamicsEvent::Open(screen) => self.open_dynamics(screen.clone(), window, cx),
+            DynamicsEvent::SelectFeed(_) => {}
+            DynamicsEvent::SignIn => {
+                self.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
+            }
+            DynamicsEvent::User(uid) => self.open_space(SpaceLink::home(*uid), window, cx),
+            DynamicsEvent::Search(query) => {
+                self.navigate(Destination::Search, window, cx);
+                if let Some(search) = self.current_search() {
+                    search.update(cx, |search, cx| search.search_text(query, window, cx));
+                }
+            }
+            DynamicsEvent::Link(url) => self.open_content_url(url.as_str(), window, cx),
+            DynamicsEvent::Share(card) => self.share_message(card.clone(), window, cx),
+            DynamicsEvent::Playlist(playback) => self.open_list_playback(playback, window, cx),
         }
     }
 
@@ -985,9 +990,9 @@ impl MainView {
     ) -> (Entity<SpaceView>, Subscription) {
         let space = cx.new(|cx| {
             if let Some(accounts) = mine {
-                SpaceView::for_mine(link, accounts, window, cx)
+                SpaceView::for_mine(link, accounts, composer_chrome, window, cx)
             } else {
-                SpaceView::new(link, window, cx)
+                SpaceView::new(link, composer_chrome, window, cx)
             }
         });
         let events = cx.subscribe_in(&space, window, |view, space, event: &SpaceEvent, window, cx| {
@@ -999,6 +1004,7 @@ impl MainView {
                 return;
             }
             match event {
+                SpaceEvent::Dynamic(event) => view.handle_dynamic(event, window, cx),
                 SpaceEvent::SignIn => {
                     view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }

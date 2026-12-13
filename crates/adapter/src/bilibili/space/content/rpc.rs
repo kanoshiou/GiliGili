@@ -116,12 +116,11 @@ impl ArchiveSearchEntry {
             image: image(Some(archive.cover)),
             target: link.map_or(ItemTarget::None, ItemTarget::Link),
             video_metadata: video_metadata(
+                None,
                 archive.duration.and_then(|seconds| seconds.try_into().ok()),
                 archive.stat.and_then(|stat| stat.views.try_into().ok()),
                 published_at(archive.pubdate.and_then(|seconds| seconds.try_into().ok())),
             ),
-            dynamic_video: None,
-            pictures: Vec::new(),
         })
     }
 }

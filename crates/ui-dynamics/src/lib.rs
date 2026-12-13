@@ -4,6 +4,8 @@ pub mod compose;
 mod feed;
 mod render;
 mod snapshot;
+pub use render::upload_title;
+pub use snapshot::{has_emote_token, topic_ranges};
 mod viewport;
 
 use std::{
@@ -90,6 +92,7 @@ pub enum Screen {
     FoldedTopic { topic: Topic, sort: Option<i32> },
 }
 
+#[derive(Clone)]
 pub enum DynamicsEvent {
     Open(Screen),
     SelectFeed(FeedTab),
@@ -336,6 +339,7 @@ impl FeedRows {
 }
 
 struct Listing {
+    pages: u64,
     source: Source,
     posts: Paged<FeedRows>,
     empty_pages: usize,
@@ -349,6 +353,7 @@ impl Listing {
     fn new(source: Source) -> Self {
         Self {
             source,
+            pages: 0,
             posts: Paged::default(),
             empty_pages: 0,
             sorts: Vec::new(),
@@ -371,13 +376,17 @@ impl Listing {
         let Some(items) = self.posts.finish(result, offset) else {
             return;
         };
+        self.pages = if offset.is_none() { 1 } else { self.pages + 1 };
         if offset.is_none() {
             self.posts.rows.clear();
             self.viewport.invalidate();
         }
         let previous = self.posts.rows.len();
         self.posts.rows.extend(items);
-        if matches!(self.source, Source::TextAndImage | Source::Forward) {
+        if matches!(
+            self.source,
+            Source::TextAndImage | Source::Forward | Source::Video | Source::User(_)
+        ) {
             if offset.is_none() || self.pagination_paused() {
                 self.empty_pages = 0;
             }
@@ -527,6 +536,7 @@ struct DynamicsRevision(u64);
 impl Global for DynamicsRevision {}
 
 pub struct DynamicsView {
+    space: Option<(FeedTab, String)>,
     body: Body,
     api: Application,
     reader: Result<Reader, RequestError>,
@@ -639,6 +649,7 @@ impl DynamicsView {
         let scroll = ScrollHandle::new();
         Self {
             body,
+            space: None,
             api,
             reader,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
@@ -1021,6 +1032,13 @@ impl DynamicsView {
         }
         let api = self.api.clone();
         let cookie = self.cookie();
+        let space = match (&self.body, &self.space) {
+            (Body::User(person, listing), Some((_, keyword))) => {
+                Some((person.id, keyword.clone(), if append { listing.pages + 1 } else { 1 }))
+            }
+            _ => None,
+        };
+        let viewer = self.reader.as_ref().ok().and_then(Reader::uid);
         let Some(listing) = self.body.listing_mut() else {
             return;
         };
@@ -1036,6 +1054,15 @@ impl DynamicsView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    if let Some((uid, keyword, page)) = space {
+                        let client = api.space_client()?;
+                        if client.uid() != viewer {
+                            return Err(RequestError::Unavailable(
+                                "主账号已切换，请重新打开用户空间。".into(),
+                            ));
+                        }
+                        return client.dynamic_posts(uid, &keyword, page, cursor.as_deref(), source);
+                    }
                     api.dynamic_feed()
                         .dynamic_feed(source, cursor.as_deref(), cookie.as_ref())
                 })
@@ -1055,6 +1082,29 @@ impl DynamicsView {
             self.scroll.set_offset(Default::default());
         }
         cx.notify();
+    }
+
+    pub fn space_keyword(&self) -> &str {
+        self.space.as_ref().map_or("", |(_, keyword)| keyword.as_str())
+    }
+
+    pub fn space_filter(&self) -> Option<FeedTab> {
+        self.space.as_ref().map(|(tab, _)| *tab)
+    }
+
+    pub fn set_space_filter(&mut self, tab: FeedTab, keyword: String, cx: &mut Context<Self>) {
+        let Body::User(person, listing) = &mut self.body else {
+            return;
+        };
+        self.space = Some((tab, keyword));
+        *listing = Listing::new(if tab == FeedTab::All {
+            Source::User(person.id)
+        } else {
+            tab.source()
+        });
+        self.comments = None;
+        self.refresh_local_blocks(cx);
+        self.refresh(cx);
     }
 
     pub fn feed_tab(&self) -> Option<FeedTab> {

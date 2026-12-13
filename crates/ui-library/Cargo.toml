@@ -15,6 +15,7 @@ gpui-kit.workspace = true
 http.workspace = true
 ui-account.workspace = true
 ui-core.workspace = true
+ui-dynamics.workspace = true
 ui-kit.workspace = true
 
 [dev-dependencies]

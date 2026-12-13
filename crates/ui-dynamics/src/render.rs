@@ -1,4 +1,5 @@
 mod body;
+pub use body::upload_title;
 mod card;
 mod followed;
 mod panel;
@@ -131,9 +132,11 @@ impl Render for DynamicsView {
             .min_h_0()
             .size_full()
             .relative()
-            .children(palette.reading_surface().map(|fill| {
-                div().absolute().inset_0().w_full().max_w(max_width).mx_auto().bg(fill)
-            }))
+            .children(
+                palette
+                    .reading_surface()
+                    .map(|fill| div().absolute().inset_0().w_full().max_w(max_width).mx_auto().bg(fill)),
+            )
             .children((header.is_some() || self.notice.is_some()).then(|| {
                 div()
                     .w_full()
@@ -217,6 +220,7 @@ impl Render for DynamicsView {
 const AVATAR_SIZE: f32 = 36.;
 const AUTHOR_GAP: f32 = 12.;
 const DETAIL_GUTTER: f32 = 16.;
+const SPACE_CARD_PADDING: f32 = 14.;
 const FEED_PADDING: f32 = 17.;
 const INLINE_COMMENTS_PADDING: f32 = 10.5;
 
@@ -254,7 +258,12 @@ impl DynamicsView {
             };
             padding + AVATAR_SIZE + AUTHOR_GAP
         };
-        (self.reading_width() - inset * self.scale).max(1.)
+        let card_inset = if !detail && self.space.is_some() {
+            2. * (SPACE_CARD_PADDING * self.scale + 1.)
+        } else {
+            0.
+        };
+        (self.reading_width() - inset * self.scale - card_inset).max(1.)
     }
 
     pub(super) fn comments_width(&self) -> f32 {
@@ -388,6 +397,7 @@ impl DynamicsView {
         let row = flow().justify_between();
         Some(match &self.body {
             Body::Feed(_) | Body::Topics { .. } => return None,
+            Body::User(..) if self.space.is_some() => return None,
             Body::User(person, listing) => {
                 let own = self.signed_in().is_some_and(|writer| writer.uid() == person.id);
                 row.child(heading(if own {
@@ -736,7 +746,15 @@ impl DynamicsView {
                         match row {
                             FeedRow::Post(post) => view
                                 .post_card(post, false, cx)
-                                .when(index < count, |row| {
+                                .when(view.space.is_some(), |row| {
+                                    row.rounded_lg()
+                                        .border_1()
+                                        .border_color(view.palette.panel_border())
+                                        .bg(view.palette.surface_fill())
+                                        .px(ui::rem(SPACE_CARD_PADDING))
+                                        .mb_3()
+                                })
+                                .when(view.space.is_none() && index < count, |row| {
                                     row.border_b_1().border_color(view.palette.panel_border())
                                 })
                                 .into_any_element(),
@@ -838,6 +856,10 @@ impl DynamicsView {
                 empty && state.loaded && !loading && state.error.is_none() && state.next.is_none(),
                 |body| {
                     let title = match listing.source {
+                        _ if self.space.as_ref().is_some_and(|(_, keyword)| !keyword.is_empty()) => {
+                            "没有匹配的动态"
+                        }
+                        Source::Video => "暂无视频动态",
                         Source::TextAndImage => "暂无图文动态",
                         Source::Forward => "暂无转发动态",
                         Source::Pgc => "暂无追番或追剧更新",

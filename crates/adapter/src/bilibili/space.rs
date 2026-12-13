@@ -1,4 +1,3 @@
-use app_core::feed::FeedActions;
 pub mod account;
 pub mod content;
 pub mod relations;
@@ -25,7 +24,6 @@ use super::{
     API, Api, Envelope, RequestError, SITE,
     accounts::{Buvid, Session},
     api_error, http_error,
-    links::VideoId,
     signing::sign_app_query,
 };
 use crate::bilibili::network::ResponseRead;
@@ -204,6 +202,16 @@ impl SpaceSession for SpaceClient {
         Self::edit_connections(self, owner, edit, targets)
     }
 
+    fn dynamic_posts(
+        &self,
+        uid: NonZeroU64,
+        keyword: &str,
+        page: u64,
+        offset: Option<&str>,
+        filter: app_core::dynamics::Source,
+    ) -> Result<app_core::dynamics::FeedPage, RequestError> {
+        self.dynamics(uid, keyword, page, offset.unwrap_or_default(), filter)
+    }
     fn content(
         &self,
         uid: NonZeroU64,
@@ -250,10 +258,5 @@ impl SpaceSession for SpaceClient {
 
     fn uid(&self) -> Option<NonZeroU64> {
         self.session.as_ref().map(|session| session.account().mid)
-    }
-
-    fn add_watch_later(&self, video: &VideoId) -> Result<(), RequestError> {
-        let (cookie, csrf) = self.write_credentials()?;
-        self.api.watch_later(cookie, csrf, video)
     }
 }

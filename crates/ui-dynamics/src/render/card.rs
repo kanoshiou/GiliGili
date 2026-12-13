@@ -294,7 +294,9 @@ impl DynamicsView {
         let id = post.id;
         let expanded = detail || self.expanded.contains(&id);
         let open_full = post.full_text_in_opus;
+        let palette = self.palette;
         let mut content = div()
+            .text_color(rgb(palette.ink))
             .flex()
             .flex_col()
             .min_w_0()
@@ -303,6 +305,9 @@ impl DynamicsView {
                 body.child(
                     div()
                         .text_lg()
+                        .when(self.space.is_some(), |text| {
+                            text.hover(move |text| text.text_color(rgb(palette.accent)))
+                        })
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(post.title.clone()),
                 )
@@ -325,6 +330,9 @@ impl DynamicsView {
             .children(body_plan.map(|plan| {
                 div()
                     .text_base()
+                    .when(self.space.is_some(), |text| {
+                        text.hover(move |text| text.text_color(rgb(palette.accent)))
+                    })
                     .line_height(ui::rem(22.))
                     .when(long && !expanded, |text| text.line_clamp(5).text_ellipsis().overflow_hidden())
                     .child(self.rich_text(id, plan.clone(), cx))

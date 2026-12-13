@@ -34,7 +34,7 @@ fn matches_source(source: Source, entry: &Value) -> bool {
     }
 }
 
-pub(super) fn feed_page(data: &Value, offset: Option<&str>, source: Source) -> FeedPage {
+pub(in crate::bilibili) fn feed_page(data: &Value, offset: Option<&str>, source: Source) -> FeedPage {
     let topic_feed = matches!(source, Source::Topic { .. } | Source::FoldedTopic { .. });
     let data = if topic_feed {
         &data["topic_card_list"]

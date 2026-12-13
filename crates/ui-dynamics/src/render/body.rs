@@ -93,50 +93,87 @@ fn resolve_body<T>(
     ResolvedBody { text, highlights, ranges, actions, images }
 }
 
+#[derive(IntoElement)]
+struct UploadTitle {
+    plan: BodyPlan,
+    palette: Palette,
+}
+
+pub fn upload_title(
+    title: &str,
+    emotes: Option<&std::collections::HashMap<String, String>>,
+    palette: Palette,
+) -> gpui_kit::AnyElement {
+    if !title.contains(['#', '[']) {
+        return title.to_owned().into_any_element();
+    }
+    UploadTitle { plan: BodyPlan::upload(title, emotes), palette }.into_any_element()
+}
+
+impl RenderOnce for UploadTitle {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (text, _, _) =
+            inline_body("upload-title", &self.plan, self.palette, ui::rem(16.), window, cx);
+        text.build()
+    }
+}
+
+fn inline_body(
+    id: impl Into<gpui_kit::ElementId>,
+    plan: &BodyPlan,
+    palette: Palette,
+    size: gpui_kit::Rems,
+    window: &mut Window,
+    cx: &mut App,
+) -> (InlineText, Vec<Range<usize>>, Vec<usize>) {
+    let accent = HighlightStyle {
+        color: Some(rgb(palette.accent).into()),
+        ..Default::default()
+    };
+    let emoji_size = size.to_pixels(window.rem_size());
+    let ResolvedBody { text, highlights, ranges, actions, images } = resolve_body(plan, accent, |url| {
+        ui::load_contained_image(url, gpui_kit::size(emoji_size, emoji_size), window, cx)
+    });
+    let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
+    let images = images
+        .into_iter()
+        .map(|(offset, image, token)| {
+            InlineImage::new(offset, ImageSource::Loaded(image), emoji_size, emoji_padding)
+                .copy_as(token)
+        })
+        .collect();
+    let text = InlineText::new(id, text, palette)
+        .highlights(highlights)
+        .images(images, false);
+    (text, ranges, actions)
+}
+
 impl RenderOnce for BodyText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let accent = HighlightStyle {
-            color: Some(rgb(self.palette.accent).into()),
-            ..Default::default()
-        };
-        let emoji_size = EMOJI_SIZE.to_pixels(window.rem_size());
-        let ResolvedBody { text, highlights, ranges, actions, images } =
-            resolve_body(&self.plan, accent, |url| {
-                ui::load_contained_image(url, gpui_kit::size(emoji_size, emoji_size), window, cx)
-            });
-        let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
-        let images = images
-            .into_iter()
-            .map(|(offset, image, token)| {
-                InlineImage::new(offset, ImageSource::Loaded(image), emoji_size, emoji_padding)
-                    .copy_as(token)
-            })
-            .collect();
         let view = self.view;
         let plan = self.plan;
-        InlineText::new(("dynamic-body", self.id.0.get()), text, self.palette)
-            .highlights(highlights)
-            .images(images, false)
-            .on_activate(ranges, move |index, _, cx| {
-                let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
-                    SpanKind::Accent(Some(TextAction::User(id))) => cx.emit(DynamicsEvent::User(*id)),
-                    SpanKind::Accent(Some(TextAction::Topic(topic))) => {
-                        cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
-                    }
-                    SpanKind::Accent(Some(TextAction::Search(query))) => {
-                        cx.emit(DynamicsEvent::Search(query.clone()))
-                    }
-                    SpanKind::Accent(Some(TextAction::Link(url))) => {
-                        cx.emit(DynamicsEvent::Link(url.clone()))
-                    }
-                    SpanKind::Emoji { token, .. } => {
-                        view.notice = Some(token.clone());
-                        cx.notify();
-                    }
-                    SpanKind::Accent(None) => {}
-                });
-            })
-            .build()
+        let (text, ranges, actions) =
+            inline_body(("dynamic-body", self.id.0.get()), &plan, self.palette, EMOJI_SIZE, window, cx);
+        text.on_activate(ranges, move |index, _, cx| {
+            let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
+                SpanKind::Accent(Some(TextAction::User(id))) => cx.emit(DynamicsEvent::User(*id)),
+                SpanKind::Accent(Some(TextAction::Topic(topic))) => {
+                    cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
+                }
+                SpanKind::Accent(Some(TextAction::Search(query))) => {
+                    cx.emit(DynamicsEvent::Search(query.clone()))
+                }
+                SpanKind::Accent(Some(TextAction::Link(url))) => {
+                    cx.emit(DynamicsEvent::Link(url.clone()))
+                }
+                SpanKind::Emoji { token, .. } => {
+                    view.notice = Some(token.clone());
+                    cx.notify();
+                }
+                SpanKind::Accent(None) => {}
+            });
+        })
+        .build()
     }
 }
 
@@ -146,6 +183,19 @@ mod tests {
     use url::Url;
 
     use super::*;
+
+    #[test]
+    fn upload_emotes_preserve_whole_topics_and_unknown_tokens() {
+        let emotes = std::collections::HashMap::from([("[妙啊]".into(), "cat".into())]);
+        let plan = BodyPlan::upload("正文[妙啊]#崩坏三#[未知]", Some(&emotes));
+        let ready = resolve_body(&plan, HighlightStyle::default(), |url| (url == "cat").then_some(()));
+        assert_eq!(ready.images, [("正文".len(), (), "[妙啊]".into())]);
+        let tag = &ready.text[ready.highlights[0].0.clone()];
+        assert_eq!(tag, "#\u{2060}崩\u{2060}坏\u{2060}三\u{2060}#");
+        assert!(ready.text.ends_with("[未知]"));
+        let fallback = resolve_body::<()>(&plan, HighlightStyle::default(), |_| None);
+        assert!(fallback.text.starts_with("正文[妙啊]"));
+    }
 
     #[test]
     fn inline_emojis_keep_utf8_action_ranges_and_fallback_styles() {

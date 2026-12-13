@@ -2,120 +2,70 @@ use std::num::NonZeroU64;
 
 use app_core::{
     RequestError,
-    space::account::{OwnSpace, Profile, ProfileFields, SUBMISSION_URL, Sex},
+    space::account::{OwnSpace, Profile, ProfileFields, Sex, BalanceRecord, LoginDevice, LoginRecord},
 };
 use gpui_kit::{
-    App, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, PathPromptOptions, Subscription,
-    Task, Window,
+    App, Context, Div, Entity, EventEmitter, PathPromptOptions, Subscription, Task, Window,
     base::input::{InputState, TextareaState},
     component::{
-        WindowExt,
-        input::{Input, Textarea},
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        input::Textarea,
     },
     div,
     prelude::*,
-    px, rgb,
+    rems, rgb,
 };
 
 use ui_account::privacy::PrivacyForm;
-use ui_core::snapshot::Load;
-use ui_kit::ui::{self, Palette};
+use ui_core::snapshot::{Load, Read};
+use ui_kit::ui::{
+    self, Palette,
+    settings::{self, SettingRow, hint, row_inset, segmented_control},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Section {
     #[default]
     Profile,
     Privacy,
-    Devices,
-    Login,
+    Security,
+    Balance(BalanceKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BalanceKind {
     Coins,
     Experience,
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
-        Self::Profile,
-        Self::Privacy,
-        Self::Devices,
-        Self::Login,
-        Self::Coins,
-        Self::Experience,
-    ];
+    pub(super) fn menu_sections(self) -> [Self; 3] {
+        let balance = match self {
+            Self::Balance(kind) => kind,
+            _ => BalanceKind::Coins,
+        };
+        [Self::Privacy, Self::Security, Self::Balance(balance)]
+    }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Profile => "账号资料",
             Self::Privacy => "空间隐私",
-            Self::Devices => "登录设备",
-            Self::Login => "登录记录",
-            Self::Coins => "硬币记录",
-            Self::Experience => "经验记录",
+            Self::Security => "登录与安全",
+            Self::Balance(_) => "硬币与经验",
         }
-    }
-
-    fn load(self, client: OwnSpace) -> Result<SectionData, RequestError> {
-        let (headings, rows) = match self {
-            Self::Profile => return client.profile().map(SectionData::Profile),
-            Self::Privacy => {
-                return client.privacy().map(PrivacyForm::new).map(SectionData::Privacy);
-            }
-            Self::Devices => (
-                ["设备名称", "最近登录", "来源"],
-                client
-                    .devices()?
-                    .into_iter()
-                    .map(|device| {
-                        let mut name = device.device_name.unwrap_or_default();
-                        if device.is_current_device == Some(true) {
-                            name.push_str("（本机）");
-                        }
-                        [
-                            name,
-                            device.latest_login_at.unwrap_or_default(),
-                            device.source.unwrap_or_default(),
-                        ]
-                    })
-                    .collect(),
-            ),
-            Self::Login => (
-                ["登录时间", "IP 地址", "地理位置"],
-                client
-                    .login_history()?
-                    .into_iter()
-                    .map(|record| {
-                        [
-                            record.time_at.unwrap_or_default(),
-                            record.ip.unwrap_or_default(),
-                            record.geo.unwrap_or_default(),
-                        ]
-                    })
-                    .collect(),
-            ),
-            Self::Coins | Self::Experience => {
-                let records = match self {
-                    Self::Coins => client.coin_history()?,
-                    _ => client.experience_history()?,
-                };
-                (
-                    ["时间", "变化", "原因"],
-                    records
-                        .into_iter()
-                        .map(|record| [record.time, record.delta, record.reason])
-                        .collect(),
-                )
-            }
-        };
-        Ok(SectionData::Records { headings, rows })
     }
 }
 
 enum SectionData {
     Profile(Profile),
     Privacy(PrivacyForm),
-    Records {
-        headings: [&'static str; 3],
-        rows: Vec<[String; 3]>,
+    Security {
+        devices: Read<Vec<LoginDevice>>,
+        logins: Read<Vec<LoginRecord>>,
     },
+    Balance(Vec<BalanceRecord>),
 }
 
 pub enum SpaceAccountEvent {
@@ -125,6 +75,7 @@ pub enum SpaceAccountEvent {
 
 pub struct SpaceAccountView {
     uid: NonZeroU64,
+    avatar: Option<String>,
     palette: Palette,
     section: Section,
     pending_section: Option<Section>,
@@ -152,6 +103,7 @@ impl SpaceAccountView {
         ];
         let mut view = Self {
             uid,
+            avatar: None,
             palette: Palette::LIGHT,
             section,
             pending_section: None,
@@ -166,6 +118,11 @@ impl SpaceAccountView {
         };
         view.load(section, window, cx);
         view
+    }
+
+    pub fn set_avatar(&mut self, avatar: Option<String>, cx: &mut Context<Self>) {
+        self.avatar = avatar;
+        cx.notify();
     }
 
     pub fn section(&self) -> Section {
@@ -229,12 +186,27 @@ impl SpaceAccountView {
             return;
         }
         self.section = section;
-        self.data = Load::Loading;
         self.status = None;
+        if section == Section::Security {
+            self.pending = None;
+            self.data = Load::Ready(SectionData::Security { devices: Read::Idle, logins: Read::Idle });
+            self.load_devices(cx);
+            self.load_logins(cx);
+            return;
+        }
+        self.data = Load::Loading;
         self.request(
             window,
             cx,
-            move |client| section.load(client),
+            move |client| match section {
+                Section::Profile => client.profile().map(SectionData::Profile),
+                Section::Privacy => client.privacy().map(PrivacyForm::new).map(SectionData::Privacy),
+                Section::Balance(BalanceKind::Coins) => client.coin_history().map(SectionData::Balance),
+                Section::Balance(BalanceKind::Experience) => {
+                    client.experience_history().map(SectionData::Balance)
+                }
+                Section::Security => unreachable!(),
+            },
             |this, result, window, cx| {
                 if let Ok(SectionData::Profile(profile)) = &result {
                     this.fill_profile(&profile.fields, window, cx);
@@ -242,6 +214,54 @@ impl SpaceAccountView {
                 this.data = result.into();
             },
         );
+    }
+
+    fn load_devices(&mut self, cx: &mut Context<Self>) {
+        self.load_security(
+            |client| client.devices(),
+            |data| match data {
+                SectionData::Security { devices, .. } => Some(devices),
+                _ => None,
+            },
+            cx,
+        );
+    }
+
+    fn load_logins(&mut self, cx: &mut Context<Self>) {
+        self.load_security(
+            |client| client.login_history(),
+            |data| match data {
+                SectionData::Security { logins, .. } => Some(logins),
+                _ => None,
+            },
+            cx,
+        );
+    }
+
+    fn load_security<T: Send + 'static>(
+        &mut self,
+        fetch: fn(OwnSpace) -> Result<Vec<T>, RequestError>,
+        field: fn(&mut SectionData) -> Option<&mut Read<Vec<T>>>,
+        cx: &mut Context<Self>,
+    ) {
+        let client = self.client(cx);
+        if let Load::Ready(data) = &mut self.data
+            && let Some(state) = field(data)
+        {
+            let task = cx.spawn(async move |view, cx| {
+                let result = cx.background_executor().spawn(async move { fetch(client?) }).await;
+                let _ = view.update(cx, |this, cx| {
+                    if let Load::Ready(data) = &mut this.data
+                        && let Some(state) = field(data)
+                    {
+                        *state = result.into();
+                        cx.notify();
+                    }
+                });
+            });
+            *state = Read::Loading { _task: task };
+            cx.notify();
+        }
     }
 
     fn fill_profile(&mut self, fields: &ProfileFields, window: &mut Window, cx: &mut Context<Self>) {
@@ -329,19 +349,9 @@ impl SpaceAccountView {
                             this.request(
                                 window,
                                 cx,
-                                move |client| {
-                                    client.upload_avatar(&path)?;
-                                    Ok(client.profile().ok().and_then(|profile| profile.face))
-                                },
-                                |this, result, window, cx| match result {
-                                    Ok(face) => {
-                                        if let (Some(face), Load::Ready(SectionData::Profile(profile))) =
-                                            (face, &mut this.data)
-                                        {
-                                            profile.face = Some(face);
-                                        } else {
-                                            window.push_notification("已更换头像。", cx);
-                                        }
+                                move |client| client.upload_avatar(&path),
+                                |this, result, _, cx| match result {
+                                    Ok(()) => {
                                         cx.emit(SpaceAccountEvent::ProfileChanged);
                                     }
                                     Err(error) => this.status = Some(error.to_string()),
@@ -402,78 +412,198 @@ impl SpaceAccountView {
                     .filter(|date| *date != "0000-00-00")
                     .unwrap_or_default()
             || draft.sex != profile.fields.sex;
-        let can_save = changed && !locked;
-        panel(palette)
+        let avatar = settings::action_flow()
+            .child(ui_account::avatar(
+                self.avatar
+                    .as_ref()
+                    .or(profile.face.as_ref())
+                    .filter(|url| !url.is_empty()),
+                gpui_kit::px(44.),
+                palette,
+            ))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        div()
-                            .size(px(64.))
-                            .flex_none()
-                            .rounded_full()
-                            .overflow_hidden()
-                            .child(ui::cover(profile.face.as_ref(), ObjectFit::Cover)),
-                    )
-                    .child(
-                        ui::button("space-edit-avatar", "更换头像", false)
-                            .when(locked, |button| button.opacity(0.55))
-                            .when(!locked, |button| {
-                                button.on_click(
-                                    cx.listener(|this, _, window, cx| this.choose_avatar(window, cx)),
-                                )
-                            }),
-                    ),
-            )
-            .child(field("昵称").child(Input::new(&self.nickname).disabled(locked)))
-            .children((draft.uname != profile.fields.uname).then(|| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child("修改昵称可能消耗 6 个硬币。")
-            }))
-            .child(field("个性签名").child(Textarea::new(&self.signature).h(px(80.)).disabled(locked)))
-            .child(field("性别").child(div().flex().gap_2().children(
-                Sex::ALL.into_iter().enumerate().map(|(index, sex)| {
-                    ui::button(("space-profile-sex", index), sex.label(), self.sex == sex)
-                        .when(locked, |button| button.opacity(0.55))
-                        .when(!locked, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.sex = sex;
-                                cx.notify();
-                            }))
-                        })
-                }),
-            )))
-            .child(field("出生日期").child(Input::new(&self.birthday).w(px(200.)).disabled(locked)))
+                Button::new("space-edit-avatar")
+                    .ghost()
+                    .small()
+                    .label("更换头像")
+                    .disabled(locked)
+                    .on_click(cx.listener(|this, _, window, cx| this.choose_avatar(window, cx))),
+            );
+        let sex = segmented_control(
+            "space-profile-sex",
+            Sex::ALL.map(Sex::label),
+            Sex::ALL.iter().position(|value| *value == self.sex),
+            locked,
+            cx.listener(|this, &index: &usize, _, cx| {
+                this.sex = Sex::ALL[index];
+                cx.notify();
+            }),
+            cx,
+        );
+        let state = if locked {
+            "处理中…"
+        } else if changed {
+            "有未保存的修改"
+        } else {
+            "未修改"
+        };
+        let actions = row_inset()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(hint(self.status.as_deref().unwrap_or(state).to_owned(), cx).min_w_0())
             .child(
-                div().flex().child(
-                    ui::button("space-save-profile", if locked { "处理中…" } else { "保存资料" }, true)
-                        .when(!can_save, |button| button.opacity(0.55))
-                        .when(can_save, |button| {
-                            button.on_click(
-                                cx.listener(|this, _, window, cx| this.save_profile(window, cx)),
-                            )
-                        }),
-                ),
-            )
+                Button::new("space-save-profile")
+                    .primary()
+                    .small()
+                    .label("保存资料")
+                    .disabled(locked || !changed)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_profile(window, cx))),
+            );
+        let width = rems(21.);
+        let nickname = settings::inset_input(&self.nickname, cx)
+            .w(width)
+            .max_w_full()
+            .disabled(locked);
+        let signature = Textarea::new(&self.signature)
+            .w(width)
+            .max_w_full()
+            .h(rems(5.))
+            .bg(settings::input_surface(cx))
+            .border_color(settings::control_border(cx))
+            .rounded(settings::CONTROL_RADIUS)
+            .disabled(locked);
+        let birthday = settings::inset_input(&self.birthday, cx)
+            .w(settings::SELECT_WIDTH)
+            .max_w_full()
+            .disabled(locked);
+        settings::section_card(
+            [
+                SettingRow::new("头像", avatar).render(cx),
+                SettingRow::new("昵称", nickname)
+                    .render(cx)
+                    .when(draft.uname != profile.fields.uname, |row| {
+                        row.child(hint("修改昵称可能消耗 6 个硬币。", cx).w_full().text_right())
+                    }),
+                SettingRow::new("个性签名", signature).render(cx),
+                SettingRow::new("性别", sex).render(cx),
+                SettingRow::new("出生日期", birthday).render(cx),
+                actions,
+            ],
+            cx,
+        )
     }
 
-    fn render_records(&self, headings: &[&'static str; 3], rows: &[[String; 3]]) -> Div {
-        let palette = self.palette;
-        if rows.is_empty() {
-            return ui::notice(palette, "暂无记录", None);
-        }
-        panel(palette)
-            .child(
-                record_row(palette, headings.iter().map(|heading| heading.to_string()))
-                    .text_color(rgb(palette.muted))
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .children(rows.iter().map(|row| record_row(palette, row.iter().cloned())))
+    fn security_card<T>(
+        &self,
+        title: &'static str,
+        data: &Read<Vec<T>>,
+        retry: fn(&mut Self, &mut Context<Self>),
+        render: impl Fn(&T) -> Div,
+        cx: &Context<Self>,
+    ) -> Div {
+        let message = match data {
+            Read::Ready(rows) if !rows.is_empty() => {
+                return settings::section(title, None, rows.iter().map(render), cx);
+            }
+            Read::Ready(_) => hint("暂无记录", cx),
+            Read::Idle | Read::Loading { .. } => hint("正在加载…", cx),
+            Read::Failed(error) => settings::action_flow()
+                .justify_between()
+                .child(hint(error.to_string(), cx))
+                .child(
+                    Button::new(title)
+                        .small()
+                        .label("重试")
+                        .on_click(cx.listener(move |this, _, _, cx| retry(this, cx))),
+                ),
+        };
+        settings::section(title, None, [row_inset().content_center().child(message)], cx)
     }
+
+    fn security(
+        &self,
+        devices: &Read<Vec<LoginDevice>>,
+        logins: &Read<Vec<LoginRecord>>,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(settings::SECTION_GAP)
+            .child(self.security_card(
+                "已登录设备",
+                devices,
+                Self::load_devices,
+                |device| {
+                    let name = device
+                        .device_name
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("未知设备");
+                    let details = [device.source.as_deref(), device.latest_login_at.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    record(name.to_owned(), &details, cx)
+                        .when(device.is_current_device == Some(true), |row| {
+                            row.child(hint("当前设备", cx).text_color(rgb(self.palette.success.ink)))
+                        })
+                },
+                cx,
+            ))
+            .child(self.security_card(
+                "近期登录记录",
+                logins,
+                Self::load_logins,
+                |login| {
+                    record(
+                        login.time_at.clone().unwrap_or_else(|| "—".into()),
+                        login.geo.as_deref().unwrap_or_default(),
+                        cx,
+                    )
+                    .children(login.ip.as_ref().map(|ip| hint(ip.clone(), cx)))
+                },
+                cx,
+            ))
+    }
+
+    fn balance(&self, records: &[BalanceRecord], cx: &Context<Self>) -> Div {
+        if records.is_empty() {
+            return settings::section_card([row_inset().child(hint("暂无记录", cx))], cx);
+        }
+        settings::section_card(
+            records.iter().map(|entry| {
+                let (delta, color) = match entry.delta.parse::<f64>() {
+                    Ok(value) if value > 0. => (format!("+{}", entry.delta), self.palette.success.ink),
+                    Ok(value) if value < 0. => (entry.delta.clone(), self.palette.danger.ink),
+                    _ => (entry.delta.clone(), self.palette.muted),
+                };
+                record(entry.reason.clone(), &entry.time, cx)
+                    .child(div().flex_none().text_color(rgb(color)).child(delta))
+            }),
+            cx,
+        )
+    }
+}
+
+fn record(title: String, details: &str, cx: &App) -> Div {
+    row_inset()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_size(settings::LABEL_SIZE)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().child(title))
+                .when(!details.is_empty(), |col| col.child(hint(details.to_owned(), cx))),
+        )
 }
 
 impl Render for SpaceAccountView {
@@ -490,17 +620,20 @@ impl Render for SpaceAccountView {
                     ),
                 ),
             Load::Ready(SectionData::Profile(profile)) => self.render_profile(profile, cx),
-            Load::Ready(SectionData::Privacy(form)) => form.render(
-                locked,
-                |view, key, value| {
-                    if let Load::Ready(SectionData::Privacy(form)) = &mut view.data {
-                        form.set(key, value);
-                    }
-                },
-                Self::save_privacy,
-                cx,
-            ),
-            Load::Ready(SectionData::Records { headings, rows }) => self.render_records(headings, rows),
+            Load::Ready(SectionData::Privacy(form)) => form
+                .render(
+                    locked,
+                    |view, key, value| {
+                        if let Load::Ready(SectionData::Privacy(form)) = &mut view.data {
+                            form.set(key, value);
+                        }
+                    },
+                    Self::save_privacy,
+                    cx,
+                )
+                .children(self.status.clone().map(|message| hint(message, cx))),
+            Load::Ready(SectionData::Security { devices, logins }) => self.security(devices, logins, cx),
+            Load::Ready(SectionData::Balance(records)) => self.balance(records, cx),
         };
         div()
             .flex()
@@ -508,100 +641,22 @@ impl Render for SpaceAccountView {
             .gap_4()
             .w_full()
             .text_color(rgb(palette.ink))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .pr_1()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(format!("UID {}", self.uid)),
-                    )
-                    .child(ui::feedback::copy_button(
-                        "space-copy-uid",
-                        "复制 UID",
-                        self.uid.to_string(),
-                        |button| {
-                            button
-                                .min_h(px(32.))
-                                .max_w_full()
-                                .flex_none()
-                                .text_size(px(13.))
-                                .line_height(px(18.))
-                        },
-                    ))
-                    .child(
-                        ui::button("space-open-submission", "网页投稿", false)
-                            .on_click(|_, _, cx| cx.open_url(SUBMISSION_URL)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(Section::ALL.into_iter().enumerate().map(|(index, candidate)| {
-                        ui::button(
-                            ("space-account-section", index),
-                            candidate.label(),
-                            section == candidate,
-                        )
-                        .when(locked && section != candidate, |button| button.opacity(0.55))
-                        .when(!locked && section != candidate, |button| {
-                            button.on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SpaceAccountEvent::SelectSection(candidate));
-                            }))
-                        })
-                    })),
-            )
-            .children(
-                self.status
-                    .as_ref()
-                    .map(|status| div().text_sm().text_color(rgb(palette.muted)).child(status.clone())),
-            )
+            .when(matches!(section, Section::Balance(_)), |col| {
+                col.child(segmented_control(
+                    "space-balance-kind",
+                    ["硬币记录", "经验记录"],
+                    Some(usize::from(section == Section::Balance(BalanceKind::Experience))),
+                    false,
+                    cx.listener(move |_, &index: &usize, _, cx| {
+                        let next =
+                            Section::Balance([BalanceKind::Coins, BalanceKind::Experience][index]);
+                        if next != section {
+                            cx.emit(SpaceAccountEvent::SelectSection(next));
+                        }
+                    }),
+                    cx,
+                ))
+            })
             .child(content)
     }
-}
-
-fn panel(palette: Palette) -> Div {
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(palette.panel_border())
-        .bg(palette.surface_fill())
-}
-
-fn field(label: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label))
-}
-
-fn record_row(palette: Palette, values: impl IntoIterator<Item = String>) -> Div {
-    div()
-        .flex()
-        .gap_3()
-        .items_start()
-        .border_b_1()
-        .border_color(palette.panel_border())
-        .pb_2()
-        .text_sm()
-        .children(values.into_iter().map(|value| {
-            div().flex_1().min_w_0().child(if value.is_empty() {
-                "—".to_string()
-            } else {
-                value
-            })
-        }))
 }

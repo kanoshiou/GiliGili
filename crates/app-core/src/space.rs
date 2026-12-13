@@ -1,4 +1,4 @@
-use crate::{RequestError, favorites::FavoritePage, links::VideoId};
+use crate::{RequestError, favorites::FavoritePage};
 use std::{collections::BTreeSet, num::NonZeroU64, sync::Arc};
 
 pub mod account;
@@ -30,6 +30,14 @@ pub trait SpaceSession: Send + Sync {
         edit: ConnectionEdit,
         targets: BTreeSet<NonZeroU64>,
     ) -> Result<RelationBatchResult, RequestError>;
+    fn dynamic_posts(
+        &self,
+        uid: NonZeroU64,
+        keyword: &str,
+        page: u64,
+        offset: Option<&str>,
+        filter: crate::dynamics::Source,
+    ) -> Result<crate::dynamics::FeedPage, RequestError>;
     fn content(
         &self,
         uid: NonZeroU64,
@@ -54,5 +62,4 @@ pub trait SpaceSession: Send + Sync {
     fn mine_dynamic_count(&self) -> Result<u64, RequestError>;
     fn medals(&self, uid: NonZeroU64) -> Result<Vec<Medal>, RequestError>;
     fn uid(&self) -> Option<NonZeroU64>;
-    fn add_watch_later(&self, video: &VideoId) -> Result<(), RequestError>;
 }

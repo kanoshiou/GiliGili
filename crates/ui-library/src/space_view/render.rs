@@ -2,13 +2,13 @@ use std::num::NonZeroU64;
 
 use app_core::{
     comments::Source as CommentSource,
-    links::{LinkTarget, VideoId},
+    links::LinkTarget,
     messages::{ShareCard, ShareSource},
     space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab, VideoMetadata},
 };
 use chrono::{DateTime, Utc};
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Stateful, Window,
+    Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
@@ -18,33 +18,44 @@ use gpui_kit::{
     },
     div, linear_color_stop, linear_gradient,
     prelude::*,
-    px, rgb, transparent_black,
+    black, px, rgb, white,
 };
 
 use ui_core::snapshot::{Load, Read};
 use crate::relations_view::OwnRelationsTab;
 use ui_core::actions::ShareMessage;
 use ui_kit::{
-    gallery::{OpenLightbox, PicturePresentation, VideoCardMenu, VideoCreator},
+    gallery::{VideoCardMenu, VideoCreator},
     ui::{
         self,
         browse::CONTROL_HEIGHT,
         page::{
-            list_playback_button, more_button, profile_metric, search_input, segmented_filter,
-            thumbnail, underline_tab, underline_tabs,
+            MediaRail, banner_button_colors, library_search, list_playback_button, more_button,
+            banner_metric,
+            segmented_filter, thumbnail, underline_tab, underline_tabs,
         },
     },
 };
 
-use super::{Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage, SpaceView, search_label};
+use super::{
+    AccountSection, FeedTab, has_uploads, Content, Mode, Panel, PlaylistPreparation, SpaceEvent,
+    SpaceSubpage, SpaceView, search_label,
+};
 
-const AVATAR_SIZE: f32 = 80.;
+const AVATAR_SIZE: f32 = 56.;
 const HEADER_PADDING: f32 = 16.;
 const IDENTITY_GAP: f32 = 12.;
-const NARROW_HEADER_WIDTH: f32 = 520.;
+const NARROW_HEADER_WIDTH: f32 = 620.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Header {
+    Space,
+    Media,
+}
 
 impl Render for SpaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let feed = matches!(self.panel, Panel::Dynamics { .. });
         let page = match &self.profile {
             Load::Loading => ui::notice(self.palette, "正在加载用户空间…", None),
             Load::Failed(error) => {
@@ -61,28 +72,61 @@ impl Render for SpaceView {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .when_else(
+                feed,
+                |view| view.flex().flex_col().overflow_hidden(),
+                |view| view.overflow_y_scroll(),
+            )
+            .when(self.mode == Mode::Mine && matches!(self.panel, Panel::Home), |page| {
+                page.restrict_scroll_to_axis()
+            })
+            .when(!feed, |view| view.track_scroll(&self.scroll))
             .px(px(self.layout.inset))
             .pt(px(18.))
             .pb_4()
-            .child(div().w_full().max_w(px(self.layout.width)).mx_auto().child(page))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(self.layout.width))
+                    .mx_auto()
+                    .when(feed, |view| view.flex().flex_col().flex_1().min_h_0())
+                    .child(page),
+            )
     }
 }
 
 impl SpaceView {
     fn profile_page(&self, profile: &Profile, window: &Window, cx: &Context<Self>) -> Div {
+        if self.mode == Mode::Mine
+            && let Panel::Content(content) = &self.panel
+            && content.tab == SpaceTab::Home
+        {
+            return self.content_panel(profile, content, cx);
+        }
+        let feed = matches!(self.panel, Panel::Dynamics { .. });
         let selected = match &self.panel {
             Panel::Home => Some(SpaceTab::Home),
             Panel::Content(content) => Some(content.tab),
+            Panel::Dynamics { .. } => Some(SpaceTab::Dynamics),
             Panel::Medals(_) | Panel::Account => None,
         };
         let own = self.viewer == Some(profile.uid);
+        let controls = match &self.panel {
+            Panel::Dynamics { feed, .. } => Some(self.dynamic_controls(feed, cx)),
+            Panel::Content(content) if content.upload_overview() => {
+                Some(self.content_controls(profile, content, cx))
+            }
+            _ => None,
+        };
         let about: AnyElement = match &self.panel {
             Panel::Home => self.home(profile, own, cx).into_any_element(),
+            Panel::Dynamics { feed, .. } => feed.clone().into_any_element(),
             Panel::Content(content) => self.content_panel(profile, content, cx).into_any_element(),
             Panel::Medals(medals) => self.medal_panel(medals, cx).into_any_element(),
             Panel::Account => div()
+                .w_full()
+                .max_w(px(ui::settings::READING_WIDTH * self.layout.scale))
+                .mx_auto()
                 .children(self.account.as_ref().map(|(view, _)| view.clone()))
                 .into_any_element(),
         };
@@ -90,243 +134,176 @@ impl SpaceView {
             .flex()
             .flex_col()
             .gap_4()
+            .when(feed, |view| view.flex_1().min_h_0())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .child(self.header(profile, own, window, cx))
+                    .child(self.header(profile, Header::Space, window, cx))
+                    .when(self.mode == Mode::User && !profile.description.trim().is_empty(), |page| {
+                        page.child(self.muted(profile.description.clone()).mt_2())
+                    })
                     .children(self.relations.as_ref().map(|relations| relations.view.clone())),
             )
             .child(
-                underline_tabs("space-tabs")
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_none()
+                    .items_center()
+                    .gap_x_2()
                     .border_b_1()
                     .border_color(self.palette.panel_border())
-                    .children(profile.tabs.iter().map(|tab| {
-                        let kind = tab.kind;
-                        let subpage = SpaceSubpage::for_tab(kind, &tab.sections);
-                        underline_tab(
-                            ("space-tab", kind as usize),
-                            if self.mode == Mode::Mine && kind == SpaceTab::Home {
-                                "概览"
-                            } else {
-                                kind.label()
-                            },
-                            selected == Some(kind),
-                            self.palette,
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SpaceEvent::SelectSubpage(subpage.clone()));
-                        }))
-                    }))
-                    .when(self.mode == Mode::Mine && profile.medals_visible, |row| {
-                        row.child(
-                            underline_tab(
-                                "mine-medals",
-                                "粉丝勋章",
-                                matches!(self.panel, Panel::Medals(_)),
-                                self.palette,
+                    .child(
+                        underline_tabs("space-tabs")
+                            .children(
+                                profile
+                                    .tabs
+                                    .iter()
+                                    .filter(|tab| {
+                                        self.mode != Mode::Mine
+                                            || matches!(tab.kind, SpaceTab::Dynamics | SpaceTab::Uploads)
+                                    })
+                                    .map(|tab| {
+                                        let kind = tab.kind;
+                                        let subpage = SpaceSubpage::for_tab(kind, &tab.sections);
+                                        underline_tab(
+                                            ("space-tab", kind as usize),
+                                            kind.label(),
+                                            selected == Some(kind),
+                                            self.palette,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |_, _, _, cx| {
+                                                cx.emit(SpaceEvent::SelectSubpage(subpage.clone()));
+                                            },
+                                        ))
+                                    }),
                             )
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Medals))
-                            })),
-                        )
-                    })
-                    .when(own, |row| {
-                        let section = self
-                            .account
-                            .as_ref()
-                            .map(|(account, _)| account.read(cx).section())
-                            .unwrap_or_default();
-                        let selected = matches!(self.panel, Panel::Account);
-                        row.child(
-                            underline_tab("own-space-account", "空间管理", selected, self.palette).when(
-                                !selected,
-                                |tab| {
-                                    tab.on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Account(
-                                            section,
-                                        )));
-                                    }))
-                                },
-                            ),
-                        )
-                    }),
+                            .when(!own && profile.medals_visible, |row| {
+                                row.child(
+                                    underline_tab(
+                                        "space-medals",
+                                        "粉丝勋章",
+                                        matches!(self.panel, Panel::Medals(_)),
+                                        self.palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| {
+                                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Medals))
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(own, |row| {
+                                let target = SpaceSubpage::Account(AccountSection::Profile);
+                                let tab = underline_tab(
+                                    "space-account-profile",
+                                    AccountSection::Profile.label(),
+                                    self.subpage(cx).as_ref() == Some(&target),
+                                    self.palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        cx.emit(SpaceEvent::SelectSubpage(target.clone()));
+                                    },
+                                ));
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .mx_2()
+                                                .w_px()
+                                                .h_4()
+                                                .bg(self.palette.panel_border()),
+                                        )
+                                        .child(tab),
+                                )
+                            }),
+                    )
+                    .children(controls.map(|row| row.ml_auto())),
             )
             .when(self.unavailable_tab, |view| view.child(self.muted("此用户空间未开放该栏目")))
             .children(self.profile_notice.as_ref().map(|error| self.muted(error.to_string())))
-            .children(self.later_notice.as_ref().map(|notice| self.muted(notice.clone())))
             .child(about)
     }
 
-    fn mine_header(
+    fn header(&self, profile: &Profile, header: Header, window: &Window, cx: &Context<Self>) -> Div {
+        let scale = self.layout.scale;
+        let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
+        let radius = cx.theme().radius_lg;
+        let metrics = self
+            .header_metrics(profile, header, window, cx)
+            .child(self.header_actions(profile, header, window, cx));
+        let identity = self.identity(profile, header, cx).when(narrow, |row| row.flex_none());
+        if header == Header::Media {
+            return self
+                .card()
+                .p(px(8. * scale))
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .when(narrow, |row| row.flex_col().items_stretch())
+                .child(identity)
+                .child(metrics);
+        }
+        div()
+            .relative()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .min_h(px((144. * scale).clamp(130., 150.)))
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(rgb(self.palette.surface))
+            .when_some(profile.banner.as_deref(), |card, banner| {
+                card.child(div().absolute().inset_0().child(ui::display_cover(
+                    Some(banner),
+                    ObjectFit::Cover,
+                    radius,
+                )))
+            })
+            .child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
+                180.,
+                linear_color_stop(black().opacity(0.20), 0.),
+                linear_color_stop(black().opacity(0.85), if narrow { 0.22 } else { 0.76 }),
+            )))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(HEADER_PADDING * scale))
+                    .pb(px(if narrow { 8. } else { 12. } * scale))
+                    .text_color(white())
+                    .when(narrow, |row| row.flex_col().items_stretch().pt(px(16.)))
+                    .child(identity)
+                    .child(metrics),
+            )
+    }
+
+    fn header_actions(
         &self,
         profile: &Profile,
-        accounts: &gpui_kit::Entity<ui_account::AccountView>,
+        header: Header,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let scale = self.layout.scale;
-        let palette = self.palette;
-        let summary = accounts
-            .read(cx)
-            .summary(app_core::accounts::Identity::Saved(profile.uid));
-        let balance = |value: Option<app_core::space::account::CoinBalance>| {
-            value.map_or_else(|| "—".to_owned(), |value| value.to_string())
-        };
-        let name = Button::new("mine-account")
-            .ghost()
-            .px_1()
-            .max_w_full()
-            .accessibility_label(format!("切换账号 · {}", profile.name))
-            .tooltip("切换账号")
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(profile.name.clone()),
-            )
-            .child(Icon::new(IconName::ChevronDown).size(px(14. * scale)).flex_none());
-        let identity = div()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .flex_1()
-            .gap_3()
-            .child(ui_account::avatar(profile.avatar.as_ref(), px(52. * scale), palette))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().min_w_0().max_w_full().child(ui_account::switcher(
-                                accounts.clone(),
-                                name,
-                                Anchor::TopLeft,
-                                gpui_kit::MouseButton::Left,
-                                scale,
-                                palette,
-                            )))
-                            .children(profile.level.map(|level| {
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(rgb(palette.accent))
-                                    .child(format!("LV{level}"))
-                            }))
-                            .children(ui_account::membership_label(summary).map(|_| {
-                                div()
-                                    .flex_none()
-                                    .rounded_md()
-                                    .px_1()
-                                    .bg(rgb(palette.info.tint))
-                                    .text_color(rgb(palette.info.ink))
-                                    .text_xs()
-                                    .child("大会员")
-                            })),
-                    )
-                    .child(
-                        self.muted(format!(
-                            "硬币 {}  ·  B币 {}",
-                            balance(summary.and_then(|s| s.coin_balance)),
-                            balance(summary.and_then(|s| s.bcoin_balance))
-                        ))
-                        .pl_1()
-                        .truncate(),
-                    ),
-            );
-        let metric = |id: &'static str, label: &'static str, count: Option<u64>| {
-            Button::new(id)
-                .ghost()
-                .h(px(50. * scale))
-                .min_w(px(54. * scale))
-                .accessibility_label(count.map_or_else(|| label.to_owned(), |n| format!("{label} {n}")))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(self.heading(count.map_or_else(|| "—".to_owned(), ui::abbreviated_count)))
-                        .child(self.muted(label).text_xs()),
-                )
-        };
-        let metrics = self.flow().gap_1()
-            .child(metric("mine-dynamics", "动态", self.dynamic_count)
-                .selected(matches!(&self.panel, Panel::Content(content) if content.tab == SpaceTab::Dynamics))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab: SpaceTab::Dynamics, kind: ContentKind::Dynamics }));
-                })))
-            .children([
-                ("mine-following", "关注", profile.following, OwnRelationsTab::Following),
-                ("mine-fans", "粉丝", profile.followers, OwnRelationsTab::Fans),
-            ].map(|(id, label, count, tab)| metric(id, label, count).on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Relations(tab))))))
-            .child(self.header_actions(profile.uid, window, cx));
-        self.card()
-            .p(px(HEADER_PADDING * scale))
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .when(self.layout.width / scale < NARROW_HEADER_WIDTH, |row| {
-                row.flex_col().items_stretch()
-            })
-            .child(identity)
-            .child(metrics)
-    }
-
-    fn header(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
-        let scale = self.layout.scale;
-        if let Some((accounts, _)) = &self.accounts {
-            return self.mine_header(profile, accounts, window, cx);
-        }
-        let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
-        let metrics = self.header_metrics(profile, window, cx);
-        self.card()
-            .overflow_hidden()
-            .when_some(profile.banner.as_ref(), |card, banner| {
-                card.child(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(136. * scale))
-                        .child(ui::fitted_image(banner, ObjectFit::Cover))
-                        .child(div().absolute().left_0().right_0().bottom_0().h(px(36. * scale)).bg(
-                            linear_gradient(
-                                0.,
-                                linear_color_stop(rgb(self.palette.surface).opacity(0.7), 0.),
-                                linear_color_stop(transparent_black(), 1.),
-                            ),
-                        )),
-                )
-            })
-            .child(
-                div()
-                    .p(px(HEADER_PADDING * scale))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .gap_2()
-                            .when(narrow, |row| row.flex_col().items_stretch())
-                            .child(self.identity(profile, own, cx))
-                            .child(self.header_actions(profile.uid, window, cx)),
-                    )
-                    .child(
-                        metrics.when(!narrow, |row| row.pl(px((AVATAR_SIZE + IDENTITY_GAP) * scale))),
-                    ),
-            )
-    }
-
-    fn header_actions(&self, uid: NonZeroU64, window: &Window, cx: &Context<Self>) -> Div {
+        let uid = profile.uid;
+        let own = self.viewer == Some(uid);
+        let medals = own && profile.medals_visible;
+        let sections = own.then(|| {
+            self.account
+                .as_ref()
+                .map(|(account, _)| account.read(cx).section())
+                .unwrap_or_default()
+                .menu_sections()
+        });
+        let view = cx.weak_entity();
         let relations = self.relations.as_ref().map(|relations| &relations.view);
         let weak = relations.map(|view| view.downgrade());
         self.flow()
@@ -334,102 +311,196 @@ impl SpaceView {
             .gap_1()
             .justify_end()
             .children(relations.and_then(|view| view.read(cx).profile_controls(view, window)))
-            .child(more_button("space-profile-menu").dropdown_menu_with_anchor(
-                Anchor::TopRight,
-                move |menu, window, cx| {
-                    let menu = menu.item(
-                        ui_kit::ui::feedback::copy_text_item(
-                            "分享主页",
-                            LinkTarget::user_home(uid).into(),
-                        )
-                        .icon(IconName::Copy),
-                    );
-                    if let Some(view) = weak.as_ref().and_then(|view| view.upgrade()) {
-                        view.read(cx).profile_menu(menu, &view, window)
-                    } else {
-                        menu
-                    }
-                },
-            ))
+            .child(
+                more_button("space-profile-menu")
+                    .when(header == Header::Space, |button| button.custom(banner_button_colors(cx)))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                        let item = |label: &'static str, page: SpaceSubpage| {
+                            let view = view.clone();
+                            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |_, cx| {
+                                    cx.emit(SpaceEvent::SelectSubpage(page.clone()));
+                                });
+                            })
+                        };
+                        let menu = menu
+                            .when_some(sections, |menu, sections| {
+                                sections
+                                    .into_iter()
+                                    .fold(menu, |menu, section| {
+                                        menu.item(item(section.label(), SpaceSubpage::Account(section)))
+                                    })
+                                    .separator()
+                            })
+                            .when(medals, |menu| menu.item(item("粉丝勋章", SpaceSubpage::Medals)))
+                            .item(
+                                ui_kit::ui::feedback::copy_text_item(
+                                    "分享主页",
+                                    LinkTarget::user_home(uid).into(),
+                                )
+                                .icon(IconName::Copy),
+                            );
+                        if let Some(view) = weak.as_ref().and_then(|view| view.upgrade()) {
+                            view.read(cx).profile_menu(menu, &view, window)
+                        } else {
+                            menu
+                        }
+                    }),
+            )
     }
 
-    fn header_metrics(&self, profile: &Profile, window: &Window, cx: &Context<Self>) -> Div {
-        let row = self.flow().gap_x_2().gap_y_0();
-        let row = if let Some(relations) = &self.relations {
+    fn header_metrics(
+        &self,
+        profile: &Profile,
+        header: Header,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let scale = self.layout.scale;
+        let row = self.flow().gap_1().flex_none();
+        if let Some(relations) = &self.relations {
             let view = &relations.view;
-            row.children(view.read(cx).profile_metrics(view, window))
+            row.children(view.read(cx).profile_metrics(view, window, scale, cx))
         } else {
-            row.children(
+            let metric = |id, label, count| match header {
+                Header::Media => ui::page::profile_metric(id, label, count, self.palette),
+                Header::Space => banner_metric(id, label, count, scale, cx),
+            };
+            row.child(metric("mine-dynamics", "动态", self.dynamic_count).on_click(cx.listener(
+                |_, _, _, cx| {
+                    cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                        tab: SpaceTab::Dynamics,
+                        kind: ContentKind::Dynamics,
+                    }));
+                },
+            )))
+            .children(
                 [
-                    ("space-followings", "关注", profile.following, OwnRelationsTab::Following),
-                    ("space-fans", "粉丝", profile.followers, OwnRelationsTab::Fans),
+                    ("mine-following", "关注", profile.following, OwnRelationsTab::Following),
+                    ("mine-fans", "粉丝", profile.followers, OwnRelationsTab::Fans),
                 ]
                 .map(|(id, label, count, tab)| {
-                    profile_metric(id, label, count, false, self.palette).on_click(cx.listener(
-                        move |_, _, _, cx| {
-                            cx.emit(SpaceEvent::Relations(tab));
-                        },
-                    ))
+                    metric(id, label, count)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Relations(tab))))
                 }),
             )
-        };
-        row.children(profile.medals_visible.then(|| {
-            profile_metric(
-                "space-medals",
-                "粉丝勋章",
-                None,
-                matches!(self.panel, Panel::Medals(_)),
-                self.palette,
-            )
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Medals));
-            }))
-        }))
+        }
     }
 
-    fn identity(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Div {
+    fn uid_button(&self, uid: NonZeroU64, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let scale = self.layout.scale;
+        let font = cx.theme().mono_font_family.clone();
+        let colors = banner_button_colors(cx);
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .group("space-uid")
+            .child(ui::feedback::copy_button(
+                format!("copy-space-uid-{uid}"),
+                format!("UID {uid}"),
+                uid.to_string(),
+                move |button| {
+                    button
+                        .custom(colors)
+                        .small()
+                        .px_0()
+                        .max_w_full()
+                        .cursor_pointer()
+                        .font_family(font)
+                        .tooltip(format!("复制 UID {uid}"))
+                },
+            ))
+            .child(
+                div()
+                    .id("space-uid-icon")
+                    .ml_1()
+                    .flex_none()
+                    .opacity(0.)
+                    .group_hover("space-uid", |icon| icon.opacity(1.))
+                    .child(Icon::new(IconName::Copy).size(px(13. * scale))),
+            )
+    }
+
+    fn identity(&self, profile: &Profile, header: Header, cx: &Context<Self>) -> Div {
         let scale = self.layout.scale;
         let uid = profile.uid;
+        let own = self.viewer == Some(uid);
+        let compact = header == Header::Media;
+        let accounts = self.accounts.as_ref().map(|(accounts, _)| accounts);
+        let summary = accounts
+            .and_then(|accounts| accounts.read(cx).summary(app_core::accounts::Identity::Saved(uid)));
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(profile.name.clone());
+        let name = if let Some(accounts) = accounts {
+            let trigger = Button::new("mine-account")
+                .ghost()
+                .when(header == Header::Space, |button| button.custom(banner_button_colors(cx)))
+                .px_1()
+                .max_w_full()
+                .accessibility_label(format!("切换账号 · {}", profile.name))
+                .tooltip("切换账号")
+                .child(name)
+                .child(Icon::new(IconName::ChevronDown).size(px(14. * scale)).flex_none());
+            div().min_w_0().max_w_full().child(ui_account::switcher(
+                accounts.clone(),
+                trigger,
+                Anchor::TopLeft,
+                gpui_kit::MouseButton::Left,
+                scale,
+                self.palette,
+            ))
+        } else {
+            name
+        };
+        let details = self.flow().gap_y_0().when(accounts.is_some(), |row| {
+            let coins = summary
+                .and_then(|s| s.coin_balance)
+                .map_or_else(|| "—".to_owned(), |value| value.to_string());
+            let bcoin = summary.and_then(|s| s.bcoin_balance).filter(|v| !v.is_zero());
+            if compact {
+                return row
+                    .text_sm()
+                    .text_color(rgb(self.palette.muted))
+                    .child(format!("硬币 {coins}"));
+            }
+            row.pl_1()
+                .text_sm()
+                .child(format!("硬币 {coins}"))
+                .when_some(bcoin, |row, value| row.child(format!("· B币 {value}")))
+                .child("·")
+        });
         div()
             .flex()
             .flex_1()
             .min_w_0()
-            .max_w_full()
             .gap(px(IDENTITY_GAP * scale))
-            .items_start()
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(AVATAR_SIZE * scale))
-                    .rounded_full()
-                    .border(px(4. * scale))
-                    .border_color(rgb(self.palette.surface))
-                    .overflow_hidden()
-                    .when(profile.banner.is_some(), |avatar| {
-                        avatar.mt(px(-(HEADER_PADDING + AVATAR_SIZE / 2.) * scale))
-                    })
-                    .child(ui::avatar(profile.avatar.as_ref())),
-            )
+            .items_center()
+            .child(ui_account::avatar(
+                profile.avatar.as_ref(),
+                px(if compact { 36. } else { AVATAR_SIZE } * scale),
+                self.palette,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .when_else(
+                        compact,
+                        |row| row.items_center().gap_1().flex_wrap(),
+                        |row| row.flex_col(),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .truncate()
-                                    .child(profile.name.clone()),
-                            )
+                            .child(name)
                             .children(profile.level.map(|level| {
                                 div()
                                     .flex_none()
@@ -441,6 +512,17 @@ impl SpaceView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!("LV{level}"))
+                            }))
+                            .children(ui_account::membership_label(summary).map(|_| {
+                                div()
+                                    .flex_none()
+                                    .rounded_full()
+                                    .px_2()
+                                    .py_0p5()
+                                    .bg(rgb(self.palette.info.tint))
+                                    .text_color(rgb(self.palette.info.ink))
+                                    .text_xs()
+                                    .child("大会员")
                             }))
                             .children(
                                 profile
@@ -465,47 +547,119 @@ impl SpaceView {
                                     }),
                             ),
                     )
-                    .child(self.flow().gap_y_0().child(ui::feedback::copy_button(
-                        format!("copy-space-uid-{uid}"),
-                        format!("UID {uid}"),
-                        uid.to_string(),
-                        {
-                            let font = cx.theme().mono_font_family.clone();
-                            let muted = rgb(self.palette.muted);
-                            move |button| {
-                                button
-                                    .ghost()
-                                    .small()
-                                    .px_0()
-                                    .max_w_full()
-                                    .group("space-uid")
-                                    .cursor_pointer()
-                                    .font_family(font)
-                                    .text_color(muted)
-                                    .tooltip(format!("复制 UID {uid}"))
-                                    .child(
-                                        div()
-                                            .id("space-uid-icon")
-                                            .flex_none()
-                                            .opacity(0.)
-                                            .group_hover("space-uid", |icon| icon.opacity(1.))
-                                            .child(Icon::new(IconName::Copy).size(px(13. * scale))),
-                                    )
-                            }
-                        },
-                    )))
-                    .when(!profile.description.trim().is_empty(), |identity| {
-                        identity.child(self.muted(profile.description.clone()))
-                    }),
+                    .child(details.when(!compact, |row| row.child(self.uid_button(uid, cx)))),
             )
     }
 
-    fn home(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Div {
-        let preview_count = if self.mode == Mode::Mine {
-            usize::from(self.layout.grid.columns)
-        } else {
-            4
+    pub fn media_sections(&self, window: &Window, cx: &Context<Self>) -> (Div, Option<Div>) {
+        let profile = match &self.profile {
+            Load::Loading => return (self.muted("正在加载账号…"), None),
+            Load::Failed(error) => {
+                return (
+                    self.muted(error.to_string()).child(
+                        Button::new("retry-media-profile")
+                            .ghost()
+                            .small()
+                            .label("重试")
+                            .on_click(cx.listener(|view, _, window, cx| view.refresh(window, cx))),
+                    ),
+                    None,
+                );
+            }
+            Load::Ready(profile) => profile,
         };
+        let header = self.header(profile, Header::Media, window, cx);
+        let kinds = [ContentKind::RecentCoins, ContentKind::RecentLikes];
+        let available = |kind| profile.previews.iter().find(|(key, _)| *key == kind);
+        let Some((kind, items)) =
+            available(self.reaction).or_else(|| kinds.into_iter().find_map(available))
+        else {
+            return (
+                header,
+                Some(
+                    self.flow()
+                        .child(self.heading("最近投币与点赞"))
+                        .child(self.muted("暂无内容")),
+                ),
+            );
+        };
+        let kind = *kind;
+        let Some(scroll) = self.rails.get(&kind) else {
+            return (header, None);
+        };
+        let settings = &cx.global::<ui_core::services::CurrentSettings>().0;
+        let rail = MediaRail::new(self.layout.width, settings, scroll, items.len());
+        let tabs = segmented_filter("activity-kind")
+            .children(kinds.map(|kind| {
+                Tab::new()
+                    .label(if kind == ContentKind::RecentCoins {
+                        "最近投币"
+                    } else {
+                        "最近点赞"
+                    })
+                    .disabled(available(kind).is_none())
+            }))
+            .selected_index(usize::from(kind == ContentKind::RecentLikes))
+            .on_click(cx.listener(move |view, &index: &usize, _, cx| {
+                view.reaction = kinds[index];
+                cx.notify();
+            }));
+        let all =
+            Button::new("all-activity")
+                .label("查看全部")
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                        tab: SpaceTab::Home,
+                        kind,
+                    }));
+                }));
+        let section = div()
+            .id("activity")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(rail.heading(tabs, div(), all))
+            .child(rail.row().children(items.iter().enumerate().map(|(index, item)| {
+                let metadata = item.video_metadata.as_ref();
+                let cover = thumbnail(
+                    ui::cover(item.image.as_ref(), ObjectFit::Cover),
+                    metadata.and_then(|video| video.duration),
+                    None,
+                    self.palette,
+                );
+                let creator = metadata.and_then(|video| video.creator.clone()).unwrap_or_default();
+                let card = ui::page::media_card(
+                    ("recent", index),
+                    &item.title,
+                    creator,
+                    cover,
+                    rail.width(),
+                    self.palette,
+                );
+                let ItemTarget::Link(link) = &item.target else {
+                    return card.into_any_element();
+                };
+                let video = VideoCardMenu::from_link(link, &item.title, item.image.as_deref(), None);
+                let target = link.clone();
+                let palette = self.palette;
+                VideoCardMenu::bind(
+                    card.role(gpui_kit::accesskit::Role::Link)
+                        .aria_label(item.title.clone())
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .hover(move |card| card.text_color(rgb(palette.accent)))
+                        .focus_visible(move |card| card.bg(palette.hover_fill()))
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))),
+                        ),
+                    video,
+                )
+            })));
+        (header, Some(div().child(section)))
+    }
+
+    fn home(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -518,20 +672,25 @@ impl SpaceView {
                     .iter()
                     .find(|tab| tab.sections.contains(&kind))
                     .map_or(SpaceTab::Home, |tab| tab.kind);
-                let heading = self.flow().justify_between().child(self.heading(kind.label())).child(
-                    Button::new(("space-view-all", kind as usize))
-                        .ghost()
-                        .label("查看全部")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind }));
-                        })),
-                );
-                div().flex().flex_col().gap_2().child(heading).child(self.items(
-                    tab,
-                    kind,
-                    &items[..items.len().min(preview_count)],
-                    cx,
-                ))
+                let all = Button::new(("space-view-all", kind as usize))
+                    .ghost()
+                    .small()
+                    .label("查看全部")
+                    .child(Icon::new(IconName::ChevronRight).size(px(12. * self.layout.scale)))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind }));
+                    }));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        self.flow()
+                            .justify_between()
+                            .child(self.heading(kind.label()))
+                            .child(all),
+                    )
+                    .child(self.items(tab, kind, &items[..items.len().min(4)], cx))
             }))
     }
 
@@ -625,7 +784,43 @@ impl SpaceView {
         ))
     }
 
-    fn content_controls(&self, sections: &[ContentKind], content: &Content, cx: &Context<Self>) -> Div {
+    fn dynamic_controls(
+        &self,
+        feed: &gpui_kit::Entity<ui_dynamics::DynamicsView>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let tabs = [FeedTab::All, FeedTab::Video, FeedTab::TextAndImage];
+        let selected = tabs
+            .iter()
+            .position(|tab| Some(*tab) == feed.read(cx).space_filter())
+            .unwrap_or_default();
+        let filter = segmented_filter("space-dynamic-sections")
+            .flex_none()
+            .children(["全部", "视频", "图文"].map(|label| Tab::new().label(label)))
+            .selected_index(selected)
+            .on_click(cx.listener(move |view, &index: &usize, _, cx| {
+                if index != selected
+                    && let Panel::Dynamics { feed, .. } = &view.panel
+                {
+                    feed.update(cx, |feed, cx| {
+                        feed.set_space_filter(tabs[index], feed.space_keyword().to_owned(), cx)
+                    });
+                    cx.notify();
+                }
+            }));
+        self.flow()
+            .justify_end()
+            .child(filter)
+            .child(Styled::h(library_search(&self.input, cx), CONTROL_HEIGHT))
+    }
+
+    fn content_controls(&self, profile: &Profile, content: &Content, cx: &Context<Self>) -> Div {
+        let sections = profile
+            .tabs
+            .iter()
+            .find(|entry| entry.kind == content.tab)
+            .map(|entry| entry.sections.as_slice())
+            .unwrap_or_default();
         let kind = content.kind;
         let tab = content.tab;
         let playlist = content.playlist_scope().map(|tooltip| {
@@ -654,46 +849,49 @@ impl SpaceView {
                 .children(playlist.map(|button| div().ml_auto().child(button)));
         }
         if tab == SpaceTab::Uploads {
-            let sections = sections.to_vec();
+            let sections = upload_sections(sections);
             let selected = sections.iter().position(|&section| section == kind);
-            let filter = segmented_filter("space-upload-sections")
-                .flex_none()
-                .children(sections.iter().map(|&section| {
-                    Tab::new().label(if section == ContentKind::Collections {
-                        "合集与列表"
-                    } else {
-                        section.label()
-                    })
-                }))
-                .when_some(selected, |filter, index| filter.selected_index(index))
-                .on_click(cx.listener(move |_, &index: &usize, _, cx| {
-                    let section = sections[index];
-                    if kind != section {
-                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab, kind: section }));
-                    }
-                }));
+            let filter = (!sections.is_empty()).then(|| {
+                segmented_filter("space-upload-sections")
+                    .flex_none()
+                    .children(sections.iter().map(|&section| {
+                        Tab::new().label(if section == ContentKind::Collections {
+                            "合集与列表"
+                        } else {
+                            section.label()
+                        })
+                    }))
+                    .when_some(selected, |filter, index| filter.selected_index(index))
+                    .on_click(cx.listener(move |_, &index: &usize, _, cx| {
+                        let section = sections[index];
+                        if kind != section {
+                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                                tab,
+                                kind: section,
+                            }));
+                        }
+                    }))
+            });
 
-            let searchable = search_label(kind).is_some();
-            return self.flow().justify_between().child(filter).when(
-                searchable || playlist.is_some(),
-                |row| {
+            let own = self.viewer == Some(self.link.uid);
+            let searchable = search_label(kind, own).is_some();
+            return self
+                .flow()
+                .justify_end()
+                .children(filter)
+                .children(playlist)
+                .when(searchable, |row| {
+                    row.child(Styled::h(library_search(&self.input, cx), CONTROL_HEIGHT))
+                })
+                .when(own, |row| {
                     row.child(
-                        self.flow()
-                            .ml_auto()
-                            .when(searchable, |actions| {
-                                actions.child(
-                                    search_input(&self.input, cx)
-                                        .when(playlist.is_some(), |input| {
-                                            Styled::h(input, CONTROL_HEIGHT)
-                                        })
-                                        .w(px(220. * self.layout.scale))
-                                        .flex_none(),
-                                )
-                            })
-                            .children(playlist),
+                        Button::new("space-submit")
+                            .small()
+                            .label("网页投稿")
+                            .child(Icon::new(IconName::ExternalLink).size(px(14. * self.layout.scale)))
+                            .on_click(|_, _, cx| cx.open_url(app_core::space::account::SUBMISSION_URL)),
                     )
-                },
-            );
+                });
         }
         if sections.len() > 1 {
             self.flow().children(sections.iter().copied().map(|section| {
@@ -715,11 +913,6 @@ impl SpaceView {
         let kind = content.kind;
         let tab = content.tab;
         let entry = profile.tabs.iter().find(|entry| entry.kind == tab);
-        let controls = self.content_controls(
-            entry.map(|entry| entry.sections.as_slice()).unwrap_or_default(),
-            content,
-            cx,
-        );
         let results = match &content.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
             Read::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string())).child(
@@ -749,12 +942,11 @@ impl SpaceView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(controls)
-            .children(playlist_notice)
             .when(
-                tab != SpaceTab::Uploads && content.collection.is_none() && search_label(kind).is_some(),
-                |panel| panel.child(search_input(&self.input, cx)),
+                !content.upload_overview() && (self.mode != Mode::Mine || tab != SpaceTab::Home),
+                |panel| panel.child(self.content_controls(profile, content, cx)),
             )
+            .children(playlist_notice)
             .when(kind == ContentKind::Collections && content.collection.is_none(), |panel| {
                 let collections = entry.map(|entry| entry.collections.as_slice()).unwrap_or_default();
                 if collections.is_empty() {
@@ -796,8 +988,16 @@ impl SpaceView {
     }
 
     fn items(&self, tab: SpaceTab, kind: ContentKind, items: &[ContentItem], cx: &Context<Self>) -> Div {
+        let accent = self.palette.accent;
+        let emotes = match &self.emotes {
+            Read::Ready(emotes) => Some(emotes),
+            _ => None,
+        };
         let grid = self.layout.grid;
-        let cover_height = px((grid.width * 9. / 16.).min(200. * self.layout.scale));
+        let width = grid.width;
+        let recent = self.mode == Mode::Mine
+            && matches!(kind, ContentKind::RecentCoins | ContentKind::RecentLikes);
+        let cover_height = px((width * 9. / 16.).min(200. * self.layout.scale));
         let now = Utc::now();
         let hover = self.palette.hover_fill();
         let border = rgb(self.palette.input);
@@ -810,12 +1010,12 @@ impl SpaceView {
                     let title = item.title.clone();
                     let clickable = !matches!(target, ItemTarget::None);
                     let collection = matches!(target, ItemTarget::Collection(_));
-                    let accent = self.palette.accent;
                     let share = share_card(kind, item);
                     let creator = match (kind, &self.profile) {
-                        (ContentKind::Videos | ContentKind::ChargingVideos, Load::Ready(profile)) => {
-                            VideoCreator::known(Some(profile.uid), &profile.name)
-                        }
+                        (
+                            ContentKind::AllUploads | ContentKind::Videos | ContentKind::ChargingVideos,
+                            Load::Ready(profile),
+                        ) => VideoCreator::known(Some(profile.uid), &profile.name),
                         _ => None,
                     };
                     let video = match &target {
@@ -827,8 +1027,8 @@ impl SpaceView {
                     let upload_video = matches!(kind, ContentKind::Videos | ContentKind::ChargingVideos)
                         || (tab == SpaceTab::Uploads
                             && matches!(&target, ItemTarget::Link(LinkTarget::Video(_))));
-                    let metadata = item.video_metadata.as_ref().filter(|_| upload_video);
-                    let cover = if upload_video {
+                    let metadata = item.video_metadata.as_ref().filter(|_| upload_video || recent);
+                    let cover = if upload_video || recent {
                         Some(div().relative().w_full().aspect_ratio(16. / 9.).child(
                             div().absolute().inset_0().child(thumbnail(
                                 ui::cover(item.image.as_ref(), ObjectFit::Cover),
@@ -854,6 +1054,7 @@ impl SpaceView {
                     };
                     let content = div()
                         .id(("space-item-content", index))
+                        .text_color(rgb(self.palette.ink))
                         .children(cover)
                         .child(
                             div()
@@ -862,27 +1063,45 @@ impl SpaceView {
                                 .flex_col()
                                 .gap_1()
                                 .p_3()
-                                .when(upload_video, |body| body.p_2())
+                                .when(tab == SpaceTab::Uploads || upload_video || recent, |body| {
+                                    body.p_2()
+                                })
                                 .child(
                                     div()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .line_clamp(2)
-                                        .child(title.clone()),
+                                        .map(|text| {
+                                            if recent {
+                                                text.truncate()
+                                            } else {
+                                                text.line_clamp(2)
+                                            }
+                                        })
+                                        .child(if tab == SpaceTab::Uploads {
+                                            ui_dynamics::upload_title(&title, emotes, self.palette)
+                                        } else {
+                                            title.clone().into_any_element()
+                                        }),
                                 )
-                                .children(
-                                    metadata.and_then(|metadata| self.video_metadata(metadata, now)),
-                                )
-                                .when(!item.description.is_empty() && !upload_video, |body| {
-                                    body.child(self.muted(item.description.clone()).line_clamp(3))
-                                }),
+                                .children(metadata.and_then(|metadata| {
+                                    if recent && let Some(creator) = &metadata.creator {
+                                        return Some(self.muted(creator.clone()).truncate());
+                                    }
+                                    self.video_metadata(metadata, now)
+                                }))
+                                .when(
+                                    !item.description.is_empty() && !upload_video && !recent,
+                                    |body| {
+                                        body.child(self.muted(item.description.clone()).line_clamp(3))
+                                    },
+                                ),
                         )
                         .when(clickable, |card| {
                             card.focusable()
                                 .tab_stop(true)
                                 .cursor_pointer()
                                 .hover(move |card| card.text_color(rgb(accent)))
-                                .focus(move |card| card.text_color(rgb(accent)))
+                                .focus_visible(move |card| card.text_color(rgb(accent)))
                                 .on_click(cx.listener(move |view, _, _, cx| match &target {
                                     ItemTarget::Link(target) => {
                                         cx.emit(SpaceEvent::Content(target.clone()))
@@ -893,12 +1112,16 @@ impl SpaceView {
                                     ItemTarget::None => {}
                                 }))
                         });
-                    let content = if share.is_some() || item.dynamic_video.is_some() {
-                        self.content_menu(content, share, item.dynamic_video.clone(), cx)
+                    let content = if let Some(share) = share {
+                        content
+                            .context_menu(move |menu, _, _| {
+                                menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())))
+                            })
+                            .into_any_element()
                     } else {
                         VideoCardMenu::bind(content, video)
                     };
-                    let colors = if upload_video {
+                    let colors = if tab == SpaceTab::Uploads || upload_video || recent {
                         self.palette.card_colors()
                     } else {
                         None
@@ -920,26 +1143,6 @@ impl SpaceView {
                             card.hover(move |card| card.bg(hover).border_color(border))
                         })
                         .child(content)
-                        .when(!item.pictures.is_empty(), |card| {
-                            let photos: std::sync::Arc<[_]> = item.pictures.clone().into();
-                            let label = if photos.iter().any(|photo| photo.motion.is_some()) {
-                                "查看图片 · Live Photo"
-                            } else {
-                                "查看图片"
-                            };
-                            card.child(self.flow().px_2().pb_2().child(
-                                Button::new("space-open-gallery").ghost().label(label).on_click(
-                                    move |_, window, cx| {
-                                        OpenLightbox {
-                                            pictures: photos.clone(),
-                                            index: 0,
-                                            presentation: PicturePresentation::Window,
-                                        }
-                                        .open(window, cx);
-                                    },
-                                ),
-                            ))
-                        })
                 })),
         )
     }
@@ -971,38 +1174,8 @@ impl SpaceView {
         )
     }
 
-    fn content_menu(
-        &self,
-        card: Stateful<Div>,
-        share: Option<ShareCard>,
-        video: Option<VideoId>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let view = cx.weak_entity();
-        let busy = self.later_request.is_some();
-        card.focusable()
-            .tab_stop(true)
-            .context_menu(move |menu, _, _| {
-                menu.when_some(share.as_ref(), |menu, share| {
-                    menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())))
-                })
-                .when_some(video.as_ref(), |menu, video| {
-                    let view = view.clone();
-                    let video = video.clone();
-                    menu.item(PopupMenuItem::new("加入稍后再看").disabled(busy).on_click(
-                        move |_, window, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.add_watch_later(video.clone(), window, cx);
-                            });
-                        },
-                    ))
-                })
-            })
-            .into_any_element()
-    }
-
     fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {
-        let list = match medals {
+        match medals {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载粉丝勋章…", None),
             Read::Failed(error) => {
                 ui::notice(self.palette, "粉丝勋章加载失败", Some(&error.to_string())).child(
@@ -1011,27 +1184,87 @@ impl SpaceView {
                         .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
                 )
             }
-            Read::Ready(medals) if medals.is_empty() => ui::notice(self.palette, "暂无粉丝勋章", None),
+            Read::Ready(medals) if medals.is_empty() => ui::status_panel(
+                self.palette,
+                IconName::Medal,
+                rgb(self.palette.muted).into(),
+                "暂无粉丝勋章",
+                Some(if self.viewer == Some(self.link.uid) {
+                    "在直播间开通粉丝团后将展示在这里"
+                } else {
+                    "暂未展示粉丝勋章"
+                }),
+            ),
             Read::Ready(medals) => {
-                self.flow().children(medals.iter().enumerate().map(|(index, medal)| {
-                    let named = format!("{} · {} 级", medal.name, medal.level);
-                    let badge = Button::new(("space-medal", index))
-                        .label(named)
-                        .disabled(medal.user.is_none());
-                    match medal.user {
-                        Some(uid) => badge
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Profile(uid)))),
-                        None => badge,
-                    }
-                }))
+                let scale = self.layout.scale;
+                let columns = ((self.layout.width / scale + 10.) / 265.).floor().clamp(1., 4.) as u16;
+                let grid = ui::grid::CardGrid::fit(self.layout.width, 10. * scale, columns);
+                let palette = self.palette;
+                grid.container()
+                    .gap_y(px(grid.gap))
+                    .children(medals.iter().enumerate().map(|(index, medal)| {
+                        let name = medal.creator.clone().unwrap_or_else(|| {
+                            medal.user.map_or_else(|| "UP 主".into(), |uid| format!("UID {uid}"))
+                        });
+                        self.card()
+                            .id(("space-medal", index))
+                            .min_w_0()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .p_3()
+                            .child(ui_account::avatar(medal.avatar.as_ref(), px(32. * scale), palette))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(rgb(palette.ink))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .bg(palette.accent_fill(0.14))
+                                    .text_color(rgb(palette.accent))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(
+                                        div()
+                                            .max_w(px(84. * scale))
+                                            .truncate()
+                                            .px_2()
+                                            .py_1()
+                                            .child(medal.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .bg(palette.accent_fill(0.16))
+                                            .px_1()
+                                            .py_1()
+                                            .child(format!("Lv.{}", medal.level)),
+                                    ),
+                            )
+                            .when_some(medal.user, |card, uid| {
+                                card.focusable()
+                                    .tab_stop(true)
+                                    .cursor_pointer()
+                                    .hover(move |card| card.bg(palette.hover_fill()))
+                                    .focus_visible(move |card| card.border_color(rgb(palette.accent)))
+                                    .on_click(
+                                        cx.listener(move |_, _, _, cx| {
+                                            cx.emit(SpaceEvent::Profile(uid))
+                                        }),
+                                    )
+                            })
+                    }))
             }
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.heading("粉丝勋章"))
-            .child(list)
+        }
     }
 
     fn card(&self) -> Div {
@@ -1057,6 +1290,23 @@ impl SpaceView {
     }
 }
 
+fn upload_sections(sections: &[ContentKind]) -> Vec<ContentKind> {
+    if sections.len() < 2 {
+        return Vec::new();
+    }
+    let mut sections = sections.to_vec();
+    if has_uploads(&sections) {
+        sections.insert(0, ContentKind::AllUploads);
+        sections.sort_by_key(|kind| match kind {
+            ContentKind::AllUploads => 0,
+            ContentKind::Videos => 1,
+            ContentKind::Articles => 2,
+            _ => 3,
+        });
+    }
+    sections
+}
+
 fn live_target(room: NonZeroU64) -> Option<LinkTarget> {
     LinkTarget::parse(&format!("https://live.bilibili.com/{room}"))
 }
@@ -1067,7 +1317,7 @@ fn share_card(kind: ContentKind, item: &ContentItem) -> Option<ShareCard> {
     };
     if !matches!(
         kind,
-        ContentKind::Dynamics | ContentKind::Articles | ContentKind::ArticleCollections
+        ContentKind::AllUploads | ContentKind::Articles | ContentKind::ArticleCollections
     ) {
         return None;
     }
@@ -1083,4 +1333,24 @@ fn share_card(kind: ContentKind, item: &ContentItem) -> Option<ShareCard> {
         url: url.to_string(),
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn upload_filters_require_multiple_sections() {
+        use super::{ContentKind::*, upload_sections};
+        assert!(upload_sections(&[]).is_empty());
+        assert!(upload_sections(&[Articles]).is_empty());
+        assert!(upload_sections(&[Videos]).is_empty());
+        assert_eq!(upload_sections(&[Articles, Videos]), [AllUploads, Videos, Articles]);
+        assert_eq!(upload_sections(&[Videos, Collections]), [AllUploads, Videos, Collections]);
+    }
+
+    #[test]
+    fn topics_have_complete_utf8_ranges() {
+        let title = "正文 #2 #崩坏三##话题二# #未闭合";
+        let tags: Vec<_> = ui_dynamics::topic_ranges(title).map(|range| &title[range]).collect();
+        assert_eq!(tags, ["#崩坏三#", "#话题二#"]);
+    }
 }

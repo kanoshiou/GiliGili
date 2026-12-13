@@ -421,7 +421,7 @@ pub const fn favorite_folders(uid: NonZeroU64) -> Snapshot<Vec<Folder>> {
 const MINE: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(5), DAY);
 
 pub const fn mine_profile(uid: NonZeroU64) -> Snapshot<crate::space::content::Profile> {
-    Snapshot::new(SnapshotScope::Account(uid), "mine-profile", 1, MINE)
+    Snapshot::new(SnapshotScope::Account(uid), "mine-profile", 3, MINE)
 }
 
 pub const fn mine_dynamic_count(uid: NonZeroU64) -> Snapshot<u64> {

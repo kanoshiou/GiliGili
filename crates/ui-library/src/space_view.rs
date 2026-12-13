@@ -1,12 +1,17 @@
 mod render;
 
-use std::{collections::HashSet, num::NonZeroU64};
+use ui_dynamics::{DynamicsView, DynamicsEvent, Screen, FeedTab, compose::ResolveComposerChrome};
+
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU64,
+};
 
 use app_core::{
     Application, Episode, RequestError,
     accounts::Purpose,
     favorites::SubscriptionId,
-    links::{LinkTarget, SpaceLink, SpaceSection, VideoId, VideoLink},
+    links::{LinkTarget, SpaceLink, SpaceSection, VideoLink},
     list::ListAction,
     snapshots::{self, SnapshotStore},
     space::{
@@ -20,7 +25,6 @@ use app_core::{
 use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
-    component::WindowExt,
 };
 
 use ui_core::snapshot::{Load, LoadMode, Read};
@@ -33,7 +37,10 @@ use crate::{
     space_account_view::{Section as AccountSection, SpaceAccountEvent, SpaceAccountView},
 };
 
+const SPACE_FEED_WIDTH: f32 = 760.;
+
 pub enum SpaceEvent {
+    Dynamic(DynamicsEvent),
     SelectSubpage(SpaceSubpage),
     SignIn,
     Profile(NonZeroU64),
@@ -60,10 +67,40 @@ pub enum SpaceSubpage {
     Account(AccountSection),
 }
 
+fn has_uploads(sections: &[ContentKind]) -> bool {
+    sections
+        .iter()
+        .any(|kind| matches!(kind, ContentKind::Videos | ContentKind::Articles))
+}
+
 impl SpaceSubpage {
+    pub fn dynamics() -> Self {
+        Self::Content {
+            tab: SpaceTab::Dynamics,
+            kind: ContentKind::Dynamics,
+        }
+    }
+
+    pub fn is_media(&self) -> bool {
+        matches!(
+            self,
+            Self::Home
+                | Self::Content {
+                    tab: SpaceTab::Home,
+                    kind: ContentKind::RecentCoins | ContentKind::RecentLikes
+                }
+        )
+    }
+
     fn for_tab(tab: SpaceTab, sections: &[ContentKind]) -> Self {
         match (tab, sections.first()) {
             (SpaceTab::Home, _) | (_, None) => Self::Home,
+            (SpaceTab::Uploads, Some(ContentKind::Videos)) if sections.len() == 1 => {
+                Self::Content { tab, kind: ContentKind::Videos }
+            }
+            (SpaceTab::Uploads, _) if has_uploads(sections) => {
+                Self::Content { tab, kind: ContentKind::AllUploads }
+            }
             (_, Some(&kind)) => Self::Content { tab, kind },
         }
     }
@@ -90,6 +127,10 @@ impl Content {
             data: Read::Idle,
             playlist: PlaylistPreparation::Idle,
         }
+    }
+
+    fn upload_overview(&self) -> bool {
+        self.tab == SpaceTab::Uploads && self.collection.is_none()
     }
 
     fn source(&self) -> ContentSource {
@@ -156,7 +197,11 @@ enum PlaylistPreparation {
 
 enum Panel {
     Home,
-    Content(Content),
+    Content(Box<Content>),
+    Dynamics {
+        feed: Entity<DynamicsView>,
+        _events: Subscription,
+    },
     Medals(Read<Vec<Medal>>),
     Account,
 }
@@ -188,7 +233,11 @@ impl Layout {
             inset,
             width,
             scale,
-            grid: CardGrid::browse(width, settings),
+            grid: if mode == Mode::Mine {
+                CardGrid::library(width, settings)
+            } else {
+                CardGrid::browse(width, settings)
+            },
         }
     }
 }
@@ -199,6 +248,7 @@ struct ProfileRelations {
 }
 
 pub struct SpaceView {
+    composer_chrome: ResolveComposerChrome,
     link: SpaceLink,
     mode: Mode,
     accounts: Option<(Entity<ui_account::AccountView>, Subscription)>,
@@ -206,6 +256,7 @@ pub struct SpaceView {
     account_revision: u64,
     profile: Load<Profile>,
     dynamic_count: Option<u64>,
+    emotes: Read<HashMap<String, String>>,
     mine_checked: Option<std::time::Instant>,
     panel: Panel,
     pending_subpage: Option<SpaceSubpage>,
@@ -213,9 +264,9 @@ pub struct SpaceView {
     account: Option<(Entity<SpaceAccountView>, Subscription)>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
+    rails: HashMap<ContentKind, ScrollHandle>,
+    reaction: ContentKind,
     profile_notice: Option<RequestError>,
-    later_notice: Option<String>,
-    later_request: Option<Task<()>>,
     unavailable_tab: bool,
     profile_request: Option<Task<()>>,
     palette: Palette,
@@ -226,38 +277,60 @@ pub struct SpaceView {
 impl EventEmitter<SpaceEvent> for SpaceView {}
 
 impl SpaceView {
-    pub fn new(link: SpaceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(link, Mode::User, window, cx)
+    pub fn new(
+        link: SpaceLink,
+        composer_chrome: ResolveComposerChrome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(link, Mode::User, composer_chrome, window, cx)
     }
 
     pub fn for_mine(
         link: SpaceLink,
         accounts: Entity<ui_account::AccountView>,
+        composer_chrome: ResolveComposerChrome,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::with_mode(link, Mode::Mine, window, cx);
+        let mut view = Self::with_mode(link, Mode::Mine, composer_chrome, window, cx);
         let updates = cx.observe(&accounts, |_, _, cx| cx.notify());
         view.viewer = Some(view.link.uid);
         view.accounts = Some((accounts, updates));
         view
     }
 
-    fn with_mode(link: SpaceLink, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn with_mode(
+        link: SpaceLink,
+        mode: Mode,
+        composer_chrome: ResolveComposerChrome,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         let input_events = cx.subscribe_in(&input, window, |view, _, event, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+            if matches!(event, InputEvent::PressEnter { .. })
+                || (matches!(event, InputEvent::Change)
+                    && match &view.panel {
+                        Panel::Content(content) => !content.keyword.is_empty(),
+                        Panel::Dynamics { feed, .. } => !feed.read(cx).space_keyword().is_empty(),
+                        _ => false,
+                    }
+                    && view.input.read(cx).value().trim().is_empty())
+            {
                 view.search(cx);
             }
         });
         Self {
             link,
+            composer_chrome,
             mode,
             accounts: None,
             viewer: None,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             profile: Load::Loading,
             dynamic_count: None,
+            emotes: Read::Idle,
             mine_checked: None,
             panel: Panel::Home,
             pending_subpage: None,
@@ -265,9 +338,9 @@ impl SpaceView {
             account: None,
             input,
             scroll: ScrollHandle::new(),
+            rails: HashMap::new(),
+            reaction: ContentKind::RecentCoins,
             profile_notice: None,
-            later_notice: None,
-            later_request: None,
             unavailable_tab: false,
             profile_request: None,
             palette: Palette::LIGHT,
@@ -286,8 +359,12 @@ impl SpaceView {
         }
         Some(match &self.panel {
             Panel::Home => SpaceSubpage::Home,
+            Panel::Dynamics { .. } => SpaceSubpage::Content {
+                tab: SpaceTab::Dynamics,
+                kind: ContentKind::Dynamics,
+            },
             Panel::Content(content) => {
-                let Content { tab, kind, collection, .. } = content;
+                let Content { tab, kind, collection, .. } = content.as_ref();
                 if let Some((id, title)) = collection {
                     SpaceSubpage::Collection {
                         tab: *tab,
@@ -318,6 +395,9 @@ impl SpaceView {
     }
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Panel::Dynamics { feed, .. } = &self.panel {
+            feed.update(cx, |feed, cx| feed.activate(cx));
+        }
         if self.mode == Mode::Mine {
             if !self.refreshing()
                 && self
@@ -341,8 +421,6 @@ impl SpaceView {
             self.profile_request = None;
             self.profile = Load::Loading;
             self.profile_notice = None;
-            self.later_notice = None;
-            self.later_request = None;
             self.scroll.set_offset(Default::default());
         } else if account_changed {
             self.load_content(cx);
@@ -367,6 +445,7 @@ impl SpaceView {
         self.reload_profile(window, cx);
         match self.panel {
             Panel::Content(_) => self.load_content(cx),
+            Panel::Dynamics { ref feed, .. } => feed.update(cx, |view, cx| view.refresh(cx)),
             Panel::Medals(_) => self.load_medals(cx),
             Panel::Home | Panel::Account => {}
         }
@@ -376,45 +455,6 @@ impl SpaceView {
         if let Panel::Content(content) = &mut self.panel {
             content.playlist = PlaylistPreparation::Idle;
         }
-    }
-
-    fn add_watch_later(&mut self, video: VideoId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.later_request.is_some() {
-            return;
-        }
-        let client = match ui_core::services::application(cx).space_client() {
-            Ok(client) if client.uid().is_some() => client,
-            Ok(_) => {
-                cx.emit(SpaceEvent::SignIn);
-                return;
-            }
-            Err(error) => {
-                self.later_notice = Some(error.to_string());
-                cx.notify();
-                return;
-            }
-        };
-        let revision = AccountChanges::revision(cx, Purpose::Main);
-        self.later_notice = None;
-        self.later_request = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { client.add_watch_later(&video) })
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.later_request = None;
-                if revision == AccountChanges::revision(cx, Purpose::Main) {
-                    match result {
-                        Ok(()) => window.push_notification("已加入稍后再看", cx),
-                        Err(error) => {
-                            view.later_notice = Some(format!("无法加入稍后再看。{error}"));
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
     }
 
     pub fn set_layout(
@@ -427,6 +467,17 @@ impl SpaceView {
         let layout = Layout::new(width, self.mode, settings);
         let changed = self.layout != layout || self.palette != palette;
         self.layout = layout;
+        if let Panel::Dynamics { feed, .. } = &self.panel {
+            feed.update(cx, |feed, cx| {
+                feed.set_layout(
+                    self.layout.width,
+                    Some(SPACE_FEED_WIDTH * self.layout.scale),
+                    palette,
+                    settings,
+                    cx,
+                )
+            });
+        }
         if self.palette != palette {
             self.palette = palette;
             if let Some(relations) = &self.relations {
@@ -473,10 +524,17 @@ impl SpaceView {
                     })
                 });
                 let details = fetch.then(|| {
+                    let background = executor.clone();
                     executor.spawn(async move {
-                        let value = client?.mine_profile()?;
-                        profile.write_at(api.snapshots(), revision, &value);
-                        Ok(value)
+                        let client = client?;
+                        let value = client.mine_profile()?;
+                        let mut expanded = value.clone();
+                        let previews = background.spawn(async move {
+                            expand_previews(&mut expanded, &client);
+                            profile.write_at(api.snapshots(), revision, &expanded);
+                            expanded.previews
+                        });
+                        Ok((value, previews))
                     })
                 });
                 (details, stats)
@@ -498,8 +556,12 @@ impl SpaceView {
                 });
             }
             let (details, stats) = requests.unwrap_or_default();
+            let mut previews = None;
             if let Some(details) = details {
-                let response = details.await;
+                let response = details.await.map(|(value, task)| {
+                    previews = Some(task);
+                    value
+                });
                 let _ = view.update_in(cx, |view, window, cx| {
                     view.finish_profile(response, window, cx);
                 });
@@ -510,14 +572,25 @@ impl SpaceView {
                 None
             };
             let _ = view.update(cx, |view, cx| {
-                view.profile_request = None;
-                if matches!(view.profile, Load::Ready(_)) {
-                    view.mine_checked = Some(std::time::Instant::now());
-                }
                 match count {
                     Some(Ok(value)) => view.dynamic_count = Some(value),
                     Some(Err(_)) => eprintln!("无法读取当前账号的动态数（UID {uid}）"),
                     None => {}
+                }
+                cx.notify();
+            });
+            let expanded = if let Some(task) = previews {
+                Some(task.await)
+            } else {
+                None
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.profile_request = None;
+                if let Load::Ready(profile) = &mut view.profile {
+                    if let Some(previews) = expanded {
+                        profile.previews = previews;
+                    }
+                    view.mine_checked = Some(std::time::Instant::now());
                 }
                 cx.notify();
             });
@@ -584,6 +657,16 @@ impl SpaceView {
                 view.set_name(&profile.name, cx);
             });
         }
+        if self.mode == Mode::Mine {
+            for (kind, _) in &profile.previews {
+                if rail_limit(*kind).is_some() {
+                    self.rails.entry(*kind).or_default();
+                }
+            }
+        }
+        if let Some((account, _)) = &self.account {
+            account.update(cx, |view, cx| view.set_avatar(profile.avatar.clone(), cx));
+        }
         self.profile = Load::Ready(profile);
         if initial {
             if let Some(subpage) = self.pending_subpage.take() {
@@ -595,6 +678,12 @@ impl SpaceView {
     }
 
     fn apply_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Mine {
+            if !self.apply_subpage(SpaceSubpage::dynamics(), window, cx) {
+                self.apply_subpage(SpaceSubpage::Account(AccountSection::Profile), window, cx);
+            }
+            return;
+        }
         let preferred = match self.link.section {
             SpaceSection::Home => None,
             SpaceSection::Dynamics => Some((SpaceTab::Dynamics, ContentKind::Dynamics)),
@@ -641,12 +730,14 @@ impl SpaceView {
                 ..
             } => true,
             SpaceSubpage::Content { tab, kind } | SpaceSubpage::Collection { tab, kind, .. } => {
-                profile
-                    .tabs
-                    .iter()
-                    .any(|entry| entry.kind == *tab && entry.sections.contains(kind))
-                    || (*tab == SpaceTab::Home
-                        && profile.previews.iter().any(|(preview, _)| preview == kind))
+                profile.tabs.iter().any(|entry| {
+                    entry.kind == *tab
+                        && (entry.sections.contains(kind)
+                            || (*kind == ContentKind::AllUploads
+                                && *tab == SpaceTab::Uploads
+                                && has_uploads(&entry.sections)))
+                }) || (*tab == SpaceTab::Home
+                    && profile.previews.iter().any(|(preview, _)| preview == kind))
             }
             SpaceSubpage::Medals => profile.medals_visible,
             SpaceSubpage::Account(_) => self.viewer == Some(self.link.uid),
@@ -684,14 +775,41 @@ impl SpaceView {
         cx: &mut Context<Self>,
     ) {
         if collection.is_none()
-            && let Some(label) = search_label(kind)
+            && let Some(label) = search_label(kind, self.viewer == Some(self.link.uid))
         {
             self.input.update(cx, |input, cx| {
                 input.set_placeholder(label, window, cx);
                 input.set_value("", window, cx);
             });
         }
-        self.panel = Panel::Content(Content::new(tab, kind, collection));
+        if kind == ContentKind::Dynamics
+            && let Load::Ready(profile) = &self.profile
+        {
+            let person = app_core::dynamics::Person {
+                id: profile.uid,
+                name: profile.name.clone(),
+                avatar: profile.avatar.clone(),
+            };
+            let feed =
+                cx.new(|cx| DynamicsView::new(Screen::User(person), self.composer_chrome, window, cx));
+            let events = cx.subscribe(&feed, |_, _, event: &DynamicsEvent, cx| {
+                cx.emit(SpaceEvent::Dynamic(event.clone()))
+            });
+            let settings = cx.global::<CurrentSettings>().0.clone();
+            feed.update(cx, |view, cx| {
+                view.set_layout(
+                    self.layout.width,
+                    Some(SPACE_FEED_WIDTH * self.layout.scale),
+                    self.palette,
+                    &settings,
+                    cx,
+                );
+                view.set_space_filter(FeedTab::All, String::new(), cx);
+            });
+            self.panel = Panel::Dynamics { feed, _events: events };
+            return;
+        }
+        self.panel = Panel::Content(Box::new(Content::new(tab, kind, collection)));
         self.load_content(cx);
     }
 
@@ -730,10 +848,19 @@ impl SpaceView {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
+        if let Panel::Dynamics { feed, .. } = &self.panel {
+            let keyword = self.input.read(cx).value().trim().to_owned();
+            feed.update(cx, |view, cx| {
+                view.set_space_filter(view.space_filter().unwrap_or(FeedTab::All), keyword, cx)
+            });
+            return;
+        }
         let Panel::Content(content) = &mut self.panel else {
             return;
         };
-        if content.collection.is_some() || search_label(content.kind).is_none() {
+        if content.collection.is_some()
+            || search_label(content.kind, self.viewer == Some(self.link.uid)).is_none()
+        {
             return;
         }
         self.input.read(cx).value().trim().clone_into(&mut content.keyword);
@@ -767,7 +894,20 @@ impl SpaceView {
         let uid = self.link.uid;
         let viewer = self.viewer;
         let api = ui_core::services::application(cx);
-        let source = content.source();
+        let mut source = content.source();
+        if content.kind == ContentKind::AllUploads
+            && let Load::Ready(profile) = &self.profile
+            && let Some(entry) = profile.tabs.iter().find(|entry| entry.kind == SpaceTab::Uploads)
+        {
+            let mut kinds = entry
+                .sections
+                .iter()
+                .copied()
+                .filter(|kind| matches!(kind, ContentKind::Videos | ContentKind::Articles));
+            if let (Some(kind), None) = (kinds.next(), kinds.next()) {
+                source = ContentSource::Section { kind, keyword: content.keyword.clone() };
+            }
+        }
         let cursor = content.cursors.last().cloned().flatten();
         content.playlist = PlaylistPreparation::Idle;
         let task = cx.spawn(async move |view, cx| {
@@ -781,12 +921,38 @@ impl SpaceView {
             let _ = view.update(cx, |view, cx| {
                 if let Panel::Content(content) = &mut view.panel {
                     content.data = response.into();
+                    if content.upload_overview()
+                        && matches!(view.emotes, Read::Idle | Read::Failed(_))
+                        && let Read::Ready(page) = &content.data
+                        && page.items.iter().any(|item| ui_dynamics::has_emote_token(&item.title))
+                    {
+                        view.load_emotes(cx);
+                    }
                     cx.notify();
                 }
             });
         });
         content.data = Read::Loading { _task: task };
         cx.notify();
+    }
+
+    fn load_emotes(&mut self, cx: &mut Context<Self>) {
+        let api = ui_core::services::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.comments()
+                        .comment_emotes(None)
+                        .map(|emotes| emotes.into_iter().map(|emote| (emote.token, emote.url)).collect())
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.emotes = result.into();
+                cx.notify();
+            });
+        });
+        self.emotes = Read::Loading { _task: task };
     }
 
     fn prepare_playlist(&mut self, action: ListAction, _: &mut Window, cx: &mut Context<Self>) {
@@ -893,6 +1059,9 @@ impl SpaceView {
         let (account, _) = self.account.get_or_insert_with(|| {
             let view = cx.new(|cx| {
                 let mut view = SpaceAccountView::new(uid, section, window, cx);
+                if let Load::Ready(profile) = &self.profile {
+                    view.set_avatar(profile.avatar.clone(), cx);
+                }
                 view.set_palette(self.palette, cx);
                 view
             });
@@ -916,6 +1085,28 @@ impl SpaceView {
     }
 }
 
+fn expand_previews(profile: &mut Profile, client: &SpaceClient) {
+    let uid = profile.uid;
+    for (kind, items) in &mut profile.previews {
+        let Some(limit) = rail_limit(*kind) else { continue };
+        if items.len() < limit {
+            match client.content(uid, *kind, "", None) {
+                Ok(page) if page.items.len() > items.len() => *items = page.items,
+                Ok(_) => {}
+                Err(_) => eprintln!("无法补全空间预览（UID {uid}，{}）", kind.label()),
+            }
+        }
+        items.truncate(limit);
+    }
+}
+
+fn rail_limit(kind: ContentKind) -> Option<usize> {
+    match kind {
+        ContentKind::RecentCoins | ContentKind::RecentLikes => Some(ui_kit::ui::page::MediaRail::LIMIT),
+        _ => None,
+    }
+}
+
 fn mine_profile_plan(
     store: &dyn SnapshotStore,
     uid: NonZeroU64,
@@ -936,10 +1127,14 @@ fn current_client(api: Application, viewer: Option<NonZeroU64>) -> Result<SpaceC
     Ok(client)
 }
 
-fn search_label(kind: ContentKind) -> Option<&'static str> {
+fn search_label(kind: ContentKind, own: bool) -> Option<&'static str> {
     match kind {
-        ContentKind::Videos => Some("搜索此用户的投稿"),
-        ContentKind::Dynamics => Some("搜索此用户的动态"),
+        ContentKind::Videos | ContentKind::Articles | ContentKind::AllUploads => Some("搜索投稿"),
+        ContentKind::Dynamics => Some(if own {
+            "搜索我的动态"
+        } else {
+            "搜索 TA 的动态"
+        }),
         _ => None,
     }
 }
@@ -969,10 +1164,54 @@ mod tests {
     use ui_core::snapshot::fixtures::Snapshots;
 
     #[test]
+    fn space_search_uses_profile_owner_and_uploads_open_on_all() {
+        assert_eq!(search_label(ContentKind::Dynamics, true), Some("搜索我的动态"));
+        assert_eq!(search_label(ContentKind::Dynamics, false), Some("搜索 TA 的动态"));
+        assert_eq!(
+            SpaceSubpage::for_tab(SpaceTab::Uploads, &[ContentKind::Articles]),
+            SpaceSubpage::Content {
+                tab: SpaceTab::Uploads,
+                kind: ContentKind::AllUploads
+            }
+        );
+        assert_eq!(
+            SpaceSubpage::for_tab(SpaceTab::Uploads, &[ContentKind::Videos]),
+            SpaceSubpage::Content { tab: SpaceTab::Uploads, kind: ContentKind::Videos }
+        );
+        assert_eq!(
+            SpaceSubpage::for_tab(SpaceTab::Uploads, &[ContentKind::Videos, ContentKind::Articles]),
+            SpaceSubpage::Content {
+                tab: SpaceTab::Uploads,
+                kind: ContentKind::AllUploads
+            }
+        );
+        assert_eq!(
+            SpaceSubpage::for_tab(SpaceTab::Uploads, &[ContentKind::Collections]),
+            SpaceSubpage::Content {
+                tab: SpaceTab::Uploads,
+                kind: ContentKind::Collections
+            }
+        );
+    }
+
+    #[test]
+    fn only_activity_belongs_to_personal_media() {
+        assert!(SpaceSubpage::Home.is_media());
+        assert!(!SpaceSubpage::dynamics().is_media());
+        for kind in [ContentKind::RecentCoins, ContentKind::RecentLikes] {
+            assert!(SpaceSubpage::Content { tab: SpaceTab::Home, kind }.is_media());
+        }
+    }
+
+    #[test]
     fn mine_snapshot_preserves_preview_links_and_revalidates_only_when_needed() {
         let uid = NonZeroU64::MIN;
         let other = uid.checked_add(1).unwrap();
-        let link = VideoLink { id: VideoId::Av(other), part: None, start: None };
+        let link = VideoLink {
+            id: app_core::links::VideoId::Av(other),
+            part: None,
+            start: None,
+        };
         let profile = Profile {
             uid,
             name: "昵称".into(),
@@ -993,8 +1232,6 @@ mod tests {
                     image: None,
                     target: ItemTarget::Link(LinkTarget::Video(link.clone())),
                     video_metadata: None,
-                    dynamic_video: None,
-                    pictures: Vec::new(),
                 }],
             )],
             live: None,
