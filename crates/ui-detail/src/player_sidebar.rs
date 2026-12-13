@@ -240,6 +240,25 @@ impl DetailView {
         }
     }
 
+    pub(super) fn player_sidebar_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        let content = match self.player_sidebar.tab {
+            SidebarTab::Related => Some(self.player_sidebar_related(window, cx).into_any_element()),
+            SidebarTab::Episodes => self
+                .player_sidebar_episode_tab()
+                .and_then(|(tab, _)| self.player_sidebar_episode_list(tab, cx)),
+            SidebarTab::Comments => None,
+        };
+        div().size_full().min_h_0().flex().flex_col().child(
+            content.unwrap_or_else(|| {
+                ui::notice(self.palette.player(), "加载中…", None).into_any_element()
+            }),
+        )
+    }
+
     pub(super) fn render_player_sidebar(
         &mut self,
         layout: SidebarLayout,
@@ -322,13 +341,19 @@ impl DetailView {
                     })),
             );
         let body = match selected {
-            SidebarTab::Comments => comments.map(IntoElement::into_any_element),
-            SidebarTab::Related => Some(self.player_sidebar_related(window, cx).into_any_element()),
-            SidebarTab::Episodes => {
-                episode_tab.and_then(|(tab, _)| self.player_sidebar_episode_list(tab, cx))
-            }
-        }
-        .unwrap_or_else(|| ui::notice(palette, "加载中…", None).into_any_element());
+            SidebarTab::Comments => comments
+                .map(|comments| {
+                    comments
+                        .cached(gpui_kit::StyleRefinement::default().min_h_0().flex_1().w_full())
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| ui::notice(palette, "加载中…", None).into_any_element()),
+            SidebarTab::Related | SidebarTab::Episodes => div()
+                .flex_1()
+                .min_h_0()
+                .child(self.player_sidebar_panel.element())
+                .into_any_element(),
+        };
         PlayerTheme::sidebar_scope(
             div()
                 .id("player-sidebar")

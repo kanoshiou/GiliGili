@@ -21,7 +21,32 @@ use ui_kit::ui;
 use super::{flow, heading};
 
 impl DynamicsView {
-    pub(super) fn reaction_rows(
+    pub(super) fn reaction_row(&self, index: usize, reaction: &Reaction, cx: &Context<Self>) -> Div {
+        let uid = reaction.person.id;
+        self.section()
+            .child(
+                flow()
+                    .child(self.avatar(Some(&reaction.person)))
+                    .child(
+                        Button::new(("dynamic-reactor", index))
+                            .ghost()
+                            .label(reaction.person.name.clone())
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(DynamicsEvent::User(uid)))),
+                    )
+                    .children((!reaction.action.is_empty()).then(|| self.muted(reaction.action.clone())))
+                    .children(reaction.post.map(|id| {
+                        Button::new(("dynamic-reaction-post", index))
+                            .ghost()
+                            .label("查看转发")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))))
+                            }))
+                    })),
+            )
+            .children(reaction.text.as_ref().map(|text| div().child(text.clone())))
+    }
+
+    pub(super) fn reaction_status(
         &self,
         kind: ReactionKind,
         people: &Pages<Reaction>,
@@ -31,39 +56,6 @@ impl DynamicsView {
             .flex()
             .flex_col()
             .gap_2()
-            .children(people.rows.iter().enumerate().map(|(index, reaction)| {
-                let uid = reaction.person.id;
-                self.section()
-                    .child(
-                        flow()
-                            .child(self.avatar(Some(&reaction.person)))
-                            .child(
-                                Button::new(("dynamic-reactor", index))
-                                    .ghost()
-                                    .label(reaction.person.name.clone())
-                                    .on_click(
-                                        cx.listener(move |_, _, _, cx| {
-                                            cx.emit(DynamicsEvent::User(uid))
-                                        }),
-                                    ),
-                            )
-                            .children(
-                                (!reaction.action.is_empty())
-                                    .then(|| self.muted(reaction.action.clone())),
-                            )
-                            .children(reaction.post.map(|id| {
-                                Button::new(("dynamic-reaction-post", index))
-                                    .ghost()
-                                    .label("查看转发")
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(DynamicsEvent::Open(Screen::Post(
-                                            DetailTarget::Dynamic(id),
-                                        )))
-                                    }))
-                            })),
-                    )
-                    .children(reaction.text.as_ref().map(|text| div().child(text.clone())))
-            }))
             .children(people.error.as_ref().map(|error| self.muted(error.error.to_string())))
             .when(people.request.is_some(), |body| body.child(self.muted("正在加载…")))
             .when(people.loaded && people.rows.is_empty() && people.next.is_none(), |body| {

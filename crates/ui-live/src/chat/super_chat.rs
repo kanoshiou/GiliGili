@@ -139,7 +139,6 @@ impl LiveView {
     }
 
     fn select_super_chat(&mut self, id: NonZeroU64, expanded: bool, cx: &mut Context<Self>) {
-        self.chat.follow_tail();
         self.chat.session.super_chat = Some(Selection { id, expanded });
         cx.notify();
     }

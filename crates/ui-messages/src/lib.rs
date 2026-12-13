@@ -19,8 +19,8 @@ use app_core::{
     messages::{MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
-    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, ScrollHandle, Subscription, Task,
-    Window,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, ListState, ListAlignment,
+    ScrollHandle, Subscription, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -72,6 +72,7 @@ impl Screen {
 }
 
 struct Paged<T, C> {
+    rows: ListState,
     items: Vec<T>,
     next: Option<C>,
     status: Load<()>,
@@ -81,6 +82,7 @@ impl<T, C: Clone> Paged<T, C> {
     fn begin(&mut self, reset: bool) -> Option<C> {
         if reset {
             self.items.clear();
+            self.rows.reset(1);
             self.next = None;
         }
         self.status = Load::Loading;
@@ -91,9 +93,12 @@ impl<T, C: Clone> Paged<T, C> {
         match result {
             Ok((mut items, next)) => {
                 if prepend {
+                    self.rows.splice(1..1, items.len());
                     items.append(&mut self.items);
                     self.items = items;
                 } else {
+                    let end = self.rows.item_count();
+                    self.rows.splice(end - 1..end, items.len() + 1);
                     self.items.extend(items);
                 }
                 self.next = next;
@@ -111,6 +116,7 @@ impl<T, C: Clone> Paged<T, C> {
 impl<T, C> Default for Paged<T, C> {
     fn default() -> Self {
         Self {
+            rows: ListState::new(1, ListAlignment::Top, px(240.)),
             items: Vec::new(),
             next: None,
             status: Load::Loading,
@@ -703,7 +709,8 @@ impl Render for MessagesView {
                 self.header_button("messages-settings", "消息设置", IconName::Settings)
                     .on_click(|_, window, cx| {
                         use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
-                        window.dispatch_action(Box::new(OpenSettings::Section(Section::Messages)), cx)
+                        window
+                            .dispatch_action(Box::new(OpenSettings::Section(Section::Notifications)), cx)
                     }),
             );
         let body = match &self.screen {

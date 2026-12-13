@@ -7,8 +7,8 @@ use app_core::{
     offline::{Kind, Options},
 };
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, ScrollHandle, Subscription,
-    Window,
+    App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, UniformListScrollHandle,
+    ScrollStrategy, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Icon, Placement, Sizable, WindowExt,
@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb,
+    px, rgb, uniform_list,
 };
 
 use ui_core::{actions::ShowOffline, services::application, snapshot::Read};
@@ -31,9 +31,37 @@ use crate::downloads;
 
 const MODES: [(Kind, &str); 2] = [(Kind::Video, "视频"), (Kind::Audio, "仅音频")];
 const EPISODE_COLUMNS: usize = 3;
+const CELL_HEIGHT: f32 = 30.;
+const CELL_GAP: f32 = 4.;
+const GRID_INSET: f32 = 6.;
+const GRID_MAX_HEIGHT: f32 = 176.;
+
+struct EpisodeAvailability {
+    available: BTreeSet<EpisodeIndex>,
+    count: usize,
+    can_select_all: bool,
+}
+
+impl EpisodeAvailability {
+    fn load(picker: &Picker, kind: Kind, cx: &App) -> Result<Self, String> {
+        let available = available(picker.catalog(), kind, cx)?;
+        let mut result = Self { available, count: 0, can_select_all: false };
+        result.update(picker);
+        Ok(result)
+    }
+
+    fn update(&mut self, picker: &Picker) {
+        self.count = picker.selected().intersection(&self.available).count();
+        self.can_select_all = picker
+            .visible()
+            .iter()
+            .any(|id| self.available.contains(id) && !picker.selected().contains(id));
+    }
+}
 
 struct Selection {
     picker: Picker,
+    availability: Result<EpisodeAvailability, String>,
     reference: EpisodeIndex,
     streams: Read<AvailableStreams>,
     video: Option<u32>,
@@ -63,7 +91,8 @@ pub struct DownloadPanel {
     selection: Read<Selection>,
     query: Entity<InputState>,
     _query_events: Subscription,
-    episode_scroll: ScrollHandle,
+    episode_scroll: UniformListScrollHandle,
+    _queue_events: Subscription,
     video_quality_focus: FocusHandle,
     audio_quality_focus: FocusHandle,
     group_focus: FocusHandle,
@@ -86,7 +115,10 @@ impl DownloadPanel {
                 && let Read::Ready(selection) = &mut panel.selection
                 && selection.picker.filter(&query.read(cx).value())
             {
-                panel.episode_scroll.set_offset(Default::default());
+                panel.episode_scroll = UniformListScrollHandle::new();
+                if let Ok(availability) = &mut selection.availability {
+                    availability.update(&selection.picker);
+                }
                 cx.notify();
             }
         });
@@ -96,7 +128,10 @@ impl DownloadPanel {
             selection: Read::Idle,
             query,
             _query_events: query_events,
-            episode_scroll: ScrollHandle::new(),
+            episode_scroll: UniformListScrollHandle::new(),
+            _queue_events: cx.observe(&downloads::global(cx), |panel, _, cx| {
+                panel.refresh_availability(cx);
+            }),
             video_quality_focus: cx.focus_handle(),
             audio_quality_focus: cx.focus_handle(),
             group_focus: cx.focus_handle(),
@@ -106,6 +141,13 @@ impl DownloadPanel {
         };
         panel.load(cx);
         panel
+    }
+
+    fn refresh_availability(&mut self, cx: &mut Context<Self>) {
+        if let Read::Ready(selection) = &mut self.selection {
+            selection.availability = EpisodeAvailability::load(&selection.picker, self.kind, cx);
+            cx.notify();
+        }
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -126,6 +168,7 @@ impl DownloadPanel {
                         let picker = Picker::new(catalog);
                         reveal_current(&panel.episode_scroll, &picker);
                         Selection {
+                            availability: EpisodeAvailability::load(&picker, panel.kind, cx),
                             picker,
                             reference,
                             streams: Read::Idle,
@@ -220,17 +263,19 @@ impl DownloadPanel {
         let Read::Ready(selection) = &mut self.selection else {
             return;
         };
-        let Ok(available) = available(selection.picker.catalog(), self.kind, cx) else {
+        let Ok(availability) = &mut selection.availability else {
             return;
         };
-        if !edit(&mut selection.picker, &available) {
+        if !edit(&mut selection.picker, &availability.available) {
             return;
         }
+        availability.update(&selection.picker);
+        let available = &availability.available;
         let selected = selection.picker.selected();
         if (!selected.contains(&selection.reference) || !matches!(selection.streams, Read::Ready(_)))
             && let Some(next) = prefer
                 .filter(|id| selected.contains(id) && available.contains(id))
-                .or_else(|| selected.intersection(&available).next().copied())
+                .or_else(|| selected.intersection(available).next().copied())
         {
             selection.reference = next;
             self.load_qualities(cx);
@@ -250,6 +295,9 @@ impl DownloadPanel {
         };
         if !edit(&mut selection.picker) {
             return;
+        }
+        if let Ok(availability) = &mut selection.availability {
+            availability.update(&selection.picker);
         }
         reveal_current(&self.episode_scroll, &selection.picker);
         self.query.update(cx, |query, cx| query.set_value("", window, cx));
@@ -288,6 +336,7 @@ impl DownloadPanel {
             Ok(0) => window.push_notification("所选分集已在离线缓存中。", cx),
             Ok(count) => {
                 selection.picker.clear();
+                self.refresh_availability(cx);
                 window.push_notification(format!("已将 {count} 集加入下载队列。"), cx);
             }
             Err(error) => self.notice = Some(format!("无法加入下载队列。{error}")),
@@ -298,11 +347,11 @@ impl DownloadPanel {
     fn ready(&self, selection: &Selection, palette: Palette, cx: &Context<Self>) -> Div {
         let picker = &selection.picker;
         let catalog = picker.catalog();
-        let available = match available(catalog, self.kind, cx) {
-            Ok(available) => available,
-            Err(message) => return ui::notice(palette, &message, None),
+        let availability = match &selection.availability {
+            Ok(availability) => availability,
+            Err(message) => return ui::notice(palette, message, None),
         };
-        let count = picker.selected().intersection(&available).count();
+        let count = availability.count;
         let can_queue = count > 0
             && selection.options(self.kind, self.play_info).is_some()
             && matches!(selection.streams, Read::Ready(_));
@@ -314,7 +363,7 @@ impl DownloadPanel {
             .gap_3()
             .child(self.parameters(selection, palette, cx))
             .when(show_episodes, |panel| {
-                panel.child(self.episodes(picker, &available, palette, cx))
+                panel.child(self.episodes(picker, availability, palette, cx))
             })
             .children(
                 self.notice
@@ -386,7 +435,7 @@ impl DownloadPanel {
                     if panel.kind != kind {
                         panel.kind = kind;
                         panel.notice = None;
-                        cx.notify();
+                        panel.refresh_availability(cx);
                     }
                 })),
         );
@@ -507,15 +556,13 @@ impl DownloadPanel {
     fn episodes(
         &self,
         picker: &Picker,
-        available: &BTreeSet<EpisodeIndex>,
+        availability: &EpisodeAvailability,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
         let current = picker.catalog().selected;
-        let can_select_all = picker
-            .visible()
-            .iter()
-            .any(|id| available.contains(id) && !picker.selected().contains(id));
+        let available = &availability.available;
+        let can_select_all = availability.can_select_all;
         div()
             .flex()
             .flex_col()
@@ -552,50 +599,76 @@ impl DownloadPanel {
                             ),
                     ),
             )
-            .child(
+            .child(self.episode_grid(picker.visible().len(), palette, cx))
+    }
+
+    fn episode_grid(&self, len: usize, palette: Palette, cx: &Context<Self>) -> Div {
+        let panel = div()
+            .relative()
+            .rounded_md()
+            .bg(rgb(palette.chrome))
+            .pt(px(GRID_INSET))
+            .pb(px(GRID_INSET - CELL_GAP))
+            .pl(px(GRID_INSET))
+            .pr(px(ui::theme::SCROLLBAR_TRACK_WIDTH));
+        if len == 0 {
+            return panel.child(
                 div()
-                    .relative()
-                    .rounded_md()
-                    .bg(rgb(palette.chrome))
-                    .child(
-                        ui::nested_vertical_scroll(div().id("cache-episode-picker"))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .py(px(6.))
-                            .pl(px(6.))
-                            .pr(px(ui::theme::SCROLLBAR_TRACK_WIDTH))
-                            .max_h(px(176.))
-                            .track_scroll(&self.episode_scroll)
-                            .when(picker.visible().is_empty(), |viewport| {
-                                viewport.child(
-                                    div()
-                                        .p_2()
-                                        .text_sm()
-                                        .text_color(rgb(palette.muted))
-                                        .child("没有匹配的分集"),
-                                )
-                            })
-                            .children(picker.visible().chunks(EPISODE_COLUMNS).map(|ids| {
-                                div()
-                                    .grid()
-                                    .grid_cols(EPISODE_COLUMNS as u16)
-                                    .flex_none()
-                                    .w_full()
-                                    .gap(px(4.))
-                                    .children(ids.iter().filter_map(|&id| {
-                                        self.episode_cell(
-                                            picker,
-                                            id,
-                                            available.contains(&id),
-                                            palette,
-                                            cx,
-                                        )
-                                    }))
-                            })),
-                    )
-                    .child(Scrollbar::vertical(&self.episode_scroll).id("cache-episode-scrollbar")),
-            )
+                    .p_2()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child("没有匹配的分集"),
+            );
+        }
+        let count = len.div_ceil(EPISODE_COLUMNS);
+        let height =
+            ((CELL_HEIGHT + CELL_GAP) * count as f32).min(GRID_MAX_HEIGHT - 2. * GRID_INSET + CELL_GAP);
+        let owner = cx.weak_entity();
+        let rows = uniform_list("cache-episode-picker", count, move |range, _, cx| {
+            owner
+                .update(cx, |panel, cx| panel.episode_rows(range, palette, cx))
+                .unwrap_or_default()
+        })
+        .w_full()
+        .h(px(height))
+        .track_scroll(&self.episode_scroll)
+        .on_scroll(ui::stop_vertical_scroll_propagation);
+        panel
+            .child(rows)
+            .child(Scrollbar::vertical(&self.episode_scroll).id("cache-episode-scrollbar"))
+    }
+
+    fn episode_rows(
+        &self,
+        range: std::ops::Range<usize>,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Vec<Div> {
+        let Read::Ready(selection) = &self.selection else {
+            return Vec::new();
+        };
+        let Ok(availability) = &selection.availability else {
+            return Vec::new();
+        };
+        let picker = &selection.picker;
+        let visible = picker.visible();
+        let start = (range.start * EPISODE_COLUMNS).min(visible.len());
+        let end = (range.end * EPISODE_COLUMNS).min(visible.len());
+        visible[start..end]
+            .chunks(EPISODE_COLUMNS)
+            .map(|ids| {
+                div()
+                    .grid()
+                    .grid_cols(EPISODE_COLUMNS as u16)
+                    .w_full()
+                    .h(px(CELL_HEIGHT + CELL_GAP))
+                    .pb(px(CELL_GAP))
+                    .gap(px(CELL_GAP))
+                    .children(ids.iter().filter_map(|&id| {
+                        self.episode_cell(picker, id, availability.available.contains(&id), palette, cx)
+                    }))
+            })
+            .collect()
     }
 
     fn scope_selector(&self, picker: &Picker, palette: Palette, cx: &Context<Self>) -> Div {
@@ -699,7 +772,7 @@ impl DownloadPanel {
         };
         Some(
             Checkbox::new(("cache-episode", id.get()))
-                .h(px(30.))
+                .h(px(CELL_HEIGHT))
                 .min_w_0()
                 .px_2()
                 .items_center()
@@ -830,11 +903,14 @@ fn soft_picker(id: impl Into<ElementId>, label: &str, palette: Palette, cx: &App
     .max_w_full()
 }
 
-fn reveal_current(scroll: &ScrollHandle, picker: &Picker) {
-    scroll.set_offset(Default::default());
-    if let Some(position) = picker.visible().iter().position(|&id| id == picker.catalog().selected) {
-        scroll.scroll_to_item(position / EPISODE_COLUMNS);
-    }
+fn reveal_current(scroll: &UniformListScrollHandle, picker: &Picker) {
+    let position = picker
+        .visible()
+        .iter()
+        .position(|&id| id == picker.catalog().selected)
+        .unwrap_or(0);
+    scroll.0.borrow().base_handle.set_offset(Default::default());
+    scroll.scroll_to_item(position / EPISODE_COLUMNS, ScrollStrategy::Nearest);
 }
 
 fn available(catalog: &Catalog, kind: Kind, cx: &App) -> Result<BTreeSet<EpisodeIndex>, String> {
@@ -858,4 +934,48 @@ fn available(catalog: &Catalog, kind: Kind, cx: &App) -> Result<BTreeSet<Episode
 
 fn text_button(id: &'static str, label: &'static str) -> Button {
     Button::new(id).text().small().label(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU32, NonZeroU64};
+    use app_core::{download::Episode, links::Bvid};
+    use super::*;
+
+    #[test]
+    fn filtering_changes_select_all_without_losing_hidden_selections() {
+        let bvid = Bvid::from_aid(NonZeroU64::MIN).unwrap();
+        let entries = (1..=100)
+            .map(|part| Episode {
+                bvid: bvid.clone(),
+                aid: None,
+                cid: NonZeroU64::new(u64::from(part)).unwrap(),
+                part: NonZeroU32::new(part).unwrap(),
+                episode_id: None,
+                video_title: String::new(),
+                title: String::new(),
+                cover: None,
+                duration_ms: 0,
+                group: None,
+            })
+            .collect();
+        let mut picker = Picker::new(Catalog::new(entries, vec![], (&bvid, NonZeroU64::MIN)).unwrap());
+        let mut availability = EpisodeAvailability {
+            available: picker.visible().iter().copied().collect(),
+            count: 0,
+            can_select_all: false,
+        };
+        assert!(picker.filter("p100"));
+        availability.update(&picker);
+        assert_eq!(availability.count, 1);
+        assert!(availability.can_select_all);
+        assert!(picker.check_visible(&availability.available));
+        availability.update(&picker);
+        assert_eq!(availability.count, 2);
+        assert!(!availability.can_select_all);
+        assert!(picker.filter(""));
+        availability.update(&picker);
+        assert!(availability.can_select_all);
+        assert_eq!(availability.count, 2);
+    }
 }

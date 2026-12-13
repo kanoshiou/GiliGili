@@ -143,6 +143,24 @@ pub fn reaction_count(count: u64) -> String {
     format!("{}.{}{unit}", tenths / TENTHS, tenths % TENTHS)
 }
 
+pub fn virtual_list<V: 'static>(
+    id: &'static str,
+    state: &ListState,
+    cx: &gpui_kit::Context<V>,
+    row: impl Fn(&V, usize, &gpui_kit::Context<V>) -> Option<gpui_kit::AnyElement> + 'static,
+) -> Div {
+    let owner = cx.weak_entity();
+    let rows = gpui_kit::list(state.clone(), move |index, _, cx| {
+        let item = owner.update(cx, |view, cx| row(view, index, cx)).ok().flatten();
+        div().id((id, index)).w_full().children(item).into_any_element()
+    });
+    with_vertical_scrollbar(
+        div().flex_1().min_w_0().min_h_0().child(rows.size_full()),
+        state,
+        Some(id.into()),
+    )
+}
+
 #[track_caller]
 pub fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
     let content_id = gpui_kit::Element::id(&content);

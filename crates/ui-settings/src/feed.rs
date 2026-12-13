@@ -250,6 +250,10 @@ impl SettingsView {
                     words.editor.render(
                         label,
                         &words.words,
+                        self.settings.scale(),
+                        move |view, index| {
+                            view.feed_settings.keywords[keyword as usize].words.get(index).cloned()
+                        },
                         move |view, word, _, cx| {
                             view.feed_settings.keywords[keyword as usize]
                                 .words

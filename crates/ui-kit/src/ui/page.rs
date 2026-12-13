@@ -227,6 +227,24 @@ impl PageLayout {
         Self { library: true, ..Self::new(scroll, header, body) }
     }
 
+    pub fn library_list(header: impl IntoElement, list: Div) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .px(PAGE_PADDING)
+            .pt_4()
+            .gap_3()
+            .child(header)
+            .child(list)
+    }
+
+    pub fn library_row() -> Div {
+        div().w_full().pr(LIBRARY_SCROLL_GUTTER)
+    }
+
     pub fn footer(mut self, footer: Option<impl IntoElement>) -> Self {
         self.footer = footer.map(IntoElement::into_any_element);
         self
@@ -396,12 +414,20 @@ impl MediaLayout {
             )
     }
 
-    pub fn items(self, width: f32, settings: &Settings) -> Div {
+    pub fn row_grid(self, width: f32, settings: &Settings) -> (CardGrid, Pixels) {
+        let scale = settings.scale();
         match self {
-            Self::List => div().flex().flex_col(),
+            Self::List => {
+                (CardGrid::fit(width, 0., 1), super::MediaRow::new(width / scale, scale).height)
+            }
             Self::Grid => {
                 let grid = CardGrid::library(width, settings);
-                grid.container().gap_y(px(grid.gap))
+                let padding = 16. * scale + 2.;
+                let cover = (grid.width - padding).max(0.) * 9. / 16.;
+                let title = 44. * scale;
+                let metadata = 18. * scale * 2.;
+                let gaps = 16. * scale;
+                (grid, px((cover + padding + title + metadata + gaps).ceil()))
             }
         }
     }

@@ -114,7 +114,10 @@ impl Render for DynamicsView {
         let feed = panel.is_none() && matches!(self.body, Body::Feed(_));
         let detail = panel.is_none() && matches!(self.body, Body::Post(..));
         let max_width = px(self.reading_width());
-        let virtualized = panel.is_none() && self.body.listing().is_some();
+        let virtualized = panel.is_none()
+            && (self.body.listing().is_some()
+                || matches!(&self.body, Body::Post(_, Load::Ready(_), discussion)
+                if matches!(discussion.active, DiscussionTab::Reactions(_))));
         let scroll = if panel.is_some() {
             &self.panel_scroll
         } else {
@@ -173,7 +176,7 @@ impl Render for DynamicsView {
                     .flex_col()
                     .min_h_0()
                     .w_full()
-                    .when(!virtualized, |column| column.max_w(max_width).mx_auto())
+                    .when(!virtualized || detail, |column| column.max_w(max_width).mx_auto())
                     .when(!detail, |column| column.pb_3())
                     .when(!feed && !detail, |column| column.pt_3())
                     .when(virtualized, |column| column.flex_1())
@@ -185,7 +188,7 @@ impl Render for DynamicsView {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .when(!feed, |viewport| viewport.px(ui::rem(INSET)))
+                        .when(!feed && !detail, |viewport| viewport.px(ui::rem(INSET)))
                         .child(column)
                 } else {
                     ui::scroll_area(
@@ -437,9 +440,12 @@ impl DynamicsView {
                 Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
                     .mx(ui::rem(DETAIL_GUTTER))
                     .my_3(),
+                Load::Ready(_) if matches!(discussion.active, DiscussionTab::Reactions(_)) => {
+                    self.reaction_list(discussion, cx)
+                }
                 Load::Ready(post) => div()
                     .child(div().px(ui::rem(DETAIL_GUTTER)).child(self.post_card(post, true, cx)))
-                    .child(self.discussion(post, discussion, cx)),
+                    .child(self.discussion(post, cx)),
                 Load::Failed(error) => {
                     ui::notice(self.palette, "无法打开动态", Some(&error.to_string()))
                         .mx(ui::rem(DETAIL_GUTTER))
@@ -629,7 +635,7 @@ impl DynamicsView {
         )
     }
 
-    fn discussion(&self, post: &Post, discussion: &Discussion, cx: &Context<Self>) -> Stateful<Div> {
+    fn discussion(&self, post: &Post, cx: &Context<Self>) -> Stateful<Div> {
         let section = div()
             .id("dynamic-discussion")
             .anchor_scroll(Some(self.discussion_anchor.clone()))
@@ -647,16 +653,51 @@ impl DynamicsView {
             .flex_col()
             .gap_3()
             .children(self.discussion_tabs(&cx.entity()))
-            .child(match discussion.active {
-                DiscussionTab::Comments => self.muted(if post.comments_closed {
-                    "评论已关闭"
-                } else {
-                    "评论不可用"
-                }),
-                DiscussionTab::Reactions(kind) => {
-                    self.reaction_rows(kind, discussion.reactions(kind), cx)
-                }
-            })
+            .child(self.muted(if post.comments_closed {
+                "评论已关闭"
+            } else {
+                "评论不可用"
+            }))
+    }
+
+    fn reaction_list(&self, discussion: &Discussion, cx: &Context<Self>) -> Div {
+        let DiscussionTab::Reactions(kind) = discussion.active else {
+            return div();
+        };
+        let count = discussion.reactions(kind).rows.len() + 3;
+        let state = discussion.reaction_list.get_or_init(|| {
+            let state = gpui_kit::ListState::new(count, gpui_kit::ListAlignment::Top, px(320.));
+            state.scroll_to(gpui_kit::ListOffset {
+                item_ix: 0,
+                offset_in_item: -self.scroll.offset().y,
+            });
+            state
+        });
+        let previous = state.item_count();
+        if previous != count {
+            let stable = count.min(previous) - 1;
+            state.splice(stable..previous, count - stable);
+        }
+        ui::virtual_list("dynamic-reactions", state, cx, move |view, index, cx| {
+            let Body::Post(_, Load::Ready(post), discussion) = &view.body else {
+                return None;
+            };
+            let people = discussion.reactions(kind);
+            let row = div().w_full().px(ui::rem(DETAIL_GUTTER));
+            let element = match index {
+                0 => row.child(view.post_card(post, true, cx)),
+                1 => row
+                    .border_t_1()
+                    .border_color(rgb(view.palette.border))
+                    .py_3()
+                    .children(view.discussion_tabs(&cx.entity())),
+                _ => match people.rows.get(index - 2) {
+                    Some(reaction) => row.pb_2().child(view.reaction_row(index - 2, reaction, cx)),
+                    None => row.pb_3().child(view.reaction_status(kind, people, cx)),
+                },
+            };
+            Some(element.into_any_element())
+        })
     }
 
     fn listing(&self, listing: &Listing, cx: &Context<Self>) -> Div {

@@ -241,7 +241,7 @@ impl DetailView {
                     episode: *season.queue.current(),
                     shown_section: season.shown_section,
                     order: season.queue.order(),
-                    scroll: ScrollPosition::from_handle(&season.scroll),
+                    scroll: ScrollPosition::from_handle(&season.scroll.0.borrow().base_handle),
                 }),
             },
         };
@@ -260,7 +260,7 @@ impl DetailView {
                 .map(Arc::new)
                 .or_else(|| self.history_comments.clone()),
             scroll: ScrollPosition::from_handle(&self.scroll),
-            episode_scroll: ScrollPosition::from_handle(&self.episode_scroll),
+            episode_scroll: ScrollPosition::from_handle(&self.episode_scroll_handle()),
             sidebar_tab: self.sidebar_tab,
             sidebar_width: self.sidebar_width,
             picture: self.picture,
@@ -292,7 +292,7 @@ impl DetailView {
                                 season.order,
                             )
                         {
-                            season.scroll.restore(&restored.scroll);
+                            season.scroll.restore(&restored.scroll.0.borrow().base_handle);
                             mode = PlaybackMode::Season { link: link.clone(), playback: restored };
                         }
                         Some(queue)
@@ -353,7 +353,7 @@ impl DetailView {
             }
             view.history_comments = snapshot.comments.clone();
             snapshot.scroll.restore(&view.scroll);
-            snapshot.episode_scroll.restore(&view.episode_scroll);
+            snapshot.episode_scroll.restore(&view.episode_scroll_handle());
             view.sidebar_tab = snapshot.sidebar_tab;
             view.sidebar_width = snapshot.sidebar_width;
             view.picture = snapshot.picture;

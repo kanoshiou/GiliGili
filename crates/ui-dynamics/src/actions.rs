@@ -190,7 +190,10 @@ impl DynamicsView {
         let Body::Post(_, Load::Ready(_), discussion) = &mut self.body else {
             return;
         };
-        discussion.active = tab;
+        if discussion.active != tab {
+            discussion.reaction_list.take();
+            discussion.active = tab;
+        }
         if let DiscussionTab::Reactions(kind) = tab {
             let people = discussion.reactions(kind);
             if !people.loaded && people.request.is_none() && people.error.is_none() {

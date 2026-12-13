@@ -179,7 +179,7 @@ impl DetailView {
         let (player, sidebar_width) = if let Some(layout) = theater {
             (PlayerLayout::Expanded(layout), None)
         } else {
-            let ColumnWidths { main: width, sidebar } = self.video_columns(shell, cx);
+            let ColumnWidths { main: width, sidebar } = self.video_columns(shell);
             let height = if self.media.audio_only {
                 player::AUDIO_HEIGHT
             } else {
@@ -218,12 +218,7 @@ impl DetailView {
             self.page_lower_content(layout, has_related, &page_scroll_frame, window, cx);
         let stage = self.page_stage(layout, window, cx);
         let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
-            let frame = self.sidebar_scroll_latch.frame();
-            let rail = self.page_episode_rail(true, has_related, &frame, window, cx);
-            (
-                None,
-                Some(self.page_side_column(width, layout.shell, rail, &frame, window, cx)),
-            )
+            (None, Some(self.page_side_column(width, layout.shell, window, cx)))
         } else if layout.is_theater() {
             (None, None)
         } else {
@@ -511,20 +506,24 @@ impl DetailView {
         })
     }
 
+    pub(super) fn page_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let frame = self.sidebar_scroll_latch.frame();
+        let rail = self.page_episode_rail(true, self.has_page_related(), &frame, window, cx);
+        div().size_full().flex().flex_col().child(frame.observe(ui::scroll_area(
+            &self.sidebar_scroll,
+            div().id("video-sidebar-scroll").pr_2().children(rail),
+        )))
+    }
+
     fn page_side_column(
         &self,
         width: f32,
         shell: PlaybackShell,
-        rail: Option<AnyElement>,
-        frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         PlaybackShell::split_sidebar(
-            div().h_full().flex().flex_col().child(frame.observe(ui::scroll_area(
-                &self.sidebar_scroll,
-                div().id("video-sidebar-scroll").pr_2().children(rail),
-            ))),
+            div().h_full().child(self.sidebar_panel.element()),
             "video-sidebar-split",
             width,
             self.palette,
@@ -574,10 +573,10 @@ impl DetailView {
         )
     }
 
-    fn video_columns(&self, shell: PlaybackShell, cx: &App) -> ColumnWidths {
+    fn video_columns(&self, shell: PlaybackShell) -> ColumnWidths {
         let stacked = self.playback_kind().is_local_file()
             || self.media.audio_only
-            || self.playback_kind().is_offline() && !self.cached_has_lists(cx);
+            || self.playback_kind().is_offline() && !self.cached_has_lists();
         let sidebar = (!stacked).then_some(InlineSidebar::Video);
         if self.media.audio_only {
             shell.column_widths(self.content_width, sidebar, self.sidebar_width)
@@ -589,7 +588,7 @@ impl DetailView {
 
     pub(super) fn has_sidebar_column(&self, cx: &App) -> bool {
         let shell = PlaybackShell::new(cx.global::<ui_core::services::CurrentSettings>().0.scale());
-        self.video_columns(shell, cx).sidebar.is_some()
+        self.video_columns(shell).sidebar.is_some()
     }
 
     pub(super) fn narrow_page(&self, window: &Window, cx: &App) -> bool {

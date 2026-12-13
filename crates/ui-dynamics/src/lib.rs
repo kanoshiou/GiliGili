@@ -412,6 +412,7 @@ enum DiscussionTab {
 struct Discussion {
     post: Option<DynamicId>,
     active: DiscussionTab,
+    reaction_list: std::cell::OnceCell<gpui_kit::ListState>,
     reposts: Pages<Reaction>,
     likes: Pages<Reaction>,
 }

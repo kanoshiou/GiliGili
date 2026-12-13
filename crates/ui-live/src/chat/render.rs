@@ -9,14 +9,15 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Animation, AnimationExt, Context, Div, FontWeight, Hsla, ObjectFit, Stateful, Window,
+    Animation, AnimationExt, Context, Div, FollowMode, FontWeight, Hsla, ObjectFit, Stateful, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
+        scroll::Scrollbar,
     },
-    div,
+    div, list,
     prelude::*,
     px, rgb,
 };
@@ -31,11 +32,11 @@ use ui_kit::ui::{self, Palette, feedback::copy_button, player::input::focus_afte
 use super::{ChatPost, LIKE_CONFIRMATION_DURATION, LiveView, Load, Pane, Selection};
 
 impl LiveView {
-    pub(crate) fn chat_panel(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn chat_panel(&mut self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
+        let ids = self.messages.chat(self.chat.shields()).map(|(id, _)| id).collect();
+        self.chat.timeline.sync(ids);
         let state = &self.chat.session;
-        let messages = self.messages.chat(self.chat.shields());
-        let empty = messages.clone().next().is_none();
         let rank = state.pane == Some(Pane::Rank);
         let root = div()
             .size_full()
@@ -97,7 +98,7 @@ impl LiveView {
                                     .on_click(cx.listener(
                                         |view, event, window, cx| {
                                             focus_after_pointer(event, &view.focus, window, cx);
-                                            view.chat.scroll.scroll_to_bottom();
+                                            view.chat.timeline.state.set_follow_mode(FollowMode::Tail);
                                             cx.notify();
                                         },
                                     )),
@@ -109,24 +110,7 @@ impl LiveView {
             return root.child(self.chat_pane(Pane::Rank, cx));
         }
         root.children(self.super_chat_strip(cx))
-            .child(ui::scroll_area(
-                &self.chat.scroll,
-                div().id("live-chat-scroll").child(
-                    div()
-                        .min_h_full()
-                        .flex()
-                        .flex_col()
-                        .justify_end()
-                        .px_1()
-                        .py_1()
-                        .children(
-                            empty.then(|| {
-                                self.chat_caption("等待直播间弹幕…").text_xs().text_center().p_2()
-                            }),
-                        )
-                        .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
-                ),
-            ))
+            .child(self.chat_messages(cx))
             .children(state.pane.map(|pane| self.chat_pane(pane, cx)))
             .children(
                 state
@@ -135,6 +119,33 @@ impl LiveView {
                     .map(|selection| self.chat_selection(selection, cx)),
             )
             .child(self.chat_composer(cx))
+    }
+
+    fn chat_messages(&self, cx: &Context<Self>) -> Div {
+        let timeline = &self.chat.timeline;
+        let viewport = div().relative().flex_1().min_h_0().min_w_0().px_1().py_1();
+        if timeline.ids.is_empty() {
+            return viewport
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(self.chat_caption("等待直播间弹幕…").text_xs().text_center().p_2());
+        }
+        let owner = cx.weak_entity();
+        let messages = list(timeline.state.clone(), move |index, _, cx| {
+            owner
+                .update(cx, |view, cx| {
+                    let id = *view.chat.timeline.ids.get(index)?;
+                    let message = view.messages.chat_message(id)?;
+                    Some(view.chat_row(id, message, cx).into_any_element())
+                })
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| div().into_any_element())
+        });
+        viewport
+            .child(messages.size_full())
+            .child(Scrollbar::vertical(&timeline.state).id("live-chat-scrollbar"))
     }
 
     pub(crate) fn player_chat_editor(
@@ -417,7 +428,6 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         if self.chat.session.report.is_none() {
-            self.chat.follow_tail();
             self.chat.session.selected = Some(Selection::Menu { row, message });
             self.chat.session.pane = None;
             window.focus(&self.chat.selection_focus, cx);

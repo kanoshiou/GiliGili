@@ -14,7 +14,8 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Task, Window,
+    AppContext, Context, Entity, Focusable, FollowMode, ListAlignment, ListState, Subscription, Task,
+    Window,
     base::input::{InputEvent, InputState},
     component::WindowExt,
     px,
@@ -38,9 +39,41 @@ pub(super) struct Chat {
     medals_focus: gpui_kit::FocusHandle,
     selection_focus: gpui_kit::FocusHandle,
     shield_input: Entity<InputState>,
-    scroll: ScrollHandle,
+    timeline: ChatList,
     session: RoomSession,
     _subscriptions: [Subscription; 3],
+}
+
+struct ChatList {
+    state: ListState,
+    ids: Vec<usize>,
+}
+
+impl ChatList {
+    fn new() -> Self {
+        let state = ListState::new(0, ListAlignment::Bottom, px(160.));
+        state.set_follow_mode(FollowMode::Tail);
+        Self { state, ids: Vec::new() }
+    }
+
+    fn sync(&mut self, ids: Vec<usize>) {
+        if self.ids == ids {
+            return;
+        }
+        let removed = ids
+            .first()
+            .and_then(|first| self.ids.iter().position(|id| id == first))
+            .unwrap_or_default();
+        let shared = self.ids[removed..].iter().zip(&ids).take_while(|(a, b)| a == b).count();
+        if removed != 0 {
+            self.state.splice(0..removed, 0);
+        }
+        self.state.splice(shared..self.state.item_count(), ids.len() - shared);
+        if ids.is_empty() {
+            self.state.set_follow_mode(FollowMode::Tail);
+        }
+        self.ids = ids;
+    }
 }
 
 enum ChatPost {
@@ -225,7 +258,7 @@ impl Chat {
             medals_focus: cx.focus_handle().tab_stop(true),
             selection_focus: cx.focus_handle(),
             shield_input,
-            scroll: ScrollHandle::new(),
+            timeline: ChatList::new(),
             session: RoomSession::default(),
             _subscriptions: [compose_events, player_events, shield_events],
         }
@@ -233,19 +266,13 @@ impl Chat {
 
     pub(super) fn reset(&mut self, window: Option<&mut Window>, cx: &mut Context<LiveView>) {
         self.session = RoomSession::default();
-        self.scroll = ScrollHandle::new();
+        self.timeline = ChatList::new();
         if let Some(window) = window {
             self.composer.update(cx, |input, cx| input.set_value("", window, cx));
             self.player_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.shield_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
-        }
-    }
-
-    pub(super) fn follow_tail(&self) {
-        if self.scroll.offset().y + self.scroll.max_offset().y <= px(2.) {
-            self.scroll.scroll_to_bottom();
         }
     }
 
@@ -261,7 +288,6 @@ impl LiveView {
         }
         self.chat.reset(Some(window), cx);
         self.chat.session.room = Some(room);
-        self.chat.follow_tail();
         let api = ui_core::services::application(cx);
         self.chat.session.accounts = Some(Self::chat_request(
             window,
@@ -402,7 +428,6 @@ impl LiveView {
         if self.chat.session.report.is_some() || self.chat.session.selected.take().is_none() {
             return false;
         }
-        self.chat.follow_tail();
         if self.chat.selection_focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }

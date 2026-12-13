@@ -9,7 +9,7 @@ use app_core::{
     dynamics::{DynamicId, FeedItem, FeedPage, FollowedAuthor, Page, Source},
     snapshots::{self, SnapshotStore},
 };
-use gpui_kit::{Context, Entity, ScrollHandle, Task};
+use gpui_kit::{Context, Entity, ScrollStrategy, Task, base::VirtualListScrollHandle};
 
 use ui_core::snapshot::LoadMode;
 use ui_kit::ui::{feedback::Feedback};
@@ -24,7 +24,8 @@ pub(super) struct Feed {
     pub(super) tab: FeedTab,
     pub(super) active: FeedEntry,
     pub(super) followed: Pages<FollowedAuthor>,
-    pub(super) followed_scroll: ScrollHandle,
+    pub(super) followed_scroll: VirtualListScrollHandle,
+    pub(super) followed_sizes: std::cell::OnceCell<std::rc::Rc<Vec<gpui_kit::Size<gpui_kit::Pixels>>>>,
     followed_head: Option<Page<FollowedAuthor>>,
     pub(super) followed_refresh: Option<Task<()>>,
     recent: VecDeque<FeedEntry>,
@@ -37,7 +38,8 @@ impl Feed {
             tab,
             active: FeedEntry::new(tab.source()),
             followed: Pages::default(),
-            followed_scroll: ScrollHandle::new(),
+            followed_scroll: VirtualListScrollHandle::new(),
+            followed_sizes: Default::default(),
             followed_head: None,
             followed_refresh: None,
             recent: VecDeque::new(),
@@ -80,7 +82,7 @@ impl Feed {
             return false;
         };
         author.has_update = false;
-        self.followed_scroll.scroll_to_item(index);
+        self.followed_scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         self.select(Source::Followed(id))
     }
 
@@ -105,6 +107,7 @@ impl Feed {
         if self.followed_head.as_ref() == Some(&page) {
             return false;
         }
+        self.followed_sizes.take();
         self.followed = Pages {
             rows: page.items.clone(),
             next: page.next.clone(),
@@ -132,6 +135,7 @@ impl Feed {
         let Some(items) = self.followed.finish(result, offset) else {
             return;
         };
+        self.followed_sizes.take();
         let rows = &mut self.followed.rows;
         let mut ids: HashSet<_> = rows.iter().map(|author| author.person.id).collect();
         rows.extend(items.into_iter().filter(|author| ids.insert(author.person.id)));

@@ -109,6 +109,9 @@ enum Append {
 
 struct Entries {
     items: Vec<ListItem>,
+    keys: BTreeSet<ListKey>,
+    has_completed: bool,
+    history: Box<render::HistoryGroups>,
     next: Append,
     consumed: Vec<Cursor>,
     removed: Vec<NonZeroU64>,
@@ -118,6 +121,9 @@ impl Entries {
     fn new(page: ListPage, removed: Vec<NonZeroU64>) -> Self {
         let mut entries = Self {
             items: Vec::new(),
+            keys: BTreeSet::new(),
+            has_completed: false,
+            history: Default::default(),
             next: Append::Finished,
             consumed: Vec::new(),
             removed,
@@ -127,16 +133,15 @@ impl Entries {
     }
 
     fn append(&mut self, page: ListPage) {
-        let mut keys = self
-            .items
-            .iter()
-            .filter_map(|item| item.key.clone())
-            .collect::<BTreeSet<_>>();
+        let start = self.items.len();
         self.items.extend(page.items.into_iter().filter(|item| match &item.key {
             Some(ListKey::WatchLater(aid)) if self.removed.contains(aid) => false,
-            Some(key) => keys.insert(key.clone()),
+            Some(key) => self.keys.insert(key.clone()),
             None => true,
         }));
+        self.has_completed |= self.items[start..].iter().any(|item| {
+            matches!(item.key, Some(ListKey::History(_))) && item.progress == Some(Progress::Completed)
+        });
         self.next = page
             .next
             .filter(|cursor| !self.consumed.contains(cursor))

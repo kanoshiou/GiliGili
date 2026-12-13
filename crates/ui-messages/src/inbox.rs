@@ -15,7 +15,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    AppContext, Context, Entity, PathPromptOptions, ScrollHandle, Subscription, Task, Window,
+    AppContext, Context, Entity, PathPromptOptions, ListOffset, px, Subscription, Task, Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::WindowExt,
 };
@@ -29,6 +29,7 @@ pub(super) struct InboxState {
     title: String,
     entries: Paged<InboxEntry, InboxCursor>,
     removed_through: HashMap<ConversationId, u64>,
+    matches: Option<Vec<usize>>,
     filter: Option<(Entity<InputState>, Subscription)>,
     menu: Option<InboxMenu>,
     request: Option<Task<()>>,
@@ -44,6 +45,7 @@ impl Default for InboxState {
             title: "会话".into(),
             entries: Paged::default(),
             removed_through: HashMap::new(),
+            matches: None,
             filter: None,
             menu: None,
             request: None,
@@ -61,6 +63,7 @@ impl InboxState {
 
     fn complete_page(&mut self, result: Result<Inbox, RequestError>, first_page: bool) {
         self.request = None;
+        self.matches = None;
         self.loaded = true;
         self.entries.complete(
             result.map(|mut page| {
@@ -72,6 +75,20 @@ impl InboxState {
             }),
             false,
         );
+        self.fill_chat_avatar();
+    }
+
+    fn fill_chat_avatar(&mut self) {
+        if let Some(chat) = self.chat.as_mut()
+            && chat.peer.avatar.is_none()
+        {
+            chat.peer.avatar = self.entries.items.iter().find_map(|entry| match entry {
+                InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
+                    conversation.avatar.clone()
+                }
+                _ => None,
+            });
+        }
     }
 
     fn conversation_timestamp(&self, id: ConversationId) -> Option<u64> {
@@ -91,6 +108,7 @@ impl InboxState {
         if let Some(timestamp) = timestamp.or_else(|| self.conversation_timestamp(id)) {
             let cutoff = self.removed_through.entry(id).or_insert(timestamp);
             *cutoff = (*cutoff).max(timestamp);
+            self.matches = None;
             Self::filter_removed(&mut self.entries.items, &self.removed_through);
         }
         if self.chat.as_ref().is_some_and(|chat| chat.peer.id == id) {
@@ -166,7 +184,6 @@ enum ChatPane {
 struct Chat {
     peer: Peer,
     messages: Paged<Message, HistoryCursor>,
-    scroll: ScrollHandle,
     history_request: Option<Task<()>>,
     receipt: Option<ReadReceipt>,
     history_emotes: BTreeMap<String, String>,
@@ -201,6 +218,9 @@ impl MessagesView {
             return;
         }
         let group = self.inbox.group;
+        if reset {
+            self.inbox.matches = None;
+        }
         let cursor = self.inbox.entries.begin(reset);
         let first_page = cursor.is_none();
         self.inbox.request = Some(Self::fetch(
@@ -263,7 +283,6 @@ impl MessagesView {
         self.inbox.chat = Some(Chat {
             peer,
             messages: Paged::default(),
-            scroll: ScrollHandle::new(),
             history_request: None,
             receipt: None,
             history_emotes: BTreeMap::new(),
@@ -278,6 +297,7 @@ impl MessagesView {
             emotes: None,
             emote_request: None,
         });
+        self.inbox.fill_chat_avatar();
         self.load_history(true, cx);
     }
 
@@ -320,9 +340,13 @@ impl MessagesView {
                     .flatten();
                 if chat.messages.complete(result, true) {
                     if let Some(added) = added {
-                        chat.scroll.scroll_to_top_of_item(added + 1);
+                        if chat.messages.rows.logical_scroll_top().item_ix == 0 {
+                            chat.messages
+                                .rows
+                                .scroll_to(ListOffset { item_ix: added + 1, offset_in_item: px(0.) });
+                        }
                     } else {
-                        chat.scroll.scroll_to_bottom();
+                        chat.messages.rows.scroll_to_end();
                     }
                 }
                 cx.notify();
@@ -602,7 +626,7 @@ impl MessagesView {
         if let Some(chat) = &mut self.inbox.chat {
             chat.settings_request = None;
             chat.pane = ChatPane::Messages;
-            chat.scroll.scroll_to_bottom();
+            chat.messages.rows.scroll_to_end();
             cx.notify();
         }
     }
@@ -633,7 +657,16 @@ impl MessagesView {
             move |view, _, _| {
                 if let Some(chat) = view.inbox.chat.as_mut().filter(|chat| chat.peer.id == id) {
                     chat.deleted_messages.insert(key);
-                    chat.messages.items.retain(|message| message.key != Some(key));
+                    let mut position = 1;
+                    chat.messages.items.retain(|message| {
+                        if message.key == Some(key) {
+                            chat.messages.rows.splice(position..position + 1, 0);
+                            false
+                        } else {
+                            position += 1;
+                            true
+                        }
+                    });
                 }
             },
         );
@@ -745,6 +778,27 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn paging_preserves_the_viewport_and_the_status_row() {
+        let mut rows = Paged::<usize, usize>::default();
+        rows.complete(Ok(((20..40).collect(), Some(20))), true);
+        rows.rows.scroll_to(ListOffset { item_ix: 8, offset_in_item: px(7.) });
+        rows.complete(Ok(((0..20).collect(), None)), true);
+        let top = rows.rows.logical_scroll_top();
+        assert_eq!(rows.items[top.item_ix - 1], 27);
+        assert_eq!(top.offset_in_item, px(7.));
+        assert_eq!(rows.rows.item_count(), 41);
+        rows.begin(true);
+        assert_eq!(rows.rows.item_count(), 1);
+        rows.rows.scroll_to(Default::default());
+        rows.complete(Ok(((0..10).collect(), Some(10))), false);
+        assert_eq!(rows.rows.logical_scroll_top().item_ix, 0);
+        rows.rows.scroll_to(ListOffset { item_ix: 10, offset_in_item: px(0.) });
+        rows.complete(Ok(((10..30).collect(), None)), false);
+        assert_eq!(rows.rows.logical_scroll_top().item_ix, 10);
+        assert_eq!(rows.rows.item_count(), 31);
     }
 
     #[test]

@@ -390,12 +390,15 @@ impl SettingsView {
                                 .child(hint("暂无自定义屏蔽规则", cx)),
                         )
                     })
-                    .children(
-                        rules
-                            .iter()
-                            .enumerate()
-                            .map(|(index, rule)| self.danmaku_rule_row(index, rule, palette, cx)),
-                    ),
+                    .when(!rules.is_empty(), |list| {
+                        let scale = self.settings.scale();
+                        let grid = crate::ui::grid::CardGrid::fit(row_width * scale, 0., 1);
+                        let height = gpui_kit::px(44. * scale + 1.);
+                        list.child(grid.items(rules.len(), height, cx, move |view, index, cx| {
+                            let rule = view.settings.danmaku.rules.get(index)?;
+                            Some(view.danmaku_rule_row(index, rule, palette, cx).into_any_element())
+                        }))
+                    }),
             )
     }
 

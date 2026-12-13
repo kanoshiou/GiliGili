@@ -20,7 +20,6 @@ impl MedalList {
 
 impl LiveView {
     pub(super) fn toggle_chat_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat.follow_tail();
         let open = self.chat.session.pane != Some(pane);
         self.chat.session.pane = open.then_some(pane);
         if self.chat.session.report.is_none() {
@@ -86,7 +85,6 @@ impl LiveView {
                 move || client.shields(room),
                 |view, result, _, _| {
                     view.chat.session.shields = result.into();
-                    view.chat.follow_tail();
                     view.refresh_live_cues();
                 },
             ),
@@ -157,7 +155,6 @@ impl LiveView {
                 view.chat.session.shield_write.take();
                 match result {
                     Ok(updated) => {
-                        view.chat.follow_tail();
                         if let ShieldEdit::AddUser(user) = &edit
                             && matches!(&view.chat.session.selected, Some(Selection::Menu { message, .. }) if message.sender.as_ref().is_some_and(|sender| sender.uid == user.uid))
                         {

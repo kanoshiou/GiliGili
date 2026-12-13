@@ -248,38 +248,41 @@ impl MessagesView {
         if let Some(likes) = &page.likes {
             return self.like_view(likes, cx);
         }
-        let last = page.entries.items.len().saturating_sub(1);
-        div().flex_1().min_h_0().flex().flex_col().child(
-            self.scroll_panel(
-                "notifications-list",
-                div().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .max_w(px(NOTICE_WIDTH))
-                        .mx_auto()
-                        .children(page.entries.items.iter().enumerate().map(|(index, notice)| {
-                            match notice.kind {
-                                NoticeKind::System => self
-                                    .system_notice(index, index != last, notice, cx)
-                                    .into_any_element(),
-                                _ => self
-                                    .compact_notice(index, index != last, notice, cx)
-                                    .into_any_element(),
-                            }
-                        }))
-                        .child(self.list_status(
-                            &page.entries,
-                            "暂无通知",
-                            "加载更多通知",
-                            "more-notifications",
-                            Self::load_notices,
-                            cx,
-                        )),
-                ),
-            ),
-        )
+        ui::virtual_list("notifications-list", &page.entries.rows, cx, |view, index, cx| {
+            let Screen::Notices(page) = &view.screen else {
+                return None;
+            };
+            let row = if let Some(notice) = page.entries.items.get(index) {
+                let separated = index + 1 < page.entries.items.len();
+                match notice.kind {
+                    NoticeKind::System => {
+                        view.system_notice(index, separated, notice, cx).into_any_element()
+                    }
+                    _ => view.compact_notice(index, separated, notice, cx).into_any_element(),
+                }
+            } else {
+                view.list_status(
+                    &page.entries,
+                    "暂无通知",
+                    "加载更多通知",
+                    "more-notifications",
+                    Self::load_notices,
+                    cx,
+                )
+                .into_any_element()
+            };
+            Some(
+                div()
+                    .w_full()
+                    .max_w(px(NOTICE_WIDTH))
+                    .mx_auto()
+                    .px_3()
+                    .when(index == 0, |row| row.pt_3())
+                    .when(index == page.entries.items.len(), |row| row.pb_3())
+                    .child(row)
+                    .into_any_element(),
+            )
+        })
     }
 
     fn notice_message(&self, text: &str, mention: Option<&str>) -> AnyElement {
@@ -576,41 +579,45 @@ impl MessagesView {
                     .child(self.title("点赞详情")),
             )
             .child(self.divider())
-            .child(
-                self.scroll_panel(
-                    "like-details",
+            .child(ui::virtual_list("like-details", &likes.people.rows, cx, |view, index, cx| {
+                let Screen::Notices(page) = &view.screen else {
+                    return None;
+                };
+                let likes = page.likes.as_ref()?;
+                let row = if let Some(person) = likes.people.items.get(index) {
                     div()
+                        .id(("like-person", index))
                         .flex()
-                        .flex_col()
                         .gap_2()
-                        .children(likes.people.items.iter().enumerate().map(|(index, person)| {
-                            div()
-                                .id(("like-person", index))
-                                .flex()
-                                .gap_2()
-                                .items_center()
-                                .p_2()
-                                .rounded_md()
-                                .bg(rgb(self.palette.surface))
-                                .child(self.avatar(person.avatar.as_ref(), &person.name))
-                                .child(self.title(person.name.clone()).flex_1())
-                                .children(person.uid.map(|id| {
-                                    self.content_button(
-                                        LinkTarget::user_home(id).to_string(),
-                                        "查看空间",
-                                        cx,
-                                    )
-                                }))
+                        .items_center()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(view.palette.surface))
+                        .child(view.avatar(person.avatar.as_ref(), &person.name))
+                        .child(view.title(person.name.clone()).flex_1())
+                        .children(person.uid.map(|id| {
+                            view.content_button(LinkTarget::user_home(id).to_string(), "查看空间", cx)
                         }))
-                        .child(self.list_status(
-                            &likes.people,
-                            "暂无点赞详情",
-                            "加载更多",
-                            "more-like-details",
-                            Self::load_likes,
-                            cx,
-                        )),
-                ),
-            )
+                        .into_any_element()
+                } else {
+                    view.list_status(
+                        &likes.people,
+                        "暂无点赞详情",
+                        "加载更多",
+                        "more-like-details",
+                        Self::load_likes,
+                        cx,
+                    )
+                    .into_any_element()
+                };
+                Some(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .when(index == 0, |row| row.pt_3())
+                        .child(row)
+                        .into_any_element(),
+                )
+            }))
     }
 }

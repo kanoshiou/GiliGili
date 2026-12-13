@@ -46,9 +46,7 @@ fn player_chat_preserves_sidebar_replies_and_newer_drafts() {
     });
 }
 
-#[test]
-fn player_chat_switches_to_a_popup_and_restores_trigger_focus() {
-    let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+fn live_window(cx: &mut TestAppContext) -> (Entity<LiveView>, &mut gpui_kit::VisualTestContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(Incognito::Off);
@@ -75,8 +73,14 @@ fn player_chat_switches_to_a_popup_and_restores_trigger_focus() {
         live = Some(view.clone());
         Root::new(view, window, cx)
     });
-    let live = live.unwrap();
     cx.run_until_parked();
+    (live.unwrap(), cx)
+}
+
+#[test]
+fn player_chat_switches_to_a_popup_and_restores_trigger_focus() {
+    let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+    let (live, cx) = live_window(&mut cx);
     cx.update(|window, cx| {
         live.update(cx, |view, cx| {
             assert!(view.chat.player_focus.scope.is_rendered(window));
@@ -101,4 +105,70 @@ fn player_chat_switches_to_a_popup_and_restores_trigger_focus() {
             assert!(view.chat.player_focus.trigger.is_focused(window));
         });
     });
+}
+
+#[test]
+fn virtual_chat_keeps_the_reading_position_when_old_messages_expire() {
+    let mut timeline = ChatList::new();
+    timeline.sync((0..300).collect());
+    assert!(timeline.state.is_following_tail());
+    timeline
+        .state
+        .scroll_to(gpui_kit::ListOffset { item_ix: 125, offset_in_item: px(5.) });
+    timeline.sync((10..310).collect());
+    let top = timeline.state.logical_scroll_top();
+    assert_eq!(timeline.ids[top.item_ix], 125);
+    assert_eq!(top.offset_in_item, px(5.));
+    assert!(!timeline.state.is_following_tail());
+    timeline.sync(vec![]);
+    assert_eq!(timeline.state.item_count(), 0);
+    assert!(timeline.state.is_following_tail());
+}
+
+#[test]
+fn cached_live_chat_tracks_new_messages_and_clear() {
+    let mut cx = TestAppContext::build(TestDispatcher::new(0), None);
+    let (live, cx) = live_window(&mut cx);
+    let rows = (0..300)
+        .map(|id| LiveDanmaku {
+            text: format!("消息 {id}"),
+            sender: None,
+            medal: None,
+            image: None,
+            emotes: Vec::new(),
+            id: None,
+            reply_to: None,
+            report: None,
+        })
+        .collect::<Vec<_>>();
+    cx.update(|_, cx| {
+        live.update(cx, |view, cx| {
+            view.messages = crate::messages::Messages::restore(NonZeroU64::MIN, &rows);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        live.update(cx, |view, cx| {
+            let list = &view.chat.timeline.state;
+            assert_eq!(list.item_count(), rows.len());
+            assert!(list.is_following_tail());
+            assert!(list.scroll_px_offset_for_scrollbar().y < px(0.));
+            list.scroll_to(gpui_kit::ListOffset { item_ix: 100, offset_in_item: px(0.) });
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        live.update(cx, |view, cx| {
+            let list = &view.chat.timeline.state;
+            assert!(list.bounds_for_item(100).is_some());
+            assert!(list.bounds_for_item(200).is_none());
+            assert!(!list.is_following_tail());
+            view.clear_chat();
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(live.read(cx).chat.timeline.state.item_count(), 0));
 }

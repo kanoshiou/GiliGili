@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -39,14 +40,59 @@ use ui_kit::ui::{
 
 use super::{
     DetailView, Playback, PlaybackKind, PlaybackMode, PlaybackStart, ReadyVideo, SidebarTab,
-    episodes::episode_rows, join_metadata, timestamp,
+    episodes::{EpisodeListLayout, EpisodeList, QueueRows},
+    join_metadata, timestamp,
 };
 
 pub(super) struct CachedPlayback {
     pub(super) playlist: Playlist<Key>,
+    pub(super) completed: Vec<CachedEpisode>,
     pub(super) info: Metadata,
     pub(super) cover: Option<PathBuf>,
     _events: [Subscription; 2],
+}
+
+impl CachedPlayback {
+    pub(super) fn current_row(&self) -> Option<usize> {
+        self.completed
+            .binary_search_by_key(&self.playlist.current_index(), |entry| entry.index)
+            .ok()
+    }
+}
+
+pub(super) struct CachedEpisode {
+    pub(super) index: usize,
+    entry_index: usize,
+    pub(super) title: String,
+    pub(super) duration: Option<Duration>,
+}
+
+fn completed_episodes(playlist: &Playlist<Key>, entries: &[Entry]) -> Vec<CachedEpisode> {
+    let ready: HashMap<_, _> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.state == State::Complete)
+        .map(|(i, entry)| (entry.key(), (i, &entry.episode)))
+        .collect();
+    playlist
+        .entries()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, key)| {
+            let &(entry_index, episode) = ready.get(key)?;
+            let title = if episode.title.is_empty() {
+                &episode.video_title
+            } else {
+                &episode.title
+            };
+            Some(CachedEpisode {
+                index,
+                entry_index,
+                title: title.clone(),
+                duration: (episode.duration_ms > 0).then(|| Duration::from_millis(episode.duration_ms)),
+            })
+        })
+        .collect()
 }
 
 impl DetailView {
@@ -106,12 +152,20 @@ impl DetailView {
             }
             cx.notify();
         });
-        let observed = cx.observe(&queue, |_, _, cx| cx.notify());
+        let completed = completed_episodes(&playlist, queue.read(cx).entries().unwrap_or_default());
+        let observed = cx.observe(&queue, |view, queue, cx| {
+            if let Some(playback) = view.mode.cached_mut() {
+                playback.completed =
+                    completed_episodes(&playback.playlist, queue.read(cx).entries().unwrap_or_default());
+                cx.notify();
+            }
+        });
         let mut view = Self::build(
             PlaybackMode::Offline {
                 link,
                 playback: CachedPlayback {
                     playlist,
+                    completed,
                     info: Metadata::default(),
                     cover: None,
                     _events: [refreshed, observed],
@@ -138,10 +192,14 @@ impl DetailView {
     }
 
     pub(super) fn cached_entry<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Entry> {
-        let key = self.mode.cached()?.playlist.current();
-        downloads::global(cx)
-            .read(cx)
-            .get(key)
+        let cached = self.mode.cached()?;
+        let key = cached.playlist.current();
+        let queue = downloads::global(cx).read(cx);
+        cached
+            .current_row()
+            .and_then(|row| queue.entries().ok()?.get(cached.completed[row].entry_index))
+            .filter(|entry| entry.has_key(key))
+            .or_else(|| queue.get(key))
             .filter(|entry| entry.state == State::Complete)
     }
 
@@ -245,21 +303,22 @@ impl DetailView {
         };
         let entity = downloads::global(cx);
         let queue = entity.read(cx);
-        let current = cached.playlist.current();
-        let entries = cached
-            .playlist
-            .entries()
-            .iter()
-            .filter(|key| queue.get(key).is_some_and(|entry| entry.state == State::Complete))
-            .cloned()
-            .collect::<Vec<_>>();
-        let Some(previous) = entries.iter().position(|key| key == current) else {
+        cached.completed = completed_episodes(&cached.playlist, queue.entries().unwrap_or_default());
+        let Some(previous) = cached.current_row() else {
             return false;
         };
+        let entries = cached
+            .completed
+            .iter()
+            .map(|row| cached.playlist.entries()[row.index].clone())
+            .collect();
         let Some(playlist) = Playlist::new(entries, previous, cached.playlist.order()) else {
             return false;
         };
         cached.playlist = playlist;
+        for (index, row) in cached.completed.iter_mut().enumerate() {
+            row.index = index;
+        }
         if cached
             .playlist
             .on_finished(behavior.unwrap_or(EndBehavior::Stop))
@@ -466,20 +525,8 @@ impl DetailView {
         })
     }
 
-    fn cached_rows<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (usize, &'a Entry)> + 'a {
-        let queue = downloads::global(cx).read(cx);
-        self.mode.cached().into_iter().flat_map(move |cached| {
-            super::episodes::playback_positions(cached.playlist.entries().len(), cached.playlist.order())
-                .filter_map(move |index| {
-                    let key = &cached.playlist.entries()[index];
-                    let entry = queue.get(key).filter(|entry| entry.state == State::Complete)?;
-                    Some((index, entry))
-                })
-        })
-    }
-
-    pub(super) fn cached_has_lists(&self, cx: &App) -> bool {
-        self.has_cached_danmaku() || self.cached_rows(cx).nth(1).is_some()
+    pub(super) fn cached_has_lists(&self) -> bool {
+        self.has_cached_danmaku() || self.mode.cached().is_some_and(|cached| cached.completed.len() > 1)
     }
 
     fn has_cached_danmaku(&self) -> bool {
@@ -491,7 +538,7 @@ impl DetailView {
         frame: &ScrollFrame<ElementId>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let playlist = self.cached_rows(cx).nth(1).is_some();
+        let playlist = self.mode.cached()?.completed.len() > 1;
         let danmaku = self.has_cached_danmaku();
         let selected = CachedList::visible(playlist, danmaku, self.sidebar_tab)?;
         if selected == CachedList::Danmaku {
@@ -517,30 +564,17 @@ impl DetailView {
                     ))
                 }),
         );
-        let current = self.mode.cached()?.playlist.current_index();
         let body = match selected {
-            CachedList::Playlist => Some(
-                episode_rows("offline-episode-list", 224.)
-                    .children(self.cached_rows(cx).enumerate().map(|(position, (index, entry))| {
-                        let title = if entry.episode.title.is_empty() {
-                            entry.episode.video_title.clone()
-                        } else {
-                            entry.episode.title.clone()
-                        };
-                        self.episode_button(
-                            ("play-cached-episode", index),
-                            format!("{:02}", position + 1),
-                            title,
-                            (entry.episode.duration_ms > 0)
-                                .then(|| Duration::from_millis(entry.episode.duration_ms)),
-                            index == current,
-                        )
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.select_cached(index, window, cx);
-                        }))
-                    }))
-                    .into_any_element(),
-            ),
+            CachedList::Playlist => Some(self.episode_choices(
+                QueueRows::offline(self.mode.cached()?),
+                EpisodeListLayout::Bounded {
+                    height: 224.,
+                    frame,
+                    tab: SidebarTab::Episodes(EpisodeList::Playlist),
+                },
+                None,
+                cx,
+            )),
             CachedList::Danmaku => self
                 .sidebar_danmaku_list(Some(224.), false, frame, cx)
                 .map(IntoElement::into_any_element),
@@ -904,6 +938,47 @@ fn flow() -> Div {
 mod tests {
     use super::*;
     use media_core::playback::{AudioStreamInfo, VideoStreamInfo};
+
+    #[test]
+    fn completed_rows_preserve_playlist_indices_across_removed_and_pending_entries() {
+        use std::num::{NonZeroU32, NonZeroU64};
+        use app_core::{accounts::Identity, download::Episode, links::Bvid};
+        let entry = |id| {
+            let mut entry = Entry::new(
+                Episode {
+                    bvid: Bvid::from_aid(NonZeroU64::MIN).unwrap(),
+                    aid: None,
+                    cid: NonZeroU64::new(id).unwrap(),
+                    part: NonZeroU32::MIN,
+                    episode_id: None,
+                    video_title: format!("视频 {id}"),
+                    title: String::new(),
+                    cover: None,
+                    duration_ms: id * 1000,
+                    group: None,
+                },
+                Options::Audio { audio_quality: 30280 },
+                Identity::Guest,
+                PathBuf::new(),
+            );
+            entry.state = State::Complete;
+            entry
+        };
+        let mut entries = [entry(1), entry(2), entry(3)];
+        entries[1].state = State::Queued;
+        let playlist = Playlist::new(
+            vec![entries[2].key(), entry(4).key(), entries[1].key(), entries[0].key()],
+            0,
+            media_core::playlist::Order::Reverse,
+        )
+        .unwrap();
+        let rows = completed_episodes(&playlist, &entries);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].index, rows[0].entry_index), (0, 2));
+        assert_eq!((rows[1].index, rows[1].entry_index), (3, 0));
+        assert_eq!(rows[0].title, "视频 3");
+        assert_eq!(rows[0].duration, Some(Duration::from_secs(3)));
+    }
 
     #[test]
     fn cached_lists_only_show_available_content() {

@@ -11,7 +11,7 @@ use app_core::{
     pgc_browse::FollowChange,
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, FontWeight, ScrollHandle, Task, Window,
+    Anchor, AnyElement, Context, Div, FontWeight, UniformListScrollHandle, Task, Window,
     assets::IconName,
     component::{
         Disableable, Icon,
@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb, transparent_black,
+    px, rgb, transparent_black, uniform_list,
 };
 
 use ui_core::snapshot::Load;
@@ -30,7 +30,7 @@ use ui_kit::ui;
 
 use super::{
     DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
-    episodes::{EpisodeListLayout, SidebarRow, playback_positions},
+    episodes::{EpisodeListLayout, SidebarRow, playback_position},
     join_metadata,
 };
 
@@ -53,7 +53,7 @@ pub struct SeasonPlayback {
     pub(super) section: usize,
     pub(super) shown_section: usize,
     pub(super) queue: Playlist<usize>,
-    pub(super) scroll: ScrollHandle,
+    pub(super) scroll: UniformListScrollHandle,
     follow: Follow,
     pub(super) recommendations: SeasonRecommendations,
 }
@@ -106,7 +106,7 @@ impl SeasonPlayback {
                 section,
                 shown_section,
                 queue,
-                scroll: ScrollHandle::new(),
+                scroll: UniformListScrollHandle::new(),
                 follow: Follow::default(),
                 recommendations: SeasonRecommendations::default(),
             },
@@ -143,7 +143,7 @@ impl SeasonPlayback {
     pub(super) fn episode_list_height(&self, row_limit: Option<usize>) -> f32 {
         let rows = self.work.sections[self.shown_section].episodes.len();
         let rows = row_limit.map_or(rows, |limit| rows.min(limit));
-        rows as f32 * SEASON_ROW_HEIGHT + rows.saturating_sub(1) as f32 * SEASON_ROW_GAP
+        rows as f32 * (SEASON_ROW_HEIGHT + SEASON_ROW_GAP)
     }
 }
 
@@ -641,85 +641,103 @@ impl DetailView {
         let order = if reverse { Order::Forward } else { Order::Reverse };
         let palette = layout.palette(self.palette);
         let group = season.shown_section;
-        let rows = playback_positions(section.episodes.len(), season.queue.order()).map(|index| {
-            let item = &section.episodes[index];
-            let selected = season.section == group && *season.queue.current() == index;
-            let focused = keyboard_row == Some(&SidebarRow::Season { section: group, index });
-            div()
-                .id(("season-episode", index))
-                .relative()
-                .h(px(SEASON_ROW_HEIGHT))
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_2()
-                .p_1()
-                .pr_2()
-                .rounded_sm()
-                .border_1()
-                .border_color(if focused {
-                    rgb(palette.accent).into()
-                } else {
-                    transparent_black()
-                })
-                .when(selected, |row| row.bg(rgb(palette.accent).opacity(0.10)))
-                .children(selected.then(|| {
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_1()
-                        .bottom_1()
-                        .w(px(2.))
-                        .rounded_full()
-                        .bg(rgb(palette.accent))
-                }))
-                .when(item.bvid.is_some(), |row| {
-                    row.cursor_pointer()
-                        .focusable()
-                        .tab_stop(true)
-                        .hover(move |style| {
-                            if selected {
-                                style.bg(rgb(palette.accent).opacity(0.16))
-                            } else {
-                                style.bg(rgb(palette.hover))
-                            }
-                        })
-                        .focus_visible(move |style| style.border_color(rgb(palette.accent)))
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.pick_season_episode(group, index, window, cx)
-                        }))
-                })
-                .when(item.bvid.is_none(), |row| row.opacity(0.6))
-                .child(
-                    div()
+        let episodes = work.clone();
+        let selected = (season.section == group).then_some(*season.queue.current());
+        let focused = match keyboard_row {
+            Some(SidebarRow::Season { section, index }) if *section == group => Some(*index),
+            _ => None,
+        };
+        let owner = cx.weak_entity();
+        let direction = season.queue.order();
+        let len = section.episodes.len();
+        let rows = uniform_list("season-episode-list", len, move |range, _, _| {
+            range
+                .map(|position| {
+                    let index = playback_position(position, len, direction);
+                    let item = &episodes.sections[group].episodes[index];
+                    let selected = selected == Some(index);
+                    let focused = focused == Some(index);
+                    let owner = owner.clone();
+                    let row = div()
+                        .id(("season-episode", index))
                         .relative()
-                        .w(px(72.))
-                        .h(px(42.))
+                        .h(px(SEASON_ROW_HEIGHT))
                         .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_1()
+                        .pr_2()
                         .rounded_sm()
-                        .overflow_hidden()
-                        .child(ui::video_cover(item.cover.as_ref()))
-                        .children(item.badge.as_ref().map(|badge| {
+                        .border_1()
+                        .border_color(if focused {
+                            rgb(palette.accent).into()
+                        } else {
+                            transparent_black()
+                        })
+                        .when(selected, |row| row.bg(rgb(palette.accent).opacity(0.10)))
+                        .children(selected.then(|| {
                             div()
                                 .absolute()
-                                .top_0()
-                                .right_0()
-                                .rounded_bl_sm()
-                                .bg(rgb(palette.ink).opacity(0.85))
-                                .text_color(rgb(palette.background))
-                                .px_1()
-                                .text_size(px(10.))
-                                .child(badge.clone())
-                        })),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .text_sm()
-                        .line_clamp(2)
-                        .child(item.title.clone()),
-                )
+                                .left_0()
+                                .top_1()
+                                .bottom_1()
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(rgb(palette.accent))
+                        }))
+                        .when(item.bvid.is_some(), |row| {
+                            row.cursor_pointer()
+                                .focusable()
+                                .tab_stop(true)
+                                .hover(move |style| {
+                                    if selected {
+                                        style.bg(rgb(palette.accent).opacity(0.16))
+                                    } else {
+                                        style.bg(rgb(palette.hover))
+                                    }
+                                })
+                                .focus_visible(move |style| style.border_color(rgb(palette.accent)))
+                                .on_click(move |_, window, cx| {
+                                    let _ = owner.update(cx, |view, cx| {
+                                        view.pick_season_episode(group, index, window, cx)
+                                    });
+                                })
+                        })
+                        .when(item.bvid.is_none(), |row| row.opacity(0.6))
+                        .child(
+                            div()
+                                .relative()
+                                .w(px(72.))
+                                .h(px(42.))
+                                .flex_none()
+                                .rounded_sm()
+                                .overflow_hidden()
+                                .child(ui::video_cover(item.cover.as_ref()))
+                                .children(item.badge.as_ref().map(|badge| {
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .right_0()
+                                        .rounded_bl_sm()
+                                        .bg(rgb(palette.ink).opacity(0.85))
+                                        .text_color(rgb(palette.background))
+                                        .px_1()
+                                        .text_size(px(10.))
+                                        .child(badge.clone())
+                                })),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .text_sm()
+                                .line_clamp(2)
+                                .child(item.title.clone()),
+                        );
+                    div().w_full().pb(px(SEASON_ROW_GAP)).child(row)
+                })
+                .collect()
         });
         let picker = (work.seasons.len() > 1).then(|| {
             let current = work.id;
@@ -784,7 +802,7 @@ impl DetailView {
                                     move |view, _, _, cx| {
                                         if let Some(season) = view.mode.season_mut() {
                                             season.shown_section = index;
-                                            season.scroll.set_offset(Default::default());
+                                            season.scroll = UniformListScrollHandle::new();
                                             cx.notify();
                                         }
                                     },
@@ -811,24 +829,14 @@ impl DetailView {
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(season) = view.mode.season_mut() {
                                     season.queue.set_order(order);
-                                    season.scroll.set_offset(Default::default());
+                                    season.scroll = UniformListScrollHandle::new();
                                     view.sync_media_episode_neighbors();
                                     cx.notify();
                                 }
                             })),
                         ),
                 )
-                .child(
-                    layout.scroll(
-                        div()
-                            .id("season-episode-list")
-                            .flex()
-                            .flex_col()
-                            .gap(px(SEASON_ROW_GAP))
-                            .children(rows),
-                        &season.scroll,
-                    ),
-                )
+                .child(layout.rows(rows, &season.scroll, season.episode_list_height(None)))
                 .into_any_element(),
         )
     }

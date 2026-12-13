@@ -180,7 +180,7 @@ impl Render for LiveView {
                 cx,
             ))
             .child(self.room_information(player_width / scale, cx));
-        let chat = self.keyboard_chat_region(cx);
+        let chat = self.keyboard_chat_region();
         let related = self.related_room_row(player_width, scale, cx);
         let root = root.px(px(inset)).py(px(inset));
         if let Some(width) = sidebar {
@@ -201,7 +201,6 @@ impl Render for LiveView {
                     let width =
                         shell.resized_sidebar(view.width, InlineSidebar::Live, width.map(f32::from));
                     if std::mem::replace(&mut view.chat_width, width) != width {
-                        view.chat.follow_tail();
                         cx.notify();
                     }
                 },
@@ -248,7 +247,7 @@ impl LiveView {
         )
     }
 
-    pub(super) fn keyboard_chat_region(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn keyboard_chat_region(&self) -> Stateful<Div> {
         div()
             .id("live-chat-region")
             .track_focus(self.chat_region())
@@ -261,7 +260,7 @@ impl LiveView {
             .focus_visible(|region| region.border_color(rgb(self.palette.accent)))
             .size_full()
             .min_h_0()
-            .child(self.chat_panel(cx))
+            .child(self.chat_panel.element())
     }
 
     fn interactive_stage(

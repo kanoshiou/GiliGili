@@ -189,6 +189,7 @@ pub struct LiveView {
     cdn: CdnChoice,
     audio_only: bool,
     control_menu: ControlMenu<Panel>,
+    chat_panel: ui_kit::ui::player::CachedPanel<Self>,
     messages: Messages,
     chat: Chat,
     related: RelatedRooms,
@@ -260,9 +261,6 @@ impl LiveView {
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
         let (info, anchor, messages) = if let Some(snapshot) = snapshot {
             let info = &snapshot.info;
-            if !snapshot.chat_rows.is_empty() {
-                chat.follow_tail();
-            }
             (
                 Some(info.clone()),
                 info.anchor.map(|uid| Anchor::new(uid, snapshot.anchor.clone())),
@@ -306,6 +304,7 @@ impl LiveView {
             cdn: CdnChoice::Preferred,
             audio_only: false,
             control_menu: ControlMenu::default(),
+            chat_panel: ui_kit::ui::player::CachedPanel::new(cx, |view, _, cx| view.chat_panel(cx)),
             messages,
             chat,
             related: RelatedRooms::default(),
@@ -457,7 +456,6 @@ impl LiveView {
             || self.palette != palette
             || self.title_placement != title_placement
         {
-            self.chat.follow_tail();
             self.width = width;
             self.height = height;
             self.palette = palette;

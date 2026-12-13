@@ -15,13 +15,14 @@ use app_core::{
     live_interaction::Shields,
 };
 use gpui_kit::{
-    Context, Div, FontWeight, IntoElement, Task, Window, component::WindowExt, div, prelude::*, px, rgb,
+    Context, Div, Entity, FontWeight, IntoElement, Task, ViewElement, Window, component::WindowExt, div,
+    prelude::*, px, rgb,
 };
 
 use ui_core::preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay};
 use ui_kit::ui::{
     export,
-    player::danmaku::{Cue, Overlay, Style, Timeline},
+    player::danmaku::{Cue, Overlay, Style, Timeline, VideoOverlay},
 };
 
 use super::{LiveView, PlaybackSurface};
@@ -43,7 +44,7 @@ pub(super) struct Messages {
     cues: Arc<Vec<Cue>>,
     rows: VecDeque<ChatRow>,
     next_id: usize,
-    overlay: Overlay,
+    overlay: Option<Entity<Overlay>>,
     super_chats: Vec<SuperChat>,
     error: Option<String>,
     listener: Option<Task<()>>,
@@ -60,7 +61,7 @@ impl Default for Messages {
             cues: Arc::default(),
             rows: VecDeque::new(),
             next_id: 0,
-            overlay: Overlay::default(),
+            overlay: None,
             super_chats: Vec::new(),
             error: None,
             listener: None,
@@ -87,6 +88,7 @@ impl LiveView {
         if self.messages.listener.is_some() {
             return;
         }
+        self.messages.overlay = Some(cx.new(|_| Overlay::default()));
         self.messages.error = None;
         let events = ui_core::services::application(cx).live_events().live_events(
             room,
@@ -121,7 +123,6 @@ impl LiveView {
     }
 
     fn apply_message_batch(&mut self, batch: Vec<(Instant, Events)>, cx: &mut Context<Self>) {
-        let mut following = false;
         let mut super_chats_changed = false;
         for (received_at, event) in batch {
             match event {
@@ -131,10 +132,6 @@ impl LiveView {
                         .messages
                         .cleared_at
                         .is_none_or(|cleared_at| received_at >= cleared_at);
-                    if show_row && !following {
-                        self.chat.follow_tail();
-                        following = true;
-                    }
                     self.messages.push_chat(
                         message,
                         received_at,
@@ -144,10 +141,6 @@ impl LiveView {
                     );
                 }
                 Ok(LiveEvent::SuperChat(chat)) => {
-                    if !following {
-                        self.chat.follow_tail();
-                        following = true;
-                    }
                     self.messages.error = None;
                     self.messages.upsert_super_chat(chat);
                     super_chats_changed = true;
@@ -192,7 +185,6 @@ impl LiveView {
     }
 
     pub(super) fn edit_display(&mut self, edit: impl FnOnce(&mut LiveDisplay), cx: &mut Context<Self>) {
-        self.chat.follow_tail();
         let prefs = &mut self.prefs.live_display;
         let super_chat = prefs.super_chat;
         edit(prefs);
@@ -212,10 +204,12 @@ impl LiveView {
 
     pub(super) fn danmaku_overlay(&self) -> Option<impl IntoElement + use<>> {
         let prefs = self.prefs.live_display;
+        let overlay = self.messages.overlay.as_ref()?;
         (prefs.danmaku && !self.messages.cues.is_empty()).then(|| {
-            self.messages.overlay.element(
-                self.messages.cues.clone(),
-                Style {
+            ViewElement::new(VideoOverlay {
+                overlay: overlay.clone(),
+                cues: self.messages.cues.clone(),
+                style: Style {
                     font_size: f32::from(prefs.danmaku_size),
                     font_weight: 600,
                     outline: 1.5,
@@ -228,8 +222,8 @@ impl LiveView {
                     fixed_to_scroll: false,
                     fixed_speed: false,
                 },
-                Timeline::Live(self.messages.origin),
-            )
+                timeline: Timeline::Live(self.messages.origin),
+            })
         })
     }
 
@@ -453,6 +447,11 @@ impl Messages {
             .iter()
             .filter(move |row| !blocked(&row.message, shields))
             .map(|row| (row.id, &row.message))
+    }
+
+    pub(super) fn chat_message(&self, id: usize) -> Option<&LiveDanmaku> {
+        let index = id.wrapping_sub(self.rows.front()?.id);
+        self.rows.get(index).filter(|row| row.id == id).map(|row| &row.message)
     }
 
     fn push_chat(

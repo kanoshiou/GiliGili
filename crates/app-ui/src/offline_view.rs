@@ -10,8 +10,8 @@ use app_core::{
     offline::{Entry, Key, Kind, MediaAvailability, Metadata, State, UpdateKind},
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, ElementId, Entity, FontWeight, ObjectFit, ScrollHandle,
-    Subscription, Window,
+    Anchor, AnyElement, Context, Div, ElementId, Entity, FontWeight, ObjectFit, ScrollHandle, ListState,
+    ListAlignment, Subscription, Window,
     accesskit::Role,
     assets::IconName,
     base::input::{InputEvent, InputState},
@@ -48,10 +48,121 @@ pub(crate) enum OfflineTab {
     Queue,
 }
 
+struct CacheItem {
+    index: usize,
+    playlist: Rc<[Key]>,
+}
+
+struct CacheGroup {
+    keys: Rc<BTreeSet<Key>>,
+    checked: RefCell<(std::rc::Weak<BTreeSet<Key>>, usize)>,
+}
+
+impl CacheGroup {
+    fn new(keys: BTreeSet<Key>) -> Self {
+        Self { keys: Rc::new(keys), checked: Default::default() }
+    }
+
+    fn selected_count(&self, selection: &Rc<BTreeSet<Key>>) -> usize {
+        let mut cached = self.checked.borrow_mut();
+        if !cached.0.upgrade().is_some_and(|old| Rc::ptr_eq(&old, selection)) {
+            *cached = (Rc::downgrade(selection), self.keys.intersection(selection).count());
+        }
+        cached.1
+    }
+}
+
+enum CacheRow {
+    Download(usize),
+    Heading {
+        title: String,
+        total: usize,
+        shown: CacheGroup,
+        first: usize,
+    },
+    Singles,
+    Media(Vec<CacheItem>),
+}
+
+struct CacheIndex {
+    cached: usize,
+    columns: usize,
+    visible: CacheGroup,
+    rows: Vec<CacheRow>,
+}
+
+impl CacheIndex {
+    fn build(entries: &[Entry], tab: OfflineTab, query: &str, columns: usize) -> Self {
+        let mut cached = 0;
+        let mut groups: BTreeMap<(GroupKey, Kind), Vec<usize>> = BTreeMap::new();
+        let mut rows = Vec::new();
+        let mut visible = BTreeSet::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if OfflineTab::Cached.includes(entry) {
+                cached += 1;
+                if tab == OfflineTab::Cached {
+                    groups
+                        .entry((group_key(entry), entry.options.kind()))
+                        .or_default()
+                        .push(index);
+                }
+            } else if tab == OfflineTab::Queue && matches_query(entry, query) {
+                visible.insert(entry.key());
+                rows.push(CacheRow::Download(index));
+            }
+        }
+        let mut singles = false;
+        for mut episodes in groups.into_values() {
+            episodes.sort_by_key(|&index| episode_order(&entries[index]));
+            let shown = episodes
+                .iter()
+                .copied()
+                .filter(|&i| matches_query(&entries[i], query))
+                .collect::<Vec<_>>();
+            let Some(&first) = shown.first() else { continue };
+            let entry = &entries[first];
+            let title = group_title(entry);
+            let playlist: Rc<[Key]> = episodes.iter().map(|&i| entries[i].key()).collect();
+            let group =
+                episodes.len() > 1 || entry.episode.group.is_some() || title != episode_title(entry);
+            if group {
+                rows.push(CacheRow::Heading {
+                    title: title.to_owned(),
+                    first,
+                    total: episodes.len(),
+                    shown: CacheGroup::new(shown.iter().map(|&i| entries[i].key()).collect()),
+                });
+            } else if !singles {
+                rows.push(CacheRow::Singles);
+            }
+            singles = !group;
+            for index in shown {
+                visible.insert(entries[index].key());
+                let item = CacheItem { index, playlist: playlist.clone() };
+                if let Some(CacheRow::Media(row)) = rows.last_mut()
+                    && row.len() < columns
+                {
+                    row.push(item);
+                } else {
+                    rows.push(CacheRow::Media(vec![item]));
+                }
+            }
+        }
+        Self {
+            cached,
+            columns,
+            visible: CacheGroup::new(visible),
+            rows,
+        }
+    }
+}
+
 pub struct CachePage {
+    index: Option<CacheIndex>,
+    rows: ListState,
     query: Entity<InputState>,
     tab: OfflineTab,
-    selection: Option<BTreeSet<Key>>,
+    selection: Option<Rc<BTreeSet<Key>>>,
     inspect: Option<Key>,
     layout: MediaLayout,
     _events: [Subscription; 3],
@@ -66,6 +177,9 @@ impl CachePage {
                     && let PageContent::Offline(cache) = &page.content
                     && cache.borrow().query == query
                 {
+                    let mut cache = cache.borrow_mut();
+                    cache.index = None;
+                    cache.rows.scroll_to(Default::default());
                     page.scroll.set_offset(Default::default());
                 }
                 cx.notify();
@@ -88,10 +202,12 @@ impl CachePage {
                 cx.observe(&downloads, move |view, queue, cx| {
                     let Some(cache) = page.upgrade() else { return };
                     let mut page = cache.borrow_mut();
+                    page.index = None;
                     let queue = queue.read(cx);
                     let tab = page.tab;
                     if let Some(selection) = &mut page.selection {
-                        selection.retain(|key| queue.get(key).is_some_and(|entry| tab.includes(entry)));
+                        Rc::make_mut(selection)
+                            .retain(|key| queue.get(key).is_some_and(|entry| tab.includes(entry)));
                     }
                     if page.inspect.as_ref().is_some_and(|key| {
                         queue.get(key).is_none_or(|entry| entry.state != State::Complete)
@@ -103,6 +219,8 @@ impl CachePage {
                     }
                 });
             RefCell::new(Self {
+                index: None,
+                rows: ListState::new(0, ListAlignment::Top, px(320.)),
                 query,
                 tab: OfflineTab::default(),
                 selection: None,
@@ -121,9 +239,11 @@ impl CachePage {
         if self.tab == tab {
             return false;
         }
+        self.index = None;
+        self.rows.scroll_to(Default::default());
         self.tab = tab;
         if let Some(selection) = &mut self.selection {
-            selection.clear();
+            Rc::make_mut(selection).clear();
         }
         self.inspect = None;
         true
@@ -176,7 +296,7 @@ impl MainView {
         let Some(cache) = self.offline() else {
             return div().into_any_element();
         };
-        let cache = cache.borrow();
+        let mut cache = cache.borrow_mut();
         let mut toolbar = page::LibraryToolbar {
             search: Some(page::search_input(&cache.query, cx)),
             ..page::LibraryToolbar::default()
@@ -206,10 +326,20 @@ impl MainView {
             }
         };
         let tab = cache.tab;
-        let cached = entries
-            .iter()
-            .filter(|entry| OfflineTab::Cached.includes(entry))
-            .count();
+        let query = cache.query.read(cx).value().trim().to_lowercase();
+        let (grid, _) = cache.layout.row_grid(width, &self.settings);
+        let columns = usize::from(grid.columns);
+        if cache.index.as_ref().is_none_or(|index| index.columns != columns) {
+            let index = CacheIndex::build(entries, tab, &query, columns);
+            let top = cache.rows.logical_scroll_top();
+            cache.rows.reset(index.rows.len());
+            cache.rows.scroll_to(top);
+            cache.index = Some(index);
+        }
+        let Some(index) = &cache.index else {
+            return div().into_any_element();
+        };
+        let cached = index.cached;
         let tabs = [
             ("cached-tab", OfflineTab::Cached, format!("已缓存 · {cached}")),
             (
@@ -239,6 +369,7 @@ impl MainView {
                         let mut cache = cache.borrow_mut();
                         if cache.tab == OfflineTab::Cached && cache.layout != layout {
                             cache.layout = layout;
+                            cache.rows.scroll_to(Default::default());
                             page.reset_scroll();
                             cx.notify();
                         }
@@ -254,7 +385,7 @@ impl MainView {
                         return;
                     };
                     let mut page = page.borrow_mut();
-                    page.selection = page.selection.is_none().then(BTreeSet::new);
+                    page.selection = page.selection.is_none().then(Rc::default);
                     cx.notify();
                 }),
             ));
@@ -283,14 +414,9 @@ impl MainView {
         }
         header = header.library_toolbar(toolbar);
 
-        let query = cache.query.read(cx).value().trim().to_lowercase();
-        let visible = entries
-            .iter()
-            .filter(|entry| tab.includes(entry) && matches_query(entry, &query))
-            .collect::<Vec<_>>();
         if let Some(selection) = &cache.selection {
             header = header.batch(Self::cache_batch_actions(
-                &visible,
+                &index.visible,
                 selection,
                 tab,
                 queue.refreshing(),
@@ -299,126 +425,108 @@ impl MainView {
             ));
         }
 
-        let list = if visible.is_empty() {
+        let notices = [queue.notice.as_deref(), queue.cache_refresh_notice()];
+        let header = div().flex().flex_none().flex_col().gap_2().child(header).children(
+            notices
+                .into_iter()
+                .flatten()
+                .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.to_owned())),
+        );
+        if index.rows.is_empty() {
             let (icon, title) = match (query.is_empty(), tab) {
                 (false, _) => (IconName::Search, "没有匹配的缓存"),
                 (true, OfflineTab::Cached) => (IconName::HardDrive, "暂无已缓存媒体"),
                 (true, OfflineTab::Queue) => (IconName::Download, "下载队列为空"),
             };
-            page::empty_state(icon, title, None, palette)
-        } else if tab == OfflineTab::Queue {
-            div().flex().flex_col().children(
-                visible
-                    .into_iter()
-                    .map(|entry| self.download_row(&cache, entry, queue.refreshing(), palette, cx)),
+            return page::PageLayout::library(
+                scroll,
+                header,
+                content.child(page::empty_state(icon, title, None, palette)),
             )
-        } else {
-            self.cached_groups(&cache, entries, &query, width, palette, cx)
-        };
-        let notices = [queue.notice.as_deref(), queue.cache_refresh_notice()];
-        page::PageLayout::library(
-            scroll,
-            header,
-            content
-                .children(notices.into_iter().flatten().map(|notice| {
-                    div().text_sm().text_color(rgb(palette.muted)).child(notice.to_owned())
-                }))
-                .child(list),
-        )
-        .render()
-        .into_any_element()
-    }
-
-    fn cached_groups(
-        &self,
-        cache: &CachePage,
-        entries: &[Entry],
-        query: &str,
-        width: f32,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let selection = cache.selection.as_ref();
-        let mut groups: BTreeMap<(GroupKey, Kind), Vec<&Entry>> = BTreeMap::new();
-        for entry in entries.iter().filter(|entry| OfflineTab::Cached.includes(entry)) {
-            groups
-                .entry((group_key(entry), entry.options.kind()))
-                .or_default()
-                .push(entry);
+            .render()
+            .into_any_element();
         }
-        let items = || cache.layout.items(width, &self.settings);
         let scale = self.settings.scale();
         let metrics = ui::MediaRow::new(width / scale, scale);
-        let mut sections = div().flex().flex_col().gap_3();
-        let mut singles: Option<Div> = None;
-        for mut episodes in groups.into_values() {
-            episodes.sort_by_key(|entry| episode_order(entry));
-            let shown = episodes
-                .iter()
-                .copied()
-                .filter(|entry| matches_query(entry, query))
-                .collect::<Vec<_>>();
-            let Some(&first) = shown.first() else { continue };
-            let playlist = episodes.iter().map(|entry| entry.key()).collect::<Vec<_>>();
-            let title = group_title(first);
-            let show_heading =
-                episodes.len() > 1 || first.episode.group.is_some() || title != episode_title(first);
-            if !show_heading {
-                singles = Some(
-                    singles
-                        .take()
-                        .unwrap_or_else(items)
-                        .child(self.cached_row(cache, first, &playlist, metrics, palette, cx)),
-                );
-                continue;
-            }
-            sections = sections.children(singles.take().map(|items| cache_section("单集缓存", items)));
-            let heading = ui::settings::action_flow()
-                .px_2()
-                .py_1()
-                .children(selection.filter(|_| episodes.len() > 1).map(|selection| {
-                    Self::cache_group_checkbox(
-                        format!(
-                            "select-cache-group-{}-{}-{:?}",
-                            first.episode.bvid,
-                            first.episode.cid,
-                            first.options.kind()
-                        ),
-                        "选择本组",
-                        shown.iter().map(|entry| entry.key()).collect(),
-                        selection,
-                        cx,
+        let list = ui::virtual_list("offline-items", &cache.rows, cx, move |view, position, cx| {
+            let cache = view.offline()?.borrow();
+            let rows = &cache.index.as_ref()?.rows;
+            let queue = downloads::global(cx).read(cx);
+            let entries = queue.entries().ok()?;
+            let row = page::PageLayout::library_row().when(position + 1 == rows.len(), |row| row.pb_4());
+            let heading = |title: String| div().font_weight(FontWeight::SEMIBOLD).child(title);
+            let row = match rows.get(position)? {
+                CacheRow::Download(index) => row.child(view.download_row(
+                    &cache,
+                    entries.get(*index)?,
+                    queue.refreshing(),
+                    palette,
+                    cx,
+                )),
+                CacheRow::Singles => row
+                    .px_2()
+                    .py_1()
+                    .when(position > 0, |row| row.pt_4())
+                    .child(heading("单集缓存".into())),
+                CacheRow::Heading { title, total, first, shown } => {
+                    let first = entries.get(*first)?;
+                    row.when(position > 0, |row| row.pt_3()).child(
+                        ui::settings::action_flow()
+                            .px_2()
+                            .py_1()
+                            .children(cache.selection.as_ref().filter(|_| *total > 1).map(|selection| {
+                                Self::cache_group_checkbox(
+                                    format!(
+                                        "select-cache-group-{}-{}-{:?}",
+                                        first.episode.bvid,
+                                        first.episode.cid,
+                                        first.options.kind()
+                                    ),
+                                    "选择本组",
+                                    shown,
+                                    selection,
+                                    cx,
+                                )
+                            }))
+                            .child(heading(title.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette.muted))
+                                    .child(format!("{total} 集")),
+                            ),
                     )
-                }))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(format!("{} 集", episodes.len())),
-                );
-            let rows = items().children(
-                shown
-                    .into_iter()
-                    .map(|entry| self.cached_row(cache, entry, &playlist, metrics, palette, cx)),
-            );
-            sections = sections.child(div().flex().flex_col().child(heading).child(rows));
-        }
-        sections.children(singles.map(|items| cache_section("单集缓存", items)))
+                }
+                CacheRow::Media(items) => {
+                    let cards = items.iter().filter_map(|item| {
+                        Some(view.cached_row(
+                            &cache,
+                            entries.get(item.index)?,
+                            &item.playlist,
+                            metrics,
+                            palette,
+                            cx,
+                        ))
+                    });
+                    row.child(grid.container().pb(px(grid.gap)).children(cards))
+                }
+            };
+            Some(row.into_any_element())
+        });
+        page::PageLayout::library_list(header, list).into_any_element()
     }
 
     fn cache_batch_actions(
-        visible: &[&Entry],
-        selection: &BTreeSet<Key>,
+        group: &CacheGroup,
+        selection: &Rc<BTreeSet<Key>>,
         tab: OfflineTab,
         busy: bool,
         palette: Palette,
         cx: &Context<Self>,
     ) -> page::BatchBar {
-        let keys = visible.iter().map(|entry| entry.key()).collect();
         let disabled = selection.is_empty() || busy;
-        let selected = selection.iter().cloned().collect::<Vec<_>>();
-        let select_all = Self::cache_group_checkbox("select-all-cache", "全选", keys, selection, cx);
+        let selected = selection.clone();
+        let select_all = Self::cache_group_checkbox("select-all-cache", "全选", group, selection, cx);
         let done = page::batch_done("finish-cache-selection").on_click(cx.listener(|view, _, _, cx| {
             if let Some(page) = view.offline() {
                 page.borrow_mut().selection = None;
@@ -434,7 +542,7 @@ impl MainView {
                         .dropdown_caret(true)
                         .disabled(disabled)
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            refresh_items(menu, &keys)
+                            refresh_items(menu, &keys.iter().cloned().collect::<Vec<_>>())
                         }),
                 )
             },
@@ -443,7 +551,7 @@ impl MainView {
             page::batch_remove("batch-cache-delete", "删除", palette, cx)
                 .disabled(disabled)
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.confirm_cache_removal(selected.clone(), window, cx);
+                    view.confirm_cache_removal(selected.iter().cloned().collect(), window, cx);
                 })),
         )
     }
@@ -451,20 +559,19 @@ impl MainView {
     fn cache_group_checkbox(
         id: impl Into<ElementId>,
         label: &'static str,
-        keys: BTreeSet<Key>,
-        selection: &BTreeSet<Key>,
+        group: &CacheGroup,
+        selection: &Rc<BTreeSet<Key>>,
         cx: &Context<Self>,
     ) -> Checkbox {
-        page::SelectionMark::from_selection(
-            !keys.is_empty() && keys.is_subset(selection),
-            !keys.is_disjoint(selection),
-        )
-        .checkbox(id, label)
-        .small()
-        .disabled(keys.is_empty())
-        .on_click(cx.listener(move |view, checked: &bool, _, cx| {
-            view.select_cache(keys.iter().cloned(), *checked, cx);
-        }))
+        let keys = group.keys.clone();
+        let selected = group.selected_count(selection);
+        page::SelectionMark::from_selection(selected > 0 && selected == keys.len(), selected > 0)
+            .checkbox(id, label)
+            .small()
+            .disabled(keys.is_empty())
+            .on_click(cx.listener(move |view, checked: &bool, _, cx| {
+                view.select_cache(keys.iter().cloned(), *checked, cx);
+            }))
     }
 
     fn select_cache(
@@ -480,6 +587,7 @@ impl MainView {
         let Some(selection) = &mut page.selection else {
             return;
         };
+        let selection = Rc::make_mut(selection);
         if checked {
             selection.extend(keys);
         } else {
@@ -494,7 +602,7 @@ impl MainView {
         &self,
         cache: &CachePage,
         entry: &Entry,
-        playlist: &[Key],
+        playlist: &Rc<[Key]>,
         metrics: ui::MediaRow,
         palette: Palette,
         cx: &Context<Self>,
@@ -582,7 +690,7 @@ impl MainView {
             .actions(actions)
             .render(content)
             .when(bytes.is_some() && !selecting, |row| {
-                let playlist = playlist.to_vec();
+                let playlist = playlist.clone();
                 row.role(Role::Link)
                     .aria_label(title.to_owned())
                     .focusable()
@@ -590,7 +698,7 @@ impl MainView {
                     .cursor_pointer()
                     .focus_visible(move |row| row.bg(rgb(palette.hover)).text_color(rgb(palette.accent)))
                     .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_cached(key.clone(), playlist.clone(), window, cx)
+                        view.open_cached(key.clone(), playlist.to_vec(), window, cx)
                     }))
             });
         div().min_w_0().flex().flex_col().child(row).when(inspect, |row| {
@@ -844,14 +952,6 @@ fn refresh_items(menu: PopupMenu, keys: &[Key]) -> PopupMenu {
     })
 }
 
-fn cache_section(label: &'static str, rows: Div) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .child(div().px_2().py_1().font_weight(FontWeight::SEMIBOLD).child(label))
-        .child(rows)
-}
-
 fn download_status(entry: &Entry, fraction: Option<f32>) -> String {
     let phase = match &entry.state {
         State::Complete => "已完成".into(),
@@ -914,4 +1014,68 @@ fn cache_folder_label() -> &'static str {
 
 fn time(millis: u64) -> String {
     page::duration_label(Duration::from_millis(millis))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::{accounts::Identity, download::Episode, links::Bvid, offline::Options};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    #[test]
+    fn filtered_cache_rows_keep_the_complete_ordered_playlist_and_limit_selection() {
+        let mut entries = (1..=6)
+            .rev()
+            .map(|part| {
+                let mut entry = Entry::new(
+                    Episode {
+                        bvid: Bvid::from_aid(NonZeroU64::MIN).unwrap(),
+                        aid: None,
+                        cid: NonZeroU64::new(u64::from(part)).unwrap(),
+                        part: NonZeroU32::new(part).unwrap(),
+                        episode_id: None,
+                        video_title: "系列".into(),
+                        title: format!("第{part}集"),
+                        cover: None,
+                        duration_ms: 1000,
+                        group: None,
+                    },
+                    Options::Audio { audio_quality: 30280 },
+                    Identity::Guest,
+                    Default::default(),
+                );
+                entry.state = State::Complete;
+                entry
+            })
+            .collect::<Vec<_>>();
+        entries[0].state = State::Downloading;
+        let all = CacheIndex::build(&entries, OfflineTab::Cached, "", 3);
+        assert_eq!(all.rows.len(), 3);
+        let CacheRow::Media(first) = &all.rows[1] else {
+            panic!()
+        };
+        assert_eq!(first.len(), 3);
+        let filtered = CacheIndex::build(&entries, OfflineTab::Cached, "第3集", 3);
+        let [CacheRow::Heading { total, shown, .. }, CacheRow::Media(row)] = filtered.rows.as_slice()
+        else {
+            panic!()
+        };
+        assert_eq!(*total, 5);
+        assert_eq!(shown.keys, filtered.visible.keys);
+        assert_eq!(shown.keys.len(), 1);
+        let mut selection = Rc::new(BTreeSet::from([entries[1].key()]));
+        assert_eq!(shown.selected_count(&selection), 0);
+        Rc::make_mut(&mut selection).insert(entries[3].key());
+        assert_eq!(shown.selected_count(&selection), 1);
+        assert_eq!(all.visible.selected_count(&selection), 2);
+        Rc::make_mut(&mut selection).clear();
+        assert_eq!(shown.selected_count(&selection), 0);
+        assert_eq!(row[0].index, 3);
+        assert_eq!(
+            row[0].playlist.iter().map(|key| key.cid.get()).collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        let tasks = CacheIndex::build(&entries, OfflineTab::Queue, "", 1);
+        assert!(matches!(tasks.rows.as_slice(), [CacheRow::Download(0)]));
+    }
 }

@@ -32,6 +32,32 @@ use ui_kit::{
 
 use super::{Append, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};
 
+#[derive(Default)]
+pub(super) struct HistoryGroups {
+    day: Option<chrono::NaiveDate>,
+    indexed: usize,
+    groups: [Vec<usize>; 4],
+}
+
+impl HistoryGroups {
+    fn update(&mut self, items: &[ListItem], today: chrono::NaiveDate) {
+        if self.day != Some(today) {
+            *self = Self { day: Some(today), ..Default::default() };
+        }
+        let yesterday = today.pred_opt();
+        for (index, item) in items.iter().enumerate().skip(self.indexed) {
+            let group = match item.viewed_at.map(|date| date.with_timezone(&Local).date_naive()) {
+                Some(date) if date == today => 0,
+                Some(date) if Some(date) == yesterday => 1,
+                Some(date) if date < today => 2,
+                _ => 3,
+            };
+            self.groups[group].push(index);
+        }
+        self.indexed = items.len();
+    }
+}
+
 impl LibraryView {
     fn filters(&self, cx: &Context<Self>) -> FilterBar {
         let row = FilterBar::wrapping();
@@ -145,7 +171,7 @@ impl LibraryView {
     fn menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let list = self.list;
-        let has_completed = self.completed_history().next().is_some();
+        let has_completed = self.entries().is_some_and(|entries| entries.has_completed);
         let recording = self
             .account
             .as_ref()
@@ -251,8 +277,9 @@ impl LibraryView {
 
     fn selection_bar(&self, cx: &Context<Self>) -> Option<BatchBar> {
         let selection = self.selection.as_ref()?;
-        let has_entries = self.loaded_keys().next().is_some();
-        let all = has_entries && self.loaded_keys().all(|key| selection.contains(key));
+        let selectable = self.entries().map_or(0, |entries| entries.keys.len());
+        let has_entries = selectable > 0;
+        let all = has_entries && selection.len() == selectable;
         let busy = self.actions.working() || self.entries().is_none();
         let disabled = busy || selection.is_empty();
         let select_all = SelectionMark::from_selection(all, !selection.is_empty())
@@ -364,38 +391,27 @@ impl LibraryView {
                 let settings = &cx.global::<CurrentSettings>().0;
                 let scale = settings.scale();
                 let metrics = ui::MediaRow::new(width / scale, scale);
-                let items = || self.layout.items(width, settings);
-                let rows = div().flex().flex_col();
+                let (grid, height) = self.layout.row_grid(width, settings);
                 if matches!(self.list, LibraryList::WatchLater) {
-                    return items().children(
-                        entries
-                            .items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, item)| self.entry(index, item, metrics, false, cx)),
-                    );
+                    return div().child(grid.items(
+                        entries.items.len(),
+                        height,
+                        cx,
+                        move |view, index, cx| {
+                            let item = view.entries()?.items.get(index)?;
+                            Some(view.entry(index, item, metrics, false, cx).into_any_element())
+                        },
+                    ));
                 }
-                let today = Local::now().date_naive();
-                let yesterday = today.pred_opt();
-                let mut groups = [
-                    ("今天", true, Vec::new()),
-                    ("昨天", true, Vec::new()),
-                    ("更早", false, Vec::new()),
-                    ("未注明日期", false, Vec::new()),
-                ];
-                for (index, item) in entries.items.iter().enumerate() {
-                    let group = match item.viewed_at.map(|date| date.with_timezone(&Local).date_naive())
-                    {
-                        Some(date) if date == today => 0,
-                        Some(date) if Some(date) == yesterday => 1,
-                        Some(date) if date < today => 2,
-                        _ => 3,
-                    };
-                    groups[group].2.push((index, item));
-                }
-                rows.gap_3()
-                    .children(groups.into_iter().filter(|(_, _, group)| !group.is_empty()).map(
-                        |(label, time_only, group)| {
+                let history = &entries.history;
+                let labels = ["今天", "昨天", "更早", "未注明日期"];
+                div().flex().flex_col().gap_3().children(
+                    history
+                        .groups
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, indices)| !indices.is_empty())
+                        .map(|(group, indices)| {
                             div()
                                 .flex()
                                 .flex_col()
@@ -406,13 +422,24 @@ impl LibraryView {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(self.palette.muted))
-                                        .child(label),
+                                        .child(labels[group]),
                                 )
-                                .child(items().children(group.into_iter().map(|(index, item)| {
-                                    self.entry(index, item, metrics, time_only, cx)
-                                })))
-                        },
-                    ))
+                                .child(grid.items(
+                                    indices.len(),
+                                    height,
+                                    cx,
+                                    move |view, position, cx| {
+                                        let entries = view.entries()?;
+                                        let index = *entries.history.groups[group].get(position)?;
+                                        let item = entries.items.get(index)?;
+                                        Some(
+                                            view.entry(index, item, metrics, group < 2, cx)
+                                                .into_any_element(),
+                                        )
+                                    },
+                                ))
+                        }),
+                )
             }
         }
     }
@@ -623,6 +650,11 @@ fn menu_item(
 impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.actions.working();
+        if matches!(self.list, LibraryList::History)
+            && let Read::Ready(Contents::Entries(entries)) = &mut self.contents
+        {
+            entries.history.update(&entries.items, Local::now().date_naive());
+        }
         let has_items = self.entries().is_some_and(|entries| !entries.items.is_empty());
         let body = self.body(library_body_width(self.width, window), cx);
         let history = matches!(self.list, LibraryList::History);
@@ -714,5 +746,41 @@ impl Render for LibraryView {
             .child(body)
             .children(self.append_status(cx));
         PageLayout::library(&self.scroll, header, list).render()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn history_groups_append_once_and_update_at_midnight() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 13).unwrap();
+        let item = |day: Option<chrono::NaiveDate>| ListItem {
+            title: String::new(),
+            subtitle: String::new(),
+            owner_id: None,
+            cover: None,
+            target: None,
+            key: None,
+            progress: None,
+            duration: None,
+            viewed_at: day.map(|date| {
+                Local
+                    .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
+                    .unwrap()
+                    .with_timezone(&Utc)
+            }),
+            queueable: false,
+        };
+        let items = [item(Some(today)), item(None), item(today.pred_opt()), item(Some(today))];
+        let mut history = HistoryGroups::default();
+        history.update(&items[..2], today);
+        history.update(&items, today);
+        history.update(&items, today);
+        assert_eq!(history.groups, [vec![0, 3], vec![2], vec![], vec![1]]);
+        history.update(&items, today.succ_opt().unwrap());
+        assert_eq!(history.groups, [vec![], vec![0, 3], vec![2], vec![1]]);
     }
 }

@@ -10,8 +10,8 @@ use app_core::{
     video::VideoAccount,
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, ScrollHandle,
-    Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, ListState,
+    ListAlignment, Subscription, Task, Window,
     base::text::TextView,
     component::{
         Disableable, Selectable, WindowExt,
@@ -51,6 +51,8 @@ enum Update {
 struct Reading {
     article: Article,
     photos: Arc<[Picture]>,
+    image_blocks: Vec<usize>,
+    rows: ListState,
 }
 
 pub(crate) struct ArticleView {
@@ -67,7 +69,6 @@ pub(crate) struct ArticleView {
     notice: Option<String>,
     palette: Palette,
     width: f32,
-    scroll: ScrollHandle,
 }
 
 impl EventEmitter<ArticleEvent> for ArticleView {}
@@ -92,7 +93,6 @@ impl ArticleView {
             notice: None,
             palette: Palette::LIGHT,
             width: 680.,
-            scroll: ScrollHandle::new(),
         };
         view.load(cx);
         view
@@ -186,20 +186,26 @@ impl ArticleView {
             let _ = view.update(cx, |view, cx| {
                 view.page = result
                     .map(|article| {
-                        let photos = article
+                        let (image_blocks, photos): (Vec<_>, Vec<_>) = article
                             .blocks
                             .iter()
-                            .filter_map(|block| match block {
-                                ArticleBlock::Image(image) => Some(Picture {
-                                    url: image.still.clone(),
-                                    width: image.size.map_or(0, |size| size.0),
-                                    height: image.size.map_or(0, |size| size.1),
-                                    motion: image.motion.clone(),
-                                }),
+                            .enumerate()
+                            .filter_map(|(index, block)| match block {
+                                ArticleBlock::Image(image) => Some((
+                                    index,
+                                    Picture {
+                                        url: image.still.clone(),
+                                        width: image.size.map_or(0, |size| size.0),
+                                        height: image.size.map_or(0, |size| size.1),
+                                        motion: image.motion.clone(),
+                                    },
+                                )),
                                 _ => None,
                             })
-                            .collect();
-                        Reading { article, photos }
+                            .unzip();
+                        let rows =
+                            ListState::new(article.blocks.len() + 1, ListAlignment::Top, px(480.));
+                        Reading { article, photos: photos.into(), image_blocks, rows }
                     })
                     .into();
                 view.open_anchor(cx);
@@ -448,7 +454,7 @@ impl ArticleView {
 
     fn document(&self, reading: &Reading, cx: &Context<Self>) -> Div {
         let article = &reading.article;
-        let mut photo_index = 0;
+
         div()
             .flex()
             .flex_col()
@@ -487,22 +493,40 @@ impl ArticleView {
             )
             .child(self.interactions(article, cx))
             .child(div().w_full().h(px(1.)).bg(rgb(self.palette.border)))
-            .children(article.blocks.iter().enumerate().map(|(index, block)| {
-                match block {
-                    ArticleBlock::Text { kind, spans } => text_block(index, *kind, spans, self.palette),
-                    ArticleBlock::Image(image) => {
-                        let index = photo_index;
-                        photo_index += 1;
-                        self.image(index, image, cx)
-                    }
-                    ArticleBlock::Rule => div()
-                        .my_2()
-                        .w_full()
-                        .h(px(1.))
-                        .bg(rgb(self.palette.border))
-                        .into_any_element(),
+    }
+
+    fn document_row(&self, row: usize, cx: &Context<Self>) -> Option<AnyElement> {
+        let Read::Ready(reading) = &self.page else {
+            return None;
+        };
+        let content = if let Some(index) = row.checked_sub(1) {
+            match reading.article.blocks.get(index)? {
+                ArticleBlock::Text { kind, spans } => text_block(index, *kind, spans, self.palette),
+                ArticleBlock::Image(image) => {
+                    self.image(reading.image_blocks.binary_search(&index).ok()?, image, cx)
                 }
-            }))
+                ArticleBlock::Rule => div()
+                    .my_2()
+                    .w_full()
+                    .h(px(1.))
+                    .bg(rgb(self.palette.border))
+                    .into_any_element(),
+            }
+        } else {
+            self.document(reading, cx).into_any_element()
+        };
+        Some(
+            div()
+                .w_full()
+                .max_w(px(808.))
+                .mx_auto()
+                .px_6()
+                .when(row == 0, |row| row.pt_6())
+                .when(row == reading.article.blocks.len(), |row| row.pb_6())
+                .when(row != reading.article.blocks.len(), |row| row.pb_4())
+                .child(content)
+                .into_any_element(),
+        )
     }
 
     fn image(&self, index: usize, image: &ArticleImage, cx: &Context<Self>) -> AnyElement {
@@ -550,7 +574,9 @@ impl Render for ArticleView {
             Read::Idle | Read::Loading { .. } => {
                 div().text_color(rgb(palette.muted)).child("正在加载正文…")
             }
-            Read::Ready(reading) => self.document(reading, cx),
+            Read::Ready(reading) => {
+                ui::virtual_list("article-scroll", &reading.rows, cx, Self::document_row)
+            }
             Read::Failed(error) => div()
                 .flex()
                 .flex_col()
@@ -600,15 +626,11 @@ impl Render for ArticleView {
                         )
                     }),
             )
-            .child(
-                div()
-                    .id("article-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(body.max_w(px(808.)).mx_auto().px_6().py_6()),
-            )
+            .child(if matches!(self.page, Read::Ready(_)) {
+                body
+            } else {
+                body.max_w(px(808.)).mx_auto().px_6().py_6()
+            })
             .into_any_element()
     }
 }

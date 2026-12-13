@@ -22,7 +22,10 @@ use crate::{
     ui::settings::{SettingRow, hint, inset_input, row_inset, settings_switch},
 };
 
-use super::{Card, keywords::keyword_chip};
+use super::{
+    Card,
+    keywords::{keyword_chip, virtual_chips, INLINE_CHIPS},
+};
 use ui_core::preferences::changes::{DataRestored, SearchSettingsChanged};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -304,17 +307,33 @@ impl SettingsView {
                     .map(|message| row_inset().pt_0().child(hint(message.clone(), cx))),
             )
             .children((!saved.blocked.is_empty()).then(|| {
-                row_inset().pt_0().flex().flex_wrap().items_center().gap_2().children(
-                    saved.blocked.iter().map(|&uid| {
-                        let label = format!("解除对 UID {uid} 的屏蔽");
-                        keyword_chip(("remove-search-block", uid.get()), &uid.to_string(), busy)
-                            .accessibility_label(label.clone())
-                            .tooltip(label)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.set_search_block(uid, false, cx);
-                            }))
-                    }),
-                )
+                let chip = move |uid: NonZeroU64, cx: &Context<Self>| {
+                    let label = format!("解除对 UID {uid} 的屏蔽");
+                    keyword_chip(("remove-search-block", uid.get()), &uid.to_string(), busy)
+                        .accessibility_label(label.clone())
+                        .tooltip(label)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.set_search_block(uid, false, cx);
+                        }))
+                };
+                let row = row_inset().pt_0();
+                if saved.blocked.len() <= INLINE_CHIPS {
+                    row.flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .children(saved.blocked.iter().map(|&uid| chip(uid, cx)))
+                } else {
+                    row.child(virtual_chips(
+                        saved.blocked.len(),
+                        self.settings.scale(),
+                        cx,
+                        move |view, index, cx| {
+                            let uid = *view.search_settings.saved.as_ref().ok()?.blocked.get(index)?;
+                            Some(chip(uid, cx))
+                        },
+                    ))
+                }
             }))
     }
 }

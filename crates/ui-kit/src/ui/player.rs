@@ -5,6 +5,7 @@ mod fullscreen;
 pub mod input;
 pub mod menu;
 pub mod overlay;
+mod panel;
 pub mod pip;
 pub mod shell;
 pub mod subtitles;
@@ -34,6 +35,7 @@ use media_core::playback::Phase;
 
 use super::{Palette, theme::player as color};
 
+pub use panel::CachedPanel;
 pub use fullscreen::{FULLSCREEN_HEADER_HEIGHT, FullscreenHeader};
 
 pub struct MiniPlayerContent {

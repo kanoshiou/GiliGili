@@ -4,6 +4,8 @@ use app_core::{
 };
 use gpui_kit::{
     Context, Div, ElementId,
+    base::h_virtual_list,
+    size,
     assets::IconName,
     component::{
         Icon, Selectable, Sizable,
@@ -17,7 +19,7 @@ use gpui_kit::{
 
 use ui_kit::ui;
 
-use super::super::{DynamicsView, feed::Feed};
+use super::super::{Body, DynamicsView, feed::Feed};
 
 const AVATAR_SIZE: f32 = 22.;
 
@@ -25,33 +27,103 @@ impl DynamicsView {
     pub(super) fn followed_rail(&self, feed: &Feed, cx: &Context<Self>) -> Div {
         let followed = &feed.followed;
         let scroll = &feed.followed_scroll;
-        let source = feed.active.listing.source;
-        let rail = div()
-            .id("dynamic-followed-rail")
-            .flex()
-            .size_full()
-            .min_w_0()
-            .items_center()
-            .gap_1()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(scroll)
-            .children(followed.rows.iter().map(|author| {
-                let person = &author.person;
-                let id = person.id;
-                let label = if author.has_update {
-                    format!("{}，有新动态", person.name)
-                } else {
-                    person.name.clone()
+        let sizes = feed.followed_sizes.get_or_init(|| {
+            let sizes = followed
+                .rows
+                .iter()
+                .map(|author| {
+                    let units = author
+                        .person
+                        .name
+                        .chars()
+                        .take(18)
+                        .map(|c| if c.is_ascii() { 7. } else { 14. })
+                        .sum::<f32>();
+                    size(px(54. + units.min(120.)), px(30.))
+                })
+                .collect::<Vec<_>>();
+            std::rc::Rc::new(sizes)
+        });
+        let rail =
+            h_virtual_list(cx.entity(), "dynamic-followed-rail", sizes.clone(), |view, range, _, cx| {
+                let Body::Feed(feed) = &view.body else {
+                    return Vec::new();
                 };
-                self.followed_chip(format!("dynamic-up-{id}"), source == Source::Followed(id))
-                    .accessibility_label(label)
-                    .tooltip(person.name.clone())
-                    .child(self.followed_identity(person, author.has_update))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.choose_followed_author(Some(id), cx);
-                    }))
-            }))
+                let source = feed.active.listing.source;
+                range
+                    .filter_map(|index| {
+                        let author = feed.followed.rows.get(index)?;
+                        let person = &author.person;
+                        let id = person.id;
+                        let label = if author.has_update {
+                            format!("{}，有新动态", person.name)
+                        } else {
+                            person.name.clone()
+                        };
+                        let chip = view
+                            .followed_chip(format!("dynamic-up-{id}"), source == Source::Followed(id))
+                            .accessibility_label(label)
+                            .tooltip(person.name.clone())
+                            .child(view.followed_identity(person, author.has_update))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.choose_followed_author(Some(id), cx);
+                            }));
+                        Some(div().w_full().min_w_0().pr_1().child(chip.max_w_full()))
+                    })
+                    .collect()
+            })
+            .track_scroll(scroll)
+            .h(px(30.))
+            .w_full();
+
+        followed_row()
+            .child(
+                self.followed_chip("dynamic-all-followed", feed.active.listing.source == Source::All)
+                    .label("全部")
+                    .on_click(cx.listener(|view, _, _, cx| view.choose_followed_author(None, cx))),
+            )
+            .child(
+                div()
+                    .id("dynamic-followed-scroll")
+                    .relative()
+                    .h_full()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .child(rail)
+                    .child(ScrollableMask::vertical_wheel(scroll))
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |event, window, cx| {
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            if event.delta.precise()
+                                && !event.source.is_trackpad()
+                                && delta.x == px(0.)
+                                && ui::browse::scroll_by(&scroll, delta.y, window)
+                            {
+                                cx.stop_propagation();
+                            }
+                        }
+                    }),
+            )
+            .child(self.followed_status(feed, cx))
+            .child(div().flex_none().w(px(1.)).h_4().bg(rgb(self.palette.border)))
+            .child(
+                Button::new("dynamic-mine")
+                    .ghost()
+                    .small()
+                    .label("我的动态")
+                    .on_click(cx.listener(|view, _, _, cx| view.own_posts(cx))),
+            )
+    }
+
+    fn followed_status(&self, feed: &Feed, cx: &Context<Self>) -> Div {
+        let followed = &feed.followed;
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
             .children(followed.error.as_ref().map(|error| {
                 let append = error.append;
                 let message = error.error.to_string();
@@ -101,44 +173,6 @@ impl DynamicsView {
                             .on_click(cx.listener(|view, _, _, cx| view.load_followed(true, cx))),
                     )
                 },
-            );
-
-        followed_row()
-            .child(
-                self.followed_chip("dynamic-all-followed", source == Source::All)
-                    .label("全部")
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_followed_author(None, cx))),
-            )
-            .child(
-                div()
-                    .id("dynamic-followed-scroll")
-                    .relative()
-                    .h_full()
-                    .min_w_0()
-                    .flex_1()
-                    .child(rail)
-                    .child(ScrollableMask::vertical_wheel(scroll))
-                    .on_scroll({
-                        let scroll = scroll.clone();
-                        move |event, window, cx| {
-                            let delta = event.delta.pixel_delta(window.line_height());
-                            if event.delta.precise()
-                                && !event.source.is_trackpad()
-                                && delta.x == px(0.)
-                                && ui::browse::scroll_by(&scroll, delta.y, window)
-                            {
-                                cx.stop_propagation();
-                            }
-                        }
-                    }),
-            )
-            .child(div().flex_none().w(px(1.)).h_4().bg(rgb(self.palette.border)))
-            .child(
-                Button::new("dynamic-mine")
-                    .ghost()
-                    .small()
-                    .label("我的动态")
-                    .on_click(cx.listener(|view, _, _, cx| view.own_posts(cx))),
             )
     }
 

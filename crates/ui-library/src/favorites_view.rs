@@ -1,7 +1,13 @@
 mod render;
 mod reorder;
 
-use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    num::NonZeroU64,
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use app_core::{
     Application, RequestError, VideoCard,
@@ -310,11 +316,6 @@ impl Source {
     }
 }
 
-struct Selection {
-    position: (u64, usize),
-    id: ResourceId,
-}
-
 struct Editor {
     folder: Option<Folder>,
     title: Entity<InputState>,
@@ -393,7 +394,7 @@ pub struct FavoritesView {
     folder_refresh: Option<Task<()>>,
     details: CollectionDetails,
     layout: MediaLayout,
-    batch_selection: Option<Vec<Selection>>,
+    batch_selection: Option<HashMap<ResourceId, (u64, usize)>>,
     selected_notes: BTreeSet<NonZeroU64>,
     uid: Option<NonZeroU64>,
     revision: u64,
@@ -1120,25 +1121,20 @@ impl FavoritesView {
         let Some(selection) = &mut self.batch_selection else {
             return;
         };
-        if checked {
-            for &(index, id) in items {
-                if !selection.iter().any(|item| item.id == id) {
-                    selection.push(Selection { position: (self.page, index), id });
-                }
+        for &(index, id) in items {
+            if checked {
+                selection.entry(id).or_insert((self.page, index));
+            } else {
+                selection.remove(&id);
             }
-            selection.sort_by_key(|item| item.position);
-        } else {
-            selection.retain(|item| !items.iter().any(|&(_, id)| id == item.id));
         }
         cx.notify();
     }
 
-    fn selection(&self) -> &[Selection] {
-        self.batch_selection.as_deref().unwrap_or_default()
-    }
-
     fn selected_resources(&self) -> Vec<ResourceId> {
-        self.selection().iter().map(|selection| selection.id).collect()
+        let mut selected = self.batch_selection.iter().flatten().collect::<Vec<_>>();
+        selected.sort_by_key(|(_, position)| **position);
+        selected.into_iter().map(|(id, _)| *id).collect()
     }
 
     fn add_watch_later(&mut self, video: VideoId, window: &mut Window, cx: &mut Context<Self>) {

@@ -34,8 +34,10 @@ impl MessagesView {
     pub(crate) fn inbox_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (filter, _) = self.inbox.filter.get_or_insert_with(|| {
             let input = super::input("筛选会话…", window, cx);
-            let events = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            let events = cx.subscribe(&input, |view, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    view.inbox.matches = None;
+                    view.inbox.entries.rows.reset(1);
                     cx.notify();
                 }
             });
@@ -43,6 +45,22 @@ impl MessagesView {
         });
         let filter = filter.clone();
         let query = filter.read(cx).value().trim().to_lowercase();
+        let matches = self.inbox.matches.get_or_insert_with(|| {
+            self.inbox
+                .entries
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| matches_session(entry, &query))
+                .map(|(index, _)| index)
+                .collect()
+        });
+        let count = matches.len();
+        if self.inbox.entries.rows.item_count() != count + 1 {
+            let top = self.inbox.entries.rows.logical_scroll_top();
+            self.inbox.entries.rows.reset(count + 1);
+            self.inbox.entries.rows.scroll_to(top);
+        }
         let chat = self.inbox.chat.as_ref();
         let narrow = self.layout.narrow();
         let list_width = self.layout.inbox_width();
@@ -54,36 +72,36 @@ impl MessagesView {
             .min_h_0()
             .min_w_0()
             .when(!narrow || chat.is_none(), |row| {
-                let entries: Vec<_> = self
-                    .inbox
-                    .entries
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, entry)| matches_session(entry, &query))
-                    .collect();
-                let no_matches =
-                    entries.is_empty() && !query.is_empty() && !self.inbox.entries.items.is_empty();
-                let sessions = self.scroll_panel(
+                let no_matches = count == 0 && !query.is_empty() && !self.inbox.entries.items.is_empty();
+                let sessions = ui::virtual_list(
                     "session-list",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(
-                            entries
-                                .into_iter()
-                                .map(|(index, entry)| self.inbox_row(index, entry, compact_rows, cx)),
+                    &self.inbox.entries.rows,
+                    cx,
+                    move |view, row, cx| {
+                        let body = if row == count {
+                            div()
+                                .children(no_matches.then(|| view.caption("没有匹配的会话").px_2()))
+                                .child(view.list_status(
+                                    &view.inbox.entries,
+                                    "暂无会话",
+                                    "加载更多会话",
+                                    "more-sessions",
+                                    Self::load_inbox,
+                                    cx,
+                                ))
+                        } else {
+                            let index = *view.inbox.matches.as_ref()?.get(row)?;
+                            view.inbox_row(index, view.inbox.entries.items.get(index)?, compact_rows, cx)
+                        };
+                        Some(
+                            div()
+                                .px_3()
+                                .pb_1()
+                                .when(row == 0, |row| row.pt_3())
+                                .child(body)
+                                .into_any_element(),
                         )
-                        .children(no_matches.then(|| self.caption("没有匹配的会话").px_2()))
-                        .child(self.list_status(
-                            &self.inbox.entries,
-                            "暂无会话",
-                            "加载更多会话",
-                            "more-sessions",
-                            Self::load_inbox,
-                            cx,
-                        )),
+                    },
                 );
                 row.child(
                     div()
@@ -461,57 +479,59 @@ impl MessagesView {
             .read(cx)
             .summary(Identity::Saved(account.mid))
             .and_then(|profile| profile.avatar.as_ref());
-        let peer_avatar = chat.peer.avatar.as_ref().or_else(|| {
-            self.inbox.entries.items.iter().find_map(|entry| match entry {
-                InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
-                    conversation.avatar.as_ref()
-                }
-                _ => None,
-            })
-        });
+        let own_avatar = own_avatar.cloned();
+        let account = account.clone();
         let can_send = chat.picture.is_some() || !chat.composer.read(cx).value().trim().is_empty();
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(ui::scroll_area(
-                &chat.scroll,
-                div()
-                    .id("conversation-history")
-                    .p_3()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().flex().justify_center().child(self.list_status(
-                        &chat.messages,
-                        "暂无私信",
-                        "更早的消息",
-                        "older-messages",
-                        Self::load_history,
-                        cx,
-                    )))
-                    .children(chat.messages.items.iter().enumerate().map(|(index, message)| {
-                        let previous = index.checked_sub(1).and_then(|index| {
-                            chat.messages.items.get(index).map(|message| message.timestamp)
-                        });
-                        div()
-                            .flex()
+            .child(ui::virtual_list(
+                "conversation-history",
+                &chat.messages.rows,
+                cx,
+                move |view, row, cx| {
+                    let chat = view.inbox.chat.as_ref()?;
+                    let wrap = div().px_3().pb_3();
+                    if row == 0 {
+                        return Some(
+                            wrap.pt_3()
+                                .flex()
+                                .justify_center()
+                                .child(view.list_status(
+                                    &chat.messages,
+                                    "暂无私信",
+                                    "更早的消息",
+                                    "older-messages",
+                                    Self::load_history,
+                                    cx,
+                                ))
+                                .into_any_element(),
+                        );
+                    }
+                    let index = row - 1;
+                    let message = chat.messages.items.get(index)?;
+                    let previous = index.checked_sub(1).map(|i| chat.messages.items[i].timestamp);
+                    Some(
+                        wrap.flex()
                             .flex_col()
                             .gap_3()
                             .children(
                                 time_separator(previous, message.timestamp)
-                                    .map(|time| self.chat_time_separator(time)),
+                                    .map(|time| view.chat_time_separator(time)),
                             )
-                            .child(self.message_row(
+                            .child(view.message_row(
                                 index,
-                                (account, own_avatar),
-                                peer_avatar,
+                                (&account, own_avatar.as_ref()),
+                                chat.peer.avatar.as_ref(),
                                 chat,
                                 message,
                                 cx,
                             ))
-                    })),
+                            .into_any_element(),
+                    )
+                },
             ))
             .child(self.divider())
             .child(

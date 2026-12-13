@@ -338,7 +338,7 @@ impl LiveView {
                 .overflow_hidden()
                 .occlude()
                 .on_scroll(ui_kit::ui::stop_vertical_scroll_propagation)
-                .child(self.keyboard_chat_region(cx))
+                .child(self.keyboard_chat_region())
                 .children(resize.then(|| {
                     horizontal_split_handle(
                         "live-chat-drawer-width",

@@ -62,13 +62,50 @@ impl CardGrid {
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
     ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static> {
-        self.visible_rows_with_heights(
+        let gap = window.pixel_snap(px(24. * scale));
+        self.uniform_rows(count, row_height, gap, build)
+    }
+
+    pub fn uniform_rows<F>(self, count: usize, height: Pixels, gap: Pixels, build: F) -> VirtualGrid<F>
+    where
+        F: Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    {
+        VirtualGrid {
+            grid: self,
             count,
-            std::iter::repeat_n(row_height, count.div_ceil(usize::from(self.columns))),
-            scale,
-            window,
+            rows: GridRows::Uniform {
+                count: count.div_ceil(usize::from(self.columns)),
+                height,
+                stride: height + gap,
+            },
             build,
-        )
+            keyboard: None,
+        }
+    }
+
+    pub fn items<
+        V: 'static,
+        F: Fn(&mut V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
+    >(
+        self,
+        count: usize,
+        height: Pixels,
+        cx: &gpui_kit::Context<V>,
+        item: F,
+    ) -> impl IntoElement + use<V, F> {
+        let owner = cx.weak_entity();
+        self.uniform_rows(count, height, px(self.gap), move |rows, _, cx| {
+            if rows.is_empty() {
+                return Vec::new();
+            }
+            owner
+                .update(cx, |view, cx| {
+                    rows.render(|index| {
+                        item(view, index, cx).unwrap_or_else(|| div().into_any_element())
+                    })
+                })
+                .unwrap_or_default()
+        })
     }
 
     pub fn visible_rows_with_heights(
@@ -165,12 +202,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_large_grid_and_variable_list_build_only_near_the_viewport() {
+        use gpui_kit::{
+            Context, ListAlignment, ListState, ListOffset, TestAppContext, TestDispatcher,
+            component::Root,
+        };
+        struct View {
+            scroll: ScrollHandle,
+            state: ListState,
+            cards: Vec<usize>,
+            rows: RefCell<Vec<usize>>,
+        }
+        use std::cell::RefCell;
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let grid = CardGrid::fit(300., 0., 3);
+                let cards = grid.items(10000, px(30.), cx, |view, index, _| {
+                    view.cards.push(index);
+                    Some(div().into_any_element())
+                });
+                let rows = crate::ui::virtual_list("variable", &self.state, cx, |view, index, _| {
+                    view.rows.borrow_mut().push(index);
+                    Some(div().h(px(if index % 2 == 0 { 25. } else { 35. })).into_any_element())
+                });
+                div()
+                    .w(px(300.))
+                    .h(px(240.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("grid")
+                            .h(px(120.))
+                            .flex_none()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .child(cards),
+                    )
+                    .child(rows)
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let mut entity = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let view = cx.new(|_| View {
+                scroll: ScrollHandle::new(),
+                state: ListState::new(10000, ListAlignment::Top, px(90.)),
+                cards: Vec::new(),
+                rows: RefCell::default(),
+            });
+            entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let entity = entity.unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            entity.update(cx, |view, cx| {
+                assert!(view.cards.contains(&0));
+                assert!(view.cards.iter().all(|&index| index < 24));
+                assert!(view.rows.borrow().contains(&0));
+                assert!(view.rows.borrow().iter().all(|&index| index < 24));
+                view.cards.clear();
+                view.rows.get_mut().clear();
+                view.scroll.set_offset(point(px(0.), px(-60000.)));
+                view.state
+                    .scroll_to(ListOffset { item_ix: 8000, offset_in_item: px(0.) });
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let view = entity.read(cx);
+            assert!(view.cards.contains(&6000));
+            assert!(view.cards.iter().all(|index| (5997..6021).contains(index)));
+            assert!(view.rows.borrow().contains(&8000));
+            assert!(view.rows.borrow().iter().all(|index| (7980..8020).contains(index)));
+        });
+    }
+
+    #[test]
     fn visible_covers_exclude_prefetch_rows_and_rows_showing_only_titles() {
         let layout = [0., 140., 300., 440.].map(|y| GridRow { offset: px(y), height: px(130.) });
         let mut rows = VisibleRows {
             grid: CardGrid::fit(640., 16., 3),
             count: 11,
-            layout: &layout,
+            layout: &GridRows::Variable(layout.into()),
             bounds: Bounds::new(point(px(0.), px(0.)), size(px(640.), px(570.))),
             viewport: Bounds::new(point(px(0.), px(90.)), size(px(640.), px(240.))),
             rows: 0..4,
@@ -269,10 +386,53 @@ struct GridRow {
     height: Pixels,
 }
 
+#[derive(Clone)]
+enum GridRows {
+    Uniform { count: usize, height: Pixels, stride: Pixels },
+    Variable(Rc<[GridRow]>),
+}
+
+impl FromIterator<GridRow> for GridRows {
+    fn from_iter<T: IntoIterator<Item = GridRow>>(rows: T) -> Self {
+        Self::Variable(rows.into_iter().collect())
+    }
+}
+
+impl GridRows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Uniform { count, .. } => *count,
+            Self::Variable(rows) => rows.len(),
+        }
+    }
+
+    fn row(&self, index: usize) -> GridRow {
+        match self {
+            Self::Uniform { height, stride, .. } => {
+                GridRow { offset: *stride * index as f32, height: *height }
+            }
+            Self::Variable(rows) => rows[index],
+        }
+    }
+
+    fn partition_point(&self, test: impl Fn(GridRow) -> bool) -> usize {
+        let mut range = 0..self.len();
+        while !range.is_empty() {
+            let mid = range.start + range.len() / 2;
+            if test(self.row(mid)) {
+                range.start = mid + 1;
+            } else {
+                range.end = mid;
+            }
+        }
+        range.start
+    }
+}
+
 pub struct VisibleRows<'a> {
     grid: CardGrid,
     count: usize,
-    layout: &'a [GridRow],
+    layout: &'a GridRows,
     bounds: Bounds<Pixels>,
     viewport: Bounds<Pixels>,
     rows: Range<usize>,
@@ -289,7 +449,7 @@ impl VisibleRows<'_> {
     }
 
     fn origin(&self, row: usize) -> Point<Pixels> {
-        self.bounds.origin + point(px(0.), self.layout[row].offset)
+        self.bounds.origin + point(px(0.), self.layout.row(row).offset)
     }
 
     pub fn cover_visible(&self, row: usize, height: Pixels) -> bool {
@@ -334,7 +494,7 @@ impl VisibleRows<'_> {
             .clone()
             .map(|row| {
                 let first = row * columns;
-                let height = self.layout[row].height;
+                let height = self.layout.row(row).height;
                 cards(
                     first..self.count.min(first + columns),
                     height,
@@ -349,7 +509,7 @@ impl VisibleRows<'_> {
 pub struct VirtualGrid<F> {
     grid: CardGrid,
     count: usize,
-    rows: Rc<[GridRow]>,
+    rows: GridRows,
     build: F,
     keyboard: Option<KeyboardRows>,
 }
@@ -397,7 +557,10 @@ where
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let height = self.rows.last().map_or(px(0.), |row| row.offset + row.height);
+        let height = self.rows.len().checked_sub(1).map_or(px(0.), |index| {
+            let row = self.rows.row(index);
+            row.offset + row.height
+        });
         let style = Style {
             size: size(relative(1.).into(), height.into()),
             flex_shrink: 0.,
@@ -445,7 +608,7 @@ where
         for (row, element) in visible.rows.clone().zip(&mut elements) {
             let available = size(
                 AvailableSpace::Definite(bounds.size.width),
-                AvailableSpace::Definite(self.rows[row].height),
+                AvailableSpace::Definite(self.rows.row(row).height),
             );
             element.prepaint_as_root(visible.origin(row), available, window, cx);
         }

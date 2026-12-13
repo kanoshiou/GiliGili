@@ -11,22 +11,22 @@ use gpui_kit::{
 
 use ui_core::shortcuts::GridCommand;
 
-use super::GridRow;
+use super::{GridRow, GridRows};
 
 #[derive(Clone)]
 pub(super) struct KeyboardRows {
     pub(super) first: usize,
     pub(super) count: usize,
     pub(super) columns: usize,
-    pub(super) rows: Rc<[GridRow]>,
+    pub(super) rows: GridRows,
     pub(super) bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) scroll: ScrollHandle,
 }
 
 impl KeyboardRows {
     fn bounds(&self, row: usize) -> Option<(Pixels, Pixels)> {
-        let top = self.bounds.get()?.top() + self.scroll.offset().y + self.rows[row].offset;
-        Some((top, top + self.rows[row].height))
+        let top = self.bounds.get()?.top() + self.scroll.offset().y + self.rows.row(row).offset;
+        Some((top, top + self.rows.row(row).height))
     }
 
     fn items(&self, row: usize) -> usize {
@@ -335,7 +335,8 @@ mod tests {
                 columns: 2,
                 rows: [0., 117.]
                     .map(|offset| GridRow { offset: px(offset), height: px(100.) })
-                    .into(),
+                    .into_iter()
+                    .collect(),
                 bounds: Rc::new(Cell::new(Some(Bounds::new(
                     point(px(0.), px(top)),
                     size(px(200.), px(217.)),

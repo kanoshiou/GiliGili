@@ -219,24 +219,42 @@ impl Render for CommentsView {
                             ),
                         )
                         .when(self.episodes_open, |body| {
+                            let width = f32::from(self.content_width(window));
+                            let scale = f32::from(window.rem_size()) / f32::from(ui::BASE_REM_SIZE);
+                            let columns = (width / (160. * scale)).floor().clamp(1., 5.) as u16;
+                            let grid = ui::grid::CardGrid::fit(width, 6. * scale, columns);
+                            let episodes = grid.items(
+                                content.episodes.len(),
+                                px(30. * scale),
+                                cx,
+                                |view, index, cx| {
+                                    let Load::Ready(content) = &view.content else {
+                                        return None;
+                                    };
+                                    let (episode, title) = content.episodes.get(index)?;
+                                    let episode = *episode;
+                                    Some(
+                                        Button::new(("comment-episode", episode.get() as usize))
+                                            .secondary()
+                                            .w_full()
+                                            .min_w_0()
+                                            .tooltip(title.clone())
+                                            .child(div().min_w_0().truncate().child(title.clone()))
+                                            .selected(view.source == Some(Source::Episode(episode)))
+                                            .disabled(view.work.is_some())
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                view.switch_episode(episode, window, cx);
+                                            }))
+                                            .into_any_element(),
+                                    )
+                                },
+                            );
                             body.child(
                                 div()
                                     .id("comment-episode-list")
                                     .max_h(rem(178.))
                                     .overflow_y_scroll()
-                                    .child(flow().children(content.episodes.iter().map(
-                                        |(episode, title)| {
-                                            let episode = *episode;
-                                            Button::new(("comment-episode", episode.get() as usize))
-                                                .secondary()
-                                                .label(title.clone())
-                                                .selected(self.source == Some(Source::Episode(episode)))
-                                                .disabled(self.work.is_some())
-                                                .on_click(cx.listener(move |view, _, window, cx| {
-                                                    view.switch_episode(episode, window, cx);
-                                                }))
-                                        },
-                                    ))),
+                                    .child(episodes),
                             )
                         })
                     })

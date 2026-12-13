@@ -12,6 +12,7 @@ enum Scope {
 
 pub struct Picker {
     catalog: Catalog,
+    has_parts: bool,
     scope: Scope,
     visible: Vec<EpisodeIndex>,
     selected: BTreeSet<EpisodeIndex>,
@@ -40,6 +41,7 @@ impl Picker {
             },
         };
         Self {
+            has_parts: catalog.parts.len() > 1 || !catalog.parts.is_empty() && group.is_none(),
             visible: members(&catalog, scope).to_vec(),
             catalog,
             scope,
@@ -53,13 +55,7 @@ impl Picker {
     }
 
     pub fn has_parts(&self) -> bool {
-        self.catalog.parts.len() > 1
-            || !self.catalog.parts.is_empty()
-                && !self
-                    .catalog
-                    .groups
-                    .iter()
-                    .any(|group| group.episodes.contains(&self.catalog.selected))
+        self.has_parts
     }
 
     pub fn in_parts(&self) -> bool {

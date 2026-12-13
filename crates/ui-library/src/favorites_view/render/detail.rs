@@ -66,13 +66,13 @@ impl FavoritesView {
         if self.folders.iter().all(|folder| folder.id == current) {
             return None;
         }
-        let folders = self.folders.clone();
         let view = cx.weak_entity();
         Some(
             icon_button("switch-favorite-folder", IconName::ChevronDown, "切换收藏夹")
                 .disabled(self.work.is_some())
-                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                    folders.iter().fold(menu, |menu, folder| {
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
+                    let Some(owner) = view.upgrade() else { return menu };
+                    owner.read(cx).folders.iter().fold(menu, |menu, folder| {
                         let view = view.clone();
                         let id = folder.id;
                         let title = folder.title.clone();
@@ -152,7 +152,7 @@ impl FavoritesView {
                         if view.batch_selection.is_some() {
                             view.finish_batch(cx);
                         } else {
-                            view.batch_selection = Some(Vec::new());
+                            view.batch_selection = Some(Default::default());
                             cx.notify();
                         }
                     })),
@@ -266,13 +266,14 @@ impl FavoritesView {
         cx: &Context<Self>,
     ) -> BatchBar {
         let busy = self.busy();
-        let selection = self.selection();
+        let selection = self.batch_selection.as_ref();
+        let count = selection.map_or(0, |items| items.len());
         let ids: Vec<_> = resources
             .into_iter()
             .flat_map(|resources| resources.items.iter().enumerate())
             .filter_map(|(index, item)| item.id.map(|id| (index, id)))
             .collect();
-        let selected = |id| selection.iter().any(|item| item.id == id);
+        let selected = |id| selection.is_some_and(|items| items.contains_key(&id));
         let mark = SelectionMark::from_selection(
             !ids.is_empty() && ids.iter().all(|&(_, id)| selected(id)),
             ids.iter().any(|&(_, id)| selected(id)),
@@ -286,12 +287,15 @@ impl FavoritesView {
         let done = batch_done("finish-favorite-management")
             .disabled(self.work.is_some())
             .on_click(cx.listener(|view, _, _, cx| view.finish_batch(cx)));
-        let bar = BatchBar::new(self.palette, select_all, selection.len(), done)
-            .action(self.transfer_menu(folder, Transfer::Copy, cx));
+        let bar = BatchBar::new(self.palette, select_all, count, done).action(self.transfer_menu(
+            folder,
+            Transfer::Copy,
+            cx,
+        ));
         if self.owned_folder().is_some() {
             bar.action(self.transfer_menu(folder, Transfer::Move, cx)).remove(
                 batch_remove("remove-favorite-resources", "移除", self.palette, cx)
-                    .disabled(busy || selection.is_empty())
+                    .disabled(busy || count == 0)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.confirm_resource_removal(folder, view.selected_resources(), cx);
                     })),
@@ -307,12 +311,7 @@ impl FavoritesView {
         operation: Transfer,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let folders: Vec<_> = self
-            .folders
-            .iter()
-            .filter(|folder| folder.id != source)
-            .cloned()
-            .collect();
+        let has_target = self.folders.iter().any(|folder| folder.id != source);
         let view = cx.weak_entity();
         let (id, icon, label) = match operation {
             Transfer::Copy => ("copy-favorite-resources", IconName::Copy, "复制到"),
@@ -320,17 +319,27 @@ impl FavoritesView {
         };
         batch_action(id, icon, label)
             .dropdown_caret(true)
-            .disabled(self.busy() || self.selection().is_empty() || folders.is_empty())
-            .dropdown_menu(move |menu, _, _| {
-                folders.iter().fold(menu, |menu, folder| {
-                    let target = folder.clone();
-                    let view = view.clone();
-                    menu.item(PopupMenuItem::new(folder.title.clone()).on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            view.transfer(source, &target, operation, window, cx)
-                        });
-                    }))
-                })
+            .disabled(
+                self.busy()
+                    || self.batch_selection.as_ref().is_none_or(|items| items.is_empty())
+                    || !has_target,
+            )
+            .dropdown_menu(move |menu, _, cx| {
+                let Some(owner) = view.upgrade() else { return menu };
+                owner.read(cx).folders.iter().filter(|folder| folder.id != source).fold(
+                    menu,
+                    |menu, folder| {
+                        let target = folder.clone();
+                        let view = view.clone();
+                        menu.item(PopupMenuItem::new(folder.title.clone()).on_click(
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.transfer(source, &target, operation, window, cx)
+                                });
+                            },
+                        ))
+                    },
+                )
             })
     }
 
@@ -348,12 +357,16 @@ impl FavoritesView {
         }
         let settings = &cx.global::<CurrentSettings>().0;
         let width = library_body_width(self.width, window);
-        let container = self.layout.items(width, settings);
+        let (grid, height) = self.layout.row_grid(width, settings);
         let scale = settings.scale();
         let metrics = ui::MediaRow::new(width / scale, scale);
         let now = Utc::now();
         let selecting = self.batch_selection.is_some();
-        container.children(resources.items.iter().enumerate().map(|(index, item)| {
+        div().child(grid.items(resources.items.len(), height, cx, move |view, index, cx| {
+            let ui_core::snapshot::Read::Ready(super::Page::Resources(resources)) = &view.data else {
+                return None;
+            };
+            let item = resources.items.get(index)?;
             let creator = VideoCreator::known(item.owner_id, &item.subtitle);
             let event = item.target.as_ref().filter(|_| !selecting).map(|target| {
                 if let LinkTarget::Video(link) = target
@@ -376,34 +389,40 @@ impl FavoritesView {
                 ui::cover(item.cover.as_ref(), ObjectFit::Cover),
                 item.duration,
                 None,
-                self.palette,
+                view.palette,
             );
-            let row = VideoRow::new(("favorite-resource", index), self.layout, metrics, self.palette);
+            let row = VideoRow::new(("favorite-resource", index), view.layout, metrics, view.palette);
             let link = row.content(&item.title, &item.subtitle, Some(cover));
-            let link = self.card_link(link, &item.title, item.cover.as_deref(), event, creator, cx);
-            let selection = item.id.filter(|_| selecting && self.can_select_resources()).map(|id| {
-                let checked = self.selection().iter().any(|item| item.id == id);
+            let link = view.card_link(link, &item.title, item.cover.as_deref(), event, creator, cx);
+            let selection = item.id.filter(|_| selecting && view.can_select_resources()).map(|id| {
+                let checked = view
+                    .batch_selection
+                    .as_ref()
+                    .is_some_and(|items| items.contains_key(&id));
                 RowSelection::new(
                     format!("选择 {}", item.title),
                     checked,
-                    self.busy() || self.panel.is_some(),
+                    view.busy() || view.panel.is_some(),
                     cx.listener(move |view, &checked: &bool, _, cx| {
                         view.set_resource_selection(&[(index, id)], checked, cx);
                     }),
                 )
             });
-            row.metadata(
-                [
-                    item.added_at.map(|time| format!("收藏于 {}", relative_date(time, now))),
-                    item.views
-                        .map(|views| format!("{} 次播放", ui::abbreviated_count(views))),
-                ]
-                .into_iter()
-                .flatten(),
+            Some(
+                row.metadata(
+                    [
+                        item.added_at.map(|time| format!("收藏于 {}", relative_date(time, now))),
+                        item.views
+                            .map(|views| format!("{} 次播放", ui::abbreviated_count(views))),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                )
+                .selection(selection)
+                .actions(view.resource_actions(item, cx))
+                .render(link)
+                .into_any_element(),
             )
-            .selection(selection)
-            .actions(self.resource_actions(item, cx))
-            .render(link)
         }))
     }
 

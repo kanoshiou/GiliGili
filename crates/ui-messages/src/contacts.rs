@@ -297,63 +297,77 @@ impl MessagesView {
                     }),
             )
             .child(self.divider())
-            .child(
-                self.scroll_panel(
-                    "contacts-list",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(contacts.people.items.iter().map(|person| {
-                            let uid = person.uid;
-                            let peer = Peer::direct(uid, person.name.clone(), person.avatar.clone());
-                            let chosen = recipient.is_some_and(|recipient| recipient.id() == peer.id());
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .p_2()
-                                .rounded_md()
-                                .bg(rgb(self.palette.surface))
-                                .child(self.avatar(person.avatar.as_ref(), &person.name))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .child(self.title(person.name.clone()).truncate())
-                                        .children(
-                                            person
-                                                .signature
-                                                .as_ref()
-                                                .map(|text| self.caption(text.clone()).truncate()),
-                                        ),
+            .child(ui::virtual_list(
+                "contacts-list",
+                &contacts.people.rows,
+                cx,
+                |view, index, cx| {
+                    let Screen::Contacts(contacts) = &view.screen else {
+                        return None;
+                    };
+                    let row = if let Some(person) = contacts.people.items.get(index) {
+                        let sharing = contacts.share.as_ref();
+                        let recipient = sharing.and_then(|draft| draft.recipient.as_ref());
+                        let uid = person.uid;
+                        let peer = Peer::direct(uid, person.name.clone(), person.avatar.clone());
+                        let chosen = recipient.is_some_and(|recipient| recipient.id() == peer.id());
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(view.palette.surface))
+                            .child(view.avatar(person.avatar.as_ref(), &person.name))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(view.title(person.name.clone()).truncate())
+                                    .children(
+                                        person
+                                            .signature
+                                            .as_ref()
+                                            .map(|text| view.caption(text.clone()).truncate()),
+                                    ),
+                            )
+                            .child(
+                                view.write_button(
+                                    ("contact", uid.get()),
+                                    match (sharing.is_some(), chosen) {
+                                        (true, true) => "已选择",
+                                        (true, false) => "选择",
+                                        (false, _) => "发私信",
+                                    },
                                 )
-                                .child(
-                                    self.write_button(
-                                        ("contact", uid.get()),
-                                        match (sharing.is_some(), chosen) {
-                                            (true, true) => "已选择",
-                                            (true, false) => "选择",
-                                            (false, _) => "发私信",
-                                        },
-                                    )
-                                    .selected(chosen)
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
-                                            view.pick_contact(peer.clone(), window, cx);
-                                        },
-                                    )),
-                                )
-                        }))
-                        .child(self.list_status(
+                                .selected(chosen)
+                                .on_click(cx.listener(
+                                    move |view, _, window, cx| {
+                                        view.pick_contact(peer.clone(), window, cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element()
+                    } else {
+                        view.list_status(
                             &contacts.people,
                             "没有找到用户",
                             "加载更多用户",
                             "more-contacts",
                             Self::load_contacts,
                             cx,
-                        )),
-                ),
-            )
+                        )
+                        .into_any_element()
+                    };
+                    Some(
+                        div()
+                            .px_3()
+                            .pb_2()
+                            .when(index == 0, |row| row.pt_3())
+                            .child(row)
+                            .into_any_element(),
+                    )
+                },
+            ))
     }
 }

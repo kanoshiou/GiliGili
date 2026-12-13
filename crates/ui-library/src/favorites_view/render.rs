@@ -395,12 +395,12 @@ impl FavoritesView {
             .py(px(8.))
     }
 
-    fn collection_grid(&self, window: &Window, cx: &Context<Self>) -> (Div, Pixels) {
+    fn collection_grid(&self, window: &Window, cx: &Context<Self>) -> (CardGrid, Pixels, Pixels) {
         let settings = &cx.global::<CurrentSettings>().0;
         let width = library_body_width(self.width, window);
         let grid = CardGrid::browse(width, settings);
         let height = px((grid.width * 9. / 16.).min(200. * settings.scale()));
-        (grid.container().gap_y(px(grid.gap)), height)
+        (grid, height, height + px(96. * settings.scale()))
     }
 
     fn collection_card(
@@ -480,23 +480,27 @@ impl FavoritesView {
     }
 
     fn folder_grid(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let (grid, cover_height) = self.collection_grid(window, cx);
-        grid.children(self.folders.iter().enumerate().map(|(index, folder)| {
-            self.collection_card(
-                ("favorite-folder", index),
-                folder,
-                if folder.is_public() {
-                    "公开".into()
-                } else {
-                    "私密".into()
-                },
-                cover_height,
-                Some(Location::Detail {
-                    id: SubscriptionId::Folder(folder.id),
-                    title: folder.title.clone(),
-                    origin: DetailOrigin::Folder,
-                }),
-                cx,
+        let (grid, cover_height, height) = self.collection_grid(window, cx);
+        div().child(grid.items(self.folders.len(), height, cx, move |view, index, cx| {
+            let folder = view.folders.get(index)?;
+            Some(
+                view.collection_card(
+                    ("favorite-folder", index),
+                    folder,
+                    if folder.is_public() {
+                        "公开".into()
+                    } else {
+                        "私密".into()
+                    },
+                    cover_height,
+                    Some(Location::Detail {
+                        id: SubscriptionId::Folder(folder.id),
+                        title: folder.title.clone(),
+                        origin: DetailOrigin::Folder,
+                    }),
+                    cx,
+                )
+                .into_any_element(),
             )
         }))
     }
@@ -595,8 +599,12 @@ impl FavoritesView {
     }
 
     fn subscription_grid(&self, items: &[Subscription], window: &Window, cx: &Context<Self>) -> Div {
-        let (grid, cover_height) = self.collection_grid(window, cx);
-        grid.children(items.iter().enumerate().map(|(index, item)| {
+        let (grid, cover_height, height) = self.collection_grid(window, cx);
+        div().child(grid.items(items.len(), height, cx, move |view, index, cx| {
+            let Read::Ready(Page::Subscriptions(page)) = &view.data else {
+                return None;
+            };
+            let item = page.items.get(index)?;
             let kind = match item.id {
                 SubscriptionId::Folder(_) => "收藏夹",
                 SubscriptionId::Season(_) => "视频合集",
@@ -606,31 +614,34 @@ impl FavoritesView {
             } else {
                 format!("{kind} · 已失效")
             };
-            self.collection_card(
-                ("favorite-subscription", index),
-                &item.folder,
-                subtitle,
-                cover_height,
-                item.available.then(|| Location::Detail {
-                    id: item.id,
-                    title: item.folder.title.clone(),
-                    origin: DetailOrigin::Subscription,
-                }),
-                cx,
-            )
-            .child(
-                div().absolute().right_2().top_2().child(
-                    RowActions::default().child(
-                        self.subscription_button(
-                            ("remove-favorite-subscription", index),
-                            item.id,
-                            true,
-                            cx,
-                        )
-                        .small()
-                        .bg(rgb(self.palette.popover)),
+            Some(
+                view.collection_card(
+                    ("favorite-subscription", index),
+                    &item.folder,
+                    subtitle,
+                    cover_height,
+                    item.available.then(|| Location::Detail {
+                        id: item.id,
+                        title: item.folder.title.clone(),
+                        origin: DetailOrigin::Subscription,
+                    }),
+                    cx,
+                )
+                .child(
+                    div().absolute().right_2().top_2().child(
+                        RowActions::default().child(
+                            view.subscription_button(
+                                ("remove-favorite-subscription", index),
+                                item.id,
+                                true,
+                                cx,
+                            )
+                            .small()
+                            .bg(rgb(view.palette.popover)),
+                        ),
                     ),
-                ),
+                )
+                .into_any_element(),
             )
         }))
     }
@@ -691,12 +702,22 @@ impl FavoritesView {
             .render(self.palette, cx, ui_account::open_guest_login),
             Read::Ready(Page::Resources(resources)) => self.resource_rows(resources, window, cx),
             Read::Ready(Page::Entries(page)) if !page.items.is_empty() => {
-                div().flex().flex_col().gap_2().children(
-                    page.items
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| self.category_entry(index, item, cx)),
-                )
+                let width = library_body_width(self.width, window);
+                let grid = CardGrid::fit(width, 8. * cx.global::<CurrentSettings>().0.scale(), 1);
+                div().child(grid.items(
+                    page.items.len(),
+                    self.media_row(cx).height,
+                    cx,
+                    |view, index, cx| {
+                        let Read::Ready(Page::Entries(page)) = &view.data else {
+                            return None;
+                        };
+                        Some(
+                            view.category_entry(index, page.items.get(index)?, cx)
+                                .into_any_element(),
+                        )
+                    },
+                ))
             }
             Read::Ready(Page::Subscriptions(page)) if !page.items.is_empty() => {
                 self.subscription_grid(&page.items, window, cx)
