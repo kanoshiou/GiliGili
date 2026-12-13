@@ -83,7 +83,8 @@ impl RoomStatus {
                 Self::Live | Self::Failed => palette.danger.tint,
                 Self::Connecting => palette.warning.tint,
                 Self::Offline => palette.hover,
-            }))
+            })
+            .opacity(palette.interface_alpha()))
             .text_size(px(11. * scale))
             .text_color(rgb(self.ink(palette)))
             .child(self.dot(palette, scale))

@@ -356,7 +356,7 @@ impl RelationsView {
             .px_1()
             .text_xs()
             .whitespace_nowrap()
-            .bg(color.opacity(0.10))
+            .bg(color.opacity(0.10 * self.palette.interface_alpha()))
             .text_color(color)
             .child(label.to_owned())
     }
@@ -467,7 +467,7 @@ impl RelationsView {
             .collect();
         let special = relation.special();
         let busy = self.editing;
-        let divider = || div().border_t_1().border_color(rgb(self.palette.border));
+        let divider = || div().border_t_1().border_color(self.palette.panel_border());
         let group_picker = match &self.groups {
             Read::Ready(options) => column()
                 .id("connection-groups")

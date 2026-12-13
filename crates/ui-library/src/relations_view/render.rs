@@ -961,8 +961,8 @@ impl RelationsView {
             .p_3()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+            .border_color(self.palette.panel_border())
+            .bg(self.palette.surface_fill())
     }
 }
 

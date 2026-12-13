@@ -48,9 +48,9 @@ impl Render for SearchView {
         let feedback = (uid.is_some() || self.notice.is_some()).then(|| {
             div()
                 .flex_none()
-                .bg(rgb(self.palette.surface))
+                .bg(self.palette.surface_fill())
                 .border_b_1()
-                .border_color(rgb(self.palette.border))
+                .border_color(self.palette.panel_border())
                 .px(inset)
                 .py_2()
                 .child(
@@ -195,7 +195,7 @@ impl SearchView {
                                 .rounded_full()
                                 .border_1()
                                 .border_color(transparent_black())
-                                .bg(rgb(self.palette.hover))
+                                .bg(self.palette.subtle_fill())
                                 .text_color(rgb(self.palette.muted))
                                 .hover(move |pill| {
                                     pill.bg(accent.opacity(0.1))
@@ -354,7 +354,12 @@ impl SearchView {
                 let leading = sub_tab_row()
                     .flex_none()
                     .child(div().w(SearchFilters::TAB_WIDTH).child(tabs))
-                    .child(div().h(rems(1.)).w(px(1.)).bg(rgb(self.palette.border).opacity(0.65)));
+                    .child(
+                        div()
+                            .h(rems(1.))
+                            .w(px(1.))
+                            .bg(self.palette.panel_border().opacity(0.65)),
+                    );
                 div().child(controls.leading_filter(leading))
             } else {
                 div().flex().flex_col().gap_2().child(tabs).child(controls)
@@ -543,9 +548,13 @@ impl SearchView {
             .gap_3()
             .p_2()
             .rounded_lg()
-            .bg(rgb(self.palette.surface))
+            .bg(self.palette.surface_fill())
             .border_1()
-            .border_color(rgb(if selected { accent } else { self.palette.border }))
+            .border_color(if selected {
+                rgb(accent)
+            } else {
+                self.palette.panel_border()
+            })
             .when(stacked, |row| row.flex_col().items_start())
             .children(item.cover.as_ref().map(|cover| {
                 div()
@@ -590,12 +599,12 @@ impl SearchView {
             .p_4()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+            .border_color(self.palette.panel_border())
+            .bg(self.palette.surface_fill())
     }
 
     fn note(&self, label: impl Into<SharedString>) -> Div {
-        div().text_sm().text_color(rgb(self.palette.muted)).child(label.into())
+        ui::caption(self.palette).text_sm().child(label.into())
     }
 }
 

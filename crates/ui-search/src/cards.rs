@@ -230,17 +230,23 @@ impl SearchView {
         focus: Option<FocusHandle>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette;
+        let colors = match &item.kind {
+            SearchKind::Video(_) | SearchKind::Live(_) | SearchKind::Season(_) => palette.card_colors(),
+            _ => None,
+        };
+        let card = card.when_some(colors, |card, (fill, _)| card.rounded_md().bg(fill));
         let Some(focus) = focus else {
             return card;
         };
         let target = item.target.clone();
-        let palette = self.palette;
+        let hover = colors.map_or(palette.hover_fill(), |(_, hover)| hover);
         card.role(Role::Link)
             .aria_label(format!("打开 {}", item.title))
             .track_focus(&focus)
             .cursor_pointer()
-            .hover(move |card| card.bg(rgb(palette.hover)))
-            .focus_visible(move |card| card.bg(rgb(palette.selection)))
+            .hover(move |card| card.bg(hover))
+            .focus_visible(move |card| card.bg(palette.selection_fill()))
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.open_result(index, &target, false, cx);
             }))
@@ -299,7 +305,7 @@ impl SearchView {
                     .gap_2()
                     .p_3()
                     .rounded_md()
-                    .bg(rgb(palette.surface))
+                    .bg(palette.surface_fill())
                     .child(profile.flex_1())
                     .children(focus.as_ref().and(item.uid).map(|uid| {
                         card_action(
@@ -374,7 +380,7 @@ impl SearchView {
                         .gap_3()
                         .p_2()
                         .rounded_md()
-                        .bg(rgb(palette.surface))
+                        .when(!palette.has_wallpaper(), |card| card.bg(palette.surface_fill()))
                         .child(cover)
                         .child(
                             div()
@@ -464,6 +470,7 @@ impl SearchView {
             .truncate()
             .text_sm()
             .text_color(rgb(self.palette.muted))
+            .when(self.palette.has_wallpaper(), |text| text.font_weight(FontWeight::MEDIUM))
             .child(content)
     }
 

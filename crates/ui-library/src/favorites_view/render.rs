@@ -46,7 +46,7 @@ use ui_kit::{
 
 impl FavoritesView {
     fn caption(&self, text: impl Into<String>) -> Div {
-        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
+        ui::caption(self.palette).text_sm().child(text.into())
     }
 
     fn tabs(&self, cx: &Context<Self>) -> Tabs {
@@ -331,7 +331,7 @@ impl FavoritesView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let accent = self.palette.accent;
-        let hover = rgb(self.palette.hover);
+        let hover = self.palette.hover_fill();
         let video = match &event {
             Some(FavoritesEvent::Video { link, card, .. }) => {
                 let link = link.clone();
@@ -413,7 +413,7 @@ impl FavoritesView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let accent = rgb(self.palette.accent);
-        let hover = rgb(self.palette.hover);
+        let hover = self.palette.hover_fill();
         let show_count = matches!(detail, Some(Location::Detail { origin: DetailOrigin::Folder, .. }));
         let cover = match &folder.cover {
             Some(cover) => ui::video_cover(Some(cover)),
@@ -422,7 +422,7 @@ impl FavoritesView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(rgb(self.palette.chrome))
+                .bg(rgb(self.palette.chrome).opacity(self.palette.interface_alpha()))
                 .child(
                     Icon::new(IconName::Bookmark)
                         .size(rems(2.))
@@ -434,8 +434,8 @@ impl FavoritesView {
             .min_w_0()
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+            .border_color(self.palette.panel_border())
+            .bg(self.palette.surface_fill())
             .child(
                 div()
                     .id("open-collection")
@@ -793,7 +793,7 @@ impl FavoritesView {
             child: self
                 .item(cx)
                 .flex_shrink_0()
-                .bg(rgb(self.palette.background))
+                .bg(self.palette.field_fill())
                 .block_mouse_except_scroll()
                 .child(card)
                 .children(buttons)

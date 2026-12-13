@@ -576,8 +576,8 @@ fn panel(palette: Palette) -> Div {
         .p_4()
         .rounded_lg()
         .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
+        .border_color(palette.panel_border())
+        .bg(palette.surface_fill())
 }
 
 fn field(label: &'static str) -> Div {
@@ -594,7 +594,7 @@ fn record_row(palette: Palette, values: impl IntoIterator<Item = String>) -> Div
         .gap_3()
         .items_start()
         .border_b_1()
-        .border_color(rgb(palette.border))
+        .border_color(palette.panel_border())
         .pb_2()
         .text_sm()
         .children(values.into_iter().map(|value| {

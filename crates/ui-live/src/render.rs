@@ -252,9 +252,9 @@ impl LiveView {
             .id("live-chat-region")
             .track_focus(self.chat_region())
             .key_context("LiveChat")
-            .bg(rgb(self.palette.surface))
+            .bg(self.palette.surface_fill())
             .border_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .rounded(px(6.))
             .overflow_hidden()
             .focus_visible(|region| region.border_color(rgb(self.palette.accent)))
@@ -935,7 +935,7 @@ impl LiveView {
                 }))
             }))
             .child(
-                div().border_t_1().border_color(rgb(palette.border)).pt_1().child(
+                div().border_t_1().border_color(palette.panel_border()).pt_1().child(
                     player::menu_row(Button::new("live-line-menu").label("播放线路"), "network")
                         .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
                         .on_click(cx.listener(|view, _, window, cx| {
@@ -1172,7 +1172,7 @@ impl LiveView {
                 player::danmaku_setting("醒目留言")
                     .pt_2()
                     .border_t_1()
-                    .border_color(rgb(palette.border))
+                    .border_color(palette.panel_border())
                     .child(player::danmaku_presets(palette).children(SuperChatDisplay::ALL.map(
                         |(mode, label)| {
                             player::danmaku_preset(

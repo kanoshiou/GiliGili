@@ -223,7 +223,7 @@ impl<'a> UserCard<'a> {
         cx: &App,
     ) -> Stateful<Div> {
         self.frame(cx)
-            .when(selected, |card| card.bg(rgb(self.palette.accent).opacity(0.10)))
+            .when(selected, |card| card.bg(self.palette.accent_fill(0.10)))
             .child(
                 checkbox
                     .size_full()
@@ -248,8 +248,8 @@ impl<'a> UserCard<'a> {
             .gap_2()
             .rounded_md()
             .border_1()
-            .border_color(neutral.opacity(0.07))
-            .bg(neutral.opacity(0.02))
+            .border_color(neutral.opacity(0.07 * self.palette.interface_alpha()))
+            .bg(neutral.opacity(0.02 * self.palette.interface_alpha()))
             .hover(move |card| card.border_color(neutral.opacity(0.16)).bg(neutral.opacity(0.04)))
             .focus_visible(move |card| card.border_color(accent))
     }
@@ -310,6 +310,9 @@ impl<'a> UserCard<'a> {
                             .truncate()
                             .text_sm()
                             .text_color(rgb(self.palette.muted))
+                            .when(self.palette.has_wallpaper(), |text| {
+                                text.font_weight(FontWeight::MEDIUM)
+                            })
                             .child(subtitle)
                     })),
             )

@@ -606,7 +606,7 @@ impl DownloadPanel {
         let panel = div()
             .relative()
             .rounded_md()
-            .bg(rgb(palette.chrome))
+            .bg(palette.chrome_fill())
             .pt(px(GRID_INSET))
             .pb(px(GRID_INSET - CELL_GAP))
             .pl(px(GRID_INSET))
@@ -782,8 +782,8 @@ impl DownloadPanel {
                 .tooltip(title.clone())
                 .checked(checked)
                 .disabled(!enabled)
-                .when(checked, |row| row.bg(rgb(palette.selection)))
-                .when(enabled && !checked, |row| row.hover(move |row| row.bg(rgb(palette.hover))))
+                .when(checked, |row| row.bg(palette.selection_fill()))
+                .when(enabled && !checked, |row| row.hover(move |row| row.bg(palette.hover_fill())))
                 .child(
                     div()
                         .flex()
@@ -803,7 +803,7 @@ impl DownloadPanel {
                                     .flex_none()
                                     .rounded(px(4.))
                                     .px_1()
-                                    .bg(rgb(palette.accent).opacity(0.10))
+                                    .bg(palette.accent_fill(0.10))
                                     .text_xs()
                                     .text_color(rgb(palette.muted))
                                     .child("播放中"),
@@ -828,8 +828,8 @@ impl Render for DownloadPanel {
         div()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.surface))
+            .border_color(palette.panel_border())
+            .bg(palette.surface_fill())
             .p_3()
             .child(match &self.selection {
                 Read::Ready(selection) => self.ready(selection, palette, cx),

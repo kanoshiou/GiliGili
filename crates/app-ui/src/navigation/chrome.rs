@@ -283,7 +283,7 @@ impl MainView {
                 .min_h_0()
                 .w(px(width))
                 .relative()
-                .bg(rgb(palette.chrome))
+                .bg(palette.chrome_fill())
                 .child(
                     div()
                         .flex()
@@ -314,7 +314,7 @@ impl MainView {
                                 .pt(px(10. * scale))
                                 .gap(px(10. * scale))
                                 .border_t_1()
-                                .border_color(rgb(palette.border))
+                                .border_color(palette.panel_border())
                                 .children(tools.map(|destination| {
                                     self.navigation_item(
                                         destination,
@@ -326,7 +326,11 @@ impl MainView {
                                 })),
                         ),
                 );
+        let show_divider = palette.chrome_divider().a > 0.;
         if !resizable {
+            if !show_divider {
+                return sidebar;
+            }
             return sidebar.children(resize_rail(
                 Axis::Horizontal,
                 Some(HandleEdge::Trailing),
@@ -341,6 +345,7 @@ impl MainView {
                     Axis::Horizontal,
                     HandleEdge::Trailing,
                     palette,
+                    show_divider,
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -404,8 +409,8 @@ impl MainView {
         div()
             .flex()
             .flex_none()
-            .bg(rgb(palette.chrome))
-            .border_color(rgb(palette.border))
+            .bg(palette.chrome_fill())
+            .border_color(palette.chrome_divider())
             .w_full()
             .h(px(BOTTOM_HEIGHT * scale))
             .border_t_1()
@@ -825,7 +830,8 @@ fn nav_button(
         .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
         .rounded(px(if bottom { 0. } else { 4. }))
         .when(selected, |button| {
-            button.bg(rgb(palette.selection)).text_color(rgb(palette.accent))
+            button.bg(palette.selection_fill()).text_color(rgb(palette.accent))
+                .when(palette.has_wallpaper(), |button| button.font_weight(FontWeight::SEMIBOLD))
         })
         .tooltip_show_delay(std::time::Duration::from_millis(400))
         .tooltip(label)

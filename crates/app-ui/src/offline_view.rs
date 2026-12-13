@@ -696,7 +696,7 @@ impl MainView {
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .focus_visible(move |row| row.bg(rgb(palette.hover)).text_color(rgb(palette.accent)))
+                    .focus_visible(move |row| row.bg(palette.hover_fill()).text_color(rgb(palette.accent)))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_cached(key.clone(), playlist.to_vec(), window, cx)
                     }))
@@ -760,7 +760,7 @@ impl MainView {
             .gap_2()
             .min_h_11()
             .p_2()
-            .when(checked, |row| row.bg(rgb(palette.selection)))
+            .when(checked, |row| row.bg(palette.selection_fill()))
             .children(selection.map(|(checkbox, _)| checkbox))
             .child(
                 div()
@@ -794,7 +794,7 @@ impl MainView {
                                     .h(px(3.))
                                     .max_w(px(360.))
                                     .w_full()
-                                    .bg(rgb(palette.border))
+                                    .bg(palette.panel_border())
                                     .rounded_full()
                                     .child(
                                         div()
@@ -911,7 +911,7 @@ fn metadata_details(info: std::io::Result<Metadata>, palette: Palette) -> Div {
         .flex_col()
         .gap_1()
         .border_t_1()
-        .border_color(rgb(palette.border))
+        .border_color(palette.panel_border())
         .pt_2()
         .text_sm()
         .when(info.clips.is_empty(), |body| {

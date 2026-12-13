@@ -505,7 +505,7 @@ impl MainView {
             .gap_1()
             .pt_3()
             .border_t_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .child(
                 div()
                     .px(px(9. * scale))
@@ -540,7 +540,7 @@ impl MainView {
             .h(px(46. * scale))
             .px_2()
             .rounded_md()
-            .bg(rgb(palette.surface))
+            .bg(palette.surface_fill())
             .accessibility_label(label.clone())
             .tooltip(label)
             .child(

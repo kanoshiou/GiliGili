@@ -230,9 +230,9 @@ impl MainView {
                 .gap_2()
                 .py_1()
                 .px_3()
-                .bg(rgb(palette.surface))
+                .bg(palette.surface_fill())
                 .border_b_1()
-                .border_color(rgb(palette.border))
+                .border_color(palette.panel_border())
                 .child(div().text_sm().text_color(rgb(palette.muted)).child(notice.to_owned()))
                 .when(actions.notice.is_some(), |row| {
                     row.child(
@@ -404,7 +404,7 @@ impl MainView {
                                 .py_2()
                                 .text_sm()
                                 .border_y_1()
-                                .border_color(rgb(palette.border))
+                                .border_color(palette.panel_border())
                                 .text_color(rgb(palette.muted))
                                 .child("上次看到这里"),
                         )
@@ -502,7 +502,11 @@ impl MainView {
         let card_width = grid.width;
         let scale = self.settings.scale();
         let placeholder = |width: f32, height: f32| {
-            div().w(px(width)).h(px(height)).rounded(px(4.)).bg(rgb(palette.hover))
+            div()
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(4.))
+                .bg(palette.subtle_fill())
         };
         div()
             .flex()
@@ -560,7 +564,7 @@ impl MainView {
                         .track_focus(&focus.later)
                         .bg(rgb(palette.popover))
                         .border_1()
-                        .border_color(rgb(palette.border))
+                        .border_color(palette.panel_border())
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.stop_feed_preview(window, cx);
                             if view.card_accounts_current(accounts, cx) {
@@ -590,7 +594,7 @@ impl MainView {
                 .h(px(22. * scale))
                 .max_w_full()
                 .justify_start()
-                .text_color(rgb(palette.ink))
+                .text_color(rgb(palette.panel_ink()))
                 .tooltip(format!("打开 {} 的主页", card.owner))
                 .child(
                     div()
@@ -609,7 +613,7 @@ impl MainView {
             None => div()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette.ink))
+                .text_color(rgb(palette.panel_ink()))
                 .child(card.owner.clone())
                 .into_any_element(),
         };
@@ -653,6 +657,7 @@ impl MainView {
         let element = div()
             .id(id)
             .relative()
+            .children(ui::wallpaper::card_background(palette))
             .w_full()
             .min_w_0()
             .child(

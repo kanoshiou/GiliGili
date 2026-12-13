@@ -634,7 +634,7 @@ impl MainView {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(1.)).h_4().bg(rgb(palette.border)))
+                    .child(div().w(px(1.)).h_4().bg(palette.panel_border()))
                     .child(subareas),
             )
         });
@@ -750,6 +750,7 @@ impl MainView {
                                     div()
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
+                                        .children(ui::wallpaper::card_background(palette))
                                         .when(room.live, |element| {
                                             Self::live_card_hover(element, &page, scope, room, size, cx)
                                         })

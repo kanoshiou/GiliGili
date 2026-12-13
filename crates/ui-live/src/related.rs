@@ -296,7 +296,7 @@ impl LiveView {
                 .flex_col()
                 .gap_2()
                 .border_t_1()
-                .border_color(rgb(palette.border))
+                .border_color(palette.panel_border())
                 .pt_2()
                 .child(div().flex().items_center().gap_1().children(tabs))
                 .child(content),
@@ -335,7 +335,7 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
         .p_0()
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(palette.border))
+        .border_color(palette.panel_border())
         .accessibility_label(card.title.clone())
         .on_click(move |_, window, cx| {
             match url::Url::parse(&format!("https://live.bilibili.com/{room}")) {
@@ -379,7 +379,7 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
                                 .min_w_0()
                                 .truncate()
                                 .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(palette.title_weight())
                                 .child(card.title.clone()),
                         )
                         .child(
@@ -388,7 +388,10 @@ fn related_card(card: &LiveRoomCard, width: f32, palette: Palette) -> Button {
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .text_color(rgb(palette.muted))
+                                .text_color(rgb(palette.panel_muted()))
+                                .when(palette.has_wallpaper(), |text| {
+                                    text.font_weight(FontWeight::MEDIUM)
+                                })
                                 .child(card.streamer.clone().unwrap_or_else(|| "主播未署名".into())),
                         ),
                 ),

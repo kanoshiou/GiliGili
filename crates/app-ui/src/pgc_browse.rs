@@ -1174,7 +1174,9 @@ impl MainView {
             .gap_2()
             .child(tabs)
             .when(has_filters, |group| {
-                group.pr_1().child(div().h(rems(1.1)).w(px(1.)).bg(rgb(palette.border)))
+                group
+                    .pr_1()
+                    .child(div().h(rems(1.1)).w(px(1.)).bg(palette.panel_border()))
             });
         div().min_w_0().child(controls.leading_filter(leading))
     }
@@ -1560,6 +1562,7 @@ impl MainView {
                         let tile = div()
                             .id(("pgc-card-menu", index))
                             .relative()
+                            .children(ui::wallpaper::card_background(palette))
                             .child(
                                 Self::pgc_card(
                                     &page,

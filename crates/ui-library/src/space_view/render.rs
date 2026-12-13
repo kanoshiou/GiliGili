@@ -100,7 +100,7 @@ impl SpaceView {
             .child(
                 underline_tabs("space-tabs")
                     .border_b_1()
-                    .border_color(rgb(self.palette.border))
+                    .border_color(self.palette.panel_border())
                     .children(profile.tabs.iter().map(|tab| {
                         let kind = tab.kind;
                         let subpage = SpaceSubpage::for_tab(kind, &tab.sections);
@@ -449,7 +449,7 @@ impl SpaceView {
                         .flex_col()
                         .gap_2()
                         .when(live.is_some(), |list| {
-                            list.border_t_1().border_color(rgb(self.palette.border)).pt_3()
+                            list.border_t_1().border_color(self.palette.panel_border()).pt_3()
                         })
                         .child(self.heading("直播预约"))
                         .children(profile.reservations.iter().enumerate().map(|(index, item)| {
@@ -657,7 +657,7 @@ impl SpaceView {
         let grid = self.layout.grid;
         let cover_height = px((grid.width * 9. / 16.).min(200. * self.layout.scale));
         let now = Utc::now();
-        let hover = rgb(self.palette.hover);
+        let hover = self.palette.hover_fill();
         let border = rgb(self.palette.input);
         div().child(
             grid.container()
@@ -749,11 +749,24 @@ impl SpaceView {
                     } else {
                         VideoCardMenu::bind(content, video)
                     };
+                    let colors = if upload_video {
+                        self.palette.card_colors()
+                    } else {
+                        None
+                    };
+                    let hover = colors.map_or(hover, |(_, hover)| hover);
                     self.card()
                         .id(("space-item", index))
+                        .when_some(colors, |card, (fill, _)| {
+                            card.bg(fill).border_color(gpui_kit::transparent_black())
+                        })
                         .min_w_0()
                         .overflow_hidden()
-                        .when(collection, |card| card.bg(rgb(self.palette.chrome).opacity(0.5)))
+                        .when(collection, |card| {
+                            card.bg(
+                                rgb(self.palette.chrome).opacity(0.5 * self.palette.interface_alpha())
+                            )
+                        })
                         .when(clickable, |card| {
                             card.hover(move |card| card.bg(hover).border_color(border))
                         })
@@ -878,8 +891,8 @@ impl SpaceView {
             .flex_col()
             .rounded_lg()
             .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+            .border_color(self.palette.panel_border())
+            .bg(self.palette.surface_fill())
     }
 
     fn flow(&self) -> Div {
@@ -891,7 +904,7 @@ impl SpaceView {
     }
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
-        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
+        ui::caption(self.palette).text_sm().child(text.into())
     }
 }
 

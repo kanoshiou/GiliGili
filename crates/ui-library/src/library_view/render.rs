@@ -498,7 +498,7 @@ impl LibraryView {
 
     fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> AnyElement {
         let accent = rgb(self.palette.accent);
-        let hover = rgb(self.palette.hover);
+        let hover = self.palette.hover_fill();
         let action = item.target.clone().map(|target| LibraryEvent::Open {
             target,
             progress: item.progress,

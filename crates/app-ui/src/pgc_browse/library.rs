@@ -734,7 +734,7 @@ impl MainView {
                 .rounded_md()
                 .shadow_md()
                 .border_1()
-                .border_color(rgb(palette.border))
+                .border_color(palette.panel_border())
                 .bg(rgb(palette.popover))
                 .text_sm()
         };
@@ -973,7 +973,7 @@ impl MainView {
             .gap_2()
             .pb_3()
             .border_b_1()
-            .border_color(rgb(palette.border).opacity(0.65))
+            .border_color(palette.panel_border().opacity(0.65))
             .child(self.anime_section_header(
                 "continue-following-all",
                 "继续追番",
@@ -1106,7 +1106,7 @@ impl MainView {
                         .p_0()
                         .size(size)
                         .bg(rgb(palette.popover))
-                        .border_color(rgb(palette.border))
+                        .border_color(palette.panel_border())
                         .text_color(rgb(palette.ink))
                         .tab_stop(false)
                         .on_click(move |_, window, _| {

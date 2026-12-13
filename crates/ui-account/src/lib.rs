@@ -283,7 +283,7 @@ pub fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgb(palette.selection))
+        .bg(palette.selection_fill())
         .text_color(rgb(palette.accent))
         .child(match url {
             Some(url) => ui::avatar(Some(url)).into_any_element(),

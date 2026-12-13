@@ -529,7 +529,7 @@ impl Login {
             div()
                 .size(size)
                 .rounded(px(4.))
-                .bg(rgb(palette.hover))
+                .bg(palette.subtle_fill())
                 .flex()
                 .items_center()
                 .justify_center()

@@ -169,10 +169,10 @@ impl SearchView {
                 .active(rgb(self.palette.accent).opacity(FOLLOW_PRESSED_OPACITY).into())
         } else {
             ButtonCustomVariant::new(cx)
-                .color(rgb(self.palette.hover).into())
+                .color(self.palette.subtle_fill().into())
                 .foreground(rgb(self.palette.muted).into())
-                .hover(rgb(self.palette.pressed).into())
-                .active(rgb(self.palette.pressed).into())
+                .hover(self.palette.pressed_fill().into())
+                .active(self.palette.pressed_fill().into())
         };
         let action_icon = match target {
             FollowTarget::Season(..) => IconName::Heart,
