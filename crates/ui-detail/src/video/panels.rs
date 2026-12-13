@@ -1807,11 +1807,19 @@ impl DetailView {
                     ))
                 }))
                 .children(position.map(|time| {
-                    let label = format!("包含当前时间 {}", timestamp(time.as_secs_f64()));
-                    row("share-position", &label, IconName::Clock)
-                        .toggled(current.is_some())
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.select_share(selected, current.is_none().then_some(time), cx);
+                    let hover = self.palette.hover_fill();
+                    Checkbox::new("share-position")
+                        .label("包含当前时间")
+                        .tooltip(timestamp(time.as_secs_f64()))
+                        .checked(current.is_some())
+                        .h(px(34.))
+                        .px_2()
+                        .w_full()
+                        .items_center()
+                        .rounded_sm()
+                        .hover(move |row| row.bg(hover))
+                        .on_change(cx.listener(move |view, checked: &bool, _, cx| {
+                            view.select_share(selected, checked.then_some(time), cx);
                         }))
                 }))
                 .when(show_parts, |panel| {
