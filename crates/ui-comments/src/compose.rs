@@ -300,6 +300,16 @@ fn prepare_pictures(
     (pictures, notice)
 }
 
+const EMOTE_PREFIX: &str = "emote:";
+
+fn emote_token(url: &str, text: &str) -> InlineToken {
+    InlineToken::new(format!("{EMOTE_PREFIX}{url}"), text.to_owned())
+}
+
+pub(super) fn emote_url(token: &InlineToken) -> Option<&str> {
+    token.id().strip_prefix(EMOTE_PREFIX).filter(|url| !url.is_empty())
+}
+
 impl CommentsView {
     pub(super) fn reply_to(&mut self, row: &Comment, window: &mut Window, cx: &mut Context<Self>) {
         if !self.composers.replying_to(row.id) {
@@ -432,13 +442,7 @@ impl CommentsView {
     ) {
         match emote {
             EmoteChoice::Image(image) => {
-                self.insert_token(
-                    editor,
-                    InlineToken::new("emote", image.token.clone()),
-                    false,
-                    window,
-                    cx,
-                );
+                self.insert_token(editor, emote_token(&image.url, &image.token), false, window, cx);
             }
             EmoteChoice::Text(text) => {
                 self.composers[editor].input.update(cx, |input, cx| {
@@ -1008,10 +1012,15 @@ mod tests {
         let second = "[热词系列_三连]";
         let text = format!("{first}{second}( ゜- ゜)つロ");
         let input = InputContent::new(text.clone())
-            .with_token(0..first.len(), InlineToken::new("emote", first))
+            .with_token(0..first.len(), emote_token("https://i0.hdslb.com/first.png", first))
             .unwrap()
-            .with_token(first.len()..first.len() + second.len(), InlineToken::new("emote", second))
+            .with_token(
+                first.len()..first.len() + second.len(),
+                emote_token("https://i0.hdslb.com/second.png", second),
+            )
             .unwrap();
+        assert_eq!(emote_url(input.tokens()[0].token()), Some("https://i0.hdslb.com/first.png"));
+        assert_eq!(emote_url(input.tokens()[1].token()), Some("https://i0.hdslb.com/second.png"));
         let comment = Destination::Main.comment(None, &input).unwrap();
         assert_eq!(comment.message, text);
         assert!(comment.mentions.is_empty());

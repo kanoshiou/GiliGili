@@ -1,6 +1,6 @@
 mod emotes;
 
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use app_core::{
     accounts::Purpose,
@@ -10,17 +10,17 @@ use app_core::{
 };
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, FontWeight, HighlightStyle, KeyContext, ListSizingBehavior,
-    MouseButton, ObjectFit, Pixels, Rems, Stateful, Window,
+    MouseButton, MouseDownEvent, ObjectFit, Pixels, Rems, Stateful, Window,
     assets::IconName,
     base::{
-        Button as RowButton, GlobalState, TextSelection,
+        Button as RowButton, ElementExt, GlobalState, TextSelection,
         input::{Escape as InputEscape, TextareaState},
     },
     component::{
-        Disableable, Icon, Selectable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         collapsible::Collapsible,
-        input::{Input, Textarea},
+        input::{Input, InputToken, Textarea},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         tab::Tab,
         tooltip::Tooltip,
@@ -33,7 +33,7 @@ use url::Url;
 
 use super::{
     CommentsView, Id, Pagination, Panel, Thread, ThreadMode,
-    compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin},
+    compose::{Destination, Editor, MAX_PICTURES, Picker, SendOrigin, emote_url},
     format,
     sent::{Filter, Sent},
 };
@@ -1709,6 +1709,18 @@ impl CommentsView {
                     },
                 )))
             });
+        let emotes_open = composer.picker == Some(Picker::Emotes);
+        let emote_button = ui::chip("pick-emotes", "", emotes_open, self.palette)
+            .icon(Icon::empty().path("iconoir/emoji-satisfied.svg").size(rem(15.)))
+            .track_focus(&composer.emote_trigger)
+            .aria_expanded(emotes_open)
+            .tooltip("表情")
+            .accessibility_label("表情")
+            .disabled(busy)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.toggle_picker(editor, Picker::Emotes, window, cx)
+            }));
+        let trigger_bounds = Rc::new(Cell::new(None));
         let tools = flow()
             .w_full()
             .gap_x_1()
@@ -1725,16 +1737,13 @@ impl CommentsView {
                     .on_click(cx.listener(move |view, _, _, cx| view.choose_pictures(editor, cx))),
             )
             .child(
-                ui::chip("pick-emotes", "", composer.picker == Some(Picker::Emotes), self.palette)
-                    .icon(Icon::empty().path("iconoir/emoji-satisfied.svg").size(rem(15.)))
-                    .track_focus(&composer.emote_trigger)
-                    .aria_expanded(composer.picker == Some(Picker::Emotes))
-                    .tooltip("表情")
-                    .accessibility_label("表情")
-                    .disabled(busy)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.toggle_picker(editor, Picker::Emotes, window, cx)
-                    })),
+                div()
+                    .relative()
+                    .when(emotes_open, |trigger| {
+                        let bounds = trigger_bounds.clone();
+                        trigger.on_prepaint(move |rect, _, _| bounds.set(Some(rect)))
+                    })
+                    .child(emote_button),
             )
             .child(
                 self.action_icon(
@@ -1791,7 +1800,21 @@ impl CommentsView {
                     .content(tools),
             )
             .children(match composer.picker {
-                Some(Picker::Emotes) => Some(self.emote_picker(editor, width, window, cx)),
+                Some(Picker::Emotes) => Some(
+                    div()
+                        .on_mouse_down_out(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
+                            if trigger_bounds.get().is_some_and(|rect| rect.contains(&event.position)) {
+                                return;
+                            }
+                            let composer = &mut view.composers[editor];
+                            if composer.picker == Some(Picker::Emotes) {
+                                composer.picker = None;
+                                cx.notify();
+                            }
+                        }))
+                        .child(self.emote_picker(editor, width, window, cx))
+                        .into_any_element(),
+                ),
                 Some(Picker::Users) => Some(self.user_picker(editor, cx)),
                 None => None,
             })
@@ -1967,13 +1990,29 @@ fn comment_input(
     input: &Entity<TextareaState>,
     add_pictures: impl Fn(Vec<PictureInput>, &mut App) + 'static,
 ) -> Textarea {
-    Textarea::new(input).appearance(false).on_paste(move |item, _, cx| {
-        let Some(inputs) = PictureInput::from_clipboard(item) else {
-            return false;
-        };
-        add_pictures(inputs, cx);
-        true
-    })
+    Textarea::new(input)
+        .appearance(false)
+        .token(|context, _, cx| {
+            let Some(url) = emote_url(context.token()) else {
+                return InputToken::new(context).into_any_element();
+            };
+            div()
+                .size(context.line_height().min(context.available_width()))
+                .when(context.is_selected(), |el| el.bg(cx.theme().selection))
+                .when(context.is_disabled(), |el| el.opacity(0.5))
+                .child(ui::emote::inline_image(
+                    ("comment-emote", context.range().start),
+                    ui::emote::inline_source(url),
+                ))
+                .into_any_element()
+        })
+        .on_paste(move |item, _, cx| {
+            let Some(inputs) = PictureInput::from_clipboard(item) else {
+                return false;
+            };
+            add_pictures(inputs, cx);
+            true
+        })
 }
 
 fn flow() -> Div {
@@ -2054,7 +2093,6 @@ mod tests {
         ClipboardEntry, ClipboardItem, ClipboardString, Image, TestAppContext, TestDispatcher,
         component::{Root, input::Paste},
     };
-    use std::{cell::Cell, rc::Rc};
 
     #[test]
     fn comments_prefetch_with_half_a_viewport_left_in_both_scroll_containers() {
