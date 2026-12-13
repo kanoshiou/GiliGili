@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1"
+libmpv2-sys.workspace = true
 reqwest = { workspace = true, features = ["form"] }
 roxmltree.workspace = true
 semver.workspace = true

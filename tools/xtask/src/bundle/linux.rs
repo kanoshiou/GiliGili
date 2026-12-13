@@ -1,5 +1,5 @@
 use super::{Bundle, execute, read, root, scripts};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -28,10 +28,37 @@ fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf
     Ok(path)
 }
 
+fn playback_libraries(mpv: &Path) -> Result<Vec<PathBuf>> {
+    let dependencies = read(Command::new("ldd").env("LC_ALL", "C").arg(mpv))?;
+    let mut libraries = vec![mpv.to_owned()];
+    for line in dependencies.lines() {
+        let Some((name, path)) = line.trim().split_once(" => ") else {
+            continue;
+        };
+        ensure!(path != "not found", "Missing libmpv dependency {name}");
+        if matches!(
+            name,
+            "libasound.so.2"
+                | "libpipewire-0.3.so.0"
+                | "libjack.so.0"
+                | "libusb-1.0.so.0"
+                | "libfribidi.so.0"
+                | "libharfbuzz.so.0"
+                | "libgpg-error.so.0"
+                | "libcom_err.so.2"
+        ) {
+            let (path, _) = path.rsplit_once(" (").context("Invalid ldd output")?;
+            libraries.push(PathBuf::from(path));
+        }
+    }
+    Ok(libraries)
+}
+
 pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     let libdir = read(Command::new("pkg-config").args(["--variable=libdir", "mpv"]))?;
     let library = Path::new(libdir.trim()).join("libmpv.so.2");
     ensure!(library.is_file(), "Missing {}", library.display());
+    let libraries = playback_libraries(&library)?;
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let app = dir.join("GiliGili.AppDir");
@@ -84,14 +111,16 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
             .env("PATCHELF", dir.join("bin/patchelf"));
         cmd
     };
+    let mut deploy = tool(linuxdeploy);
+    for path in &libraries {
+        deploy.arg("--library").arg(path);
+    }
     execute(
-        tool(linuxdeploy)
+        deploy
             .arg("--appdir")
             .arg(&app)
             .arg("--executable")
             .arg(bundle.binary)
-            .arg("--library")
-            .arg(library)
             .arg("--desktop-file")
             .arg(desktop)
             .arg("--icon-file")
@@ -99,7 +128,12 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
             .args(["--icon-filename", "giligili", "--custom-apprun"])
             .arg(scripts("linux").join("AppRun")),
     )?;
-    ensure!(app.join("usr/lib/libmpv.so.2").is_file(), "Missing bundled libmpv");
+    let lib = app.join("usr/lib");
+    for path in &libraries {
+        let bundled = lib.join(path.file_name().context("Missing library name")?);
+        ensure!(bundled.is_file(), "Missing {}", bundled.display());
+    }
+    unsafe { libmpv2_sys::verify(&lib.join("libmpv.so.2")) }.context("Cannot load bundled libmpv")?;
     execute(
         tool(appimagetool)
             .env("ARCH", "x86_64")

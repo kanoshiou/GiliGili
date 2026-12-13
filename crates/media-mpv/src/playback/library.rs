@@ -5,7 +5,15 @@ pub(super) fn load_library() -> io::Result<()> {
         return Ok(());
     }
     let path = library_path()?;
-    unsafe { libmpv2_sys::load(&path) }.map_err(io::Error::other)
+    unsafe { libmpv2_sys::load(&path) }.map_err(|error| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let hint = if path.is_absolute() {
+            "请重新安装完整的应用包。"
+        } else {
+            "请安装或更新系统的 mpv 软件包。"
+        };
+        io::Error::new(error.kind(), format!("{name} 或其依赖不可用。{hint}（{error}）"))
+    })
 }
 
 #[cfg(windows)]
@@ -15,6 +23,12 @@ fn library_path() -> io::Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn library_path() -> io::Result<PathBuf> {
+    if let Some(app) = std::env::var_os("APPDIR").map(PathBuf::from)
+        && app.is_absolute()
+        && std::env::current_exe()?.parent() == Some(app.join("usr/bin").as_path())
+    {
+        return Ok(app.join("usr/lib/libmpv.so.2"));
+    }
     Ok(PathBuf::from("libmpv.so.2"))
 }
 

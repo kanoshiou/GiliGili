@@ -83,12 +83,15 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
     let version = &bundle.version;
     let installer = output(bundle.output, "exe")?;
     let resources = std::path::absolute(bundle.resources)?;
+    let scripts = std::path::absolute(scripts("windows"))?;
     let stage = tempfile::tempdir()?;
     let payload = stage.path();
     fs::copy(bundle.binary, payload.join("giligili.exe"))?;
     for (dir, file) in [(mpv, "libmpv-2.dll"), (mingw, "vulkan-1.dll")] {
         fs::copy(dir.join(file), payload.join(file)).with_context(|| format!("copy {file}"))?;
     }
+    unsafe { libmpv2_sys::verify(&payload.join("libmpv-2.dll")) }
+        .context("Cannot load packaged libmpv-2.dll with vulkan-1.dll")?;
     execute(
         Command::new(tool("ISCC.exe")?)
             .args([
@@ -107,7 +110,7 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
                 format!("/DAPP_VERSION={version}"),
                 format!("/DWINDOWS_VERSION={}.{}.{}.0", version.major, version.minor, version.patch),
             ])
-            .arg(scripts("windows").join("installer.iss")),
+            .arg(scripts.join("installer.iss")),
     )?;
     if let Some(path) = msix {
         let path = output(path, "msix")?;
@@ -123,7 +126,7 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
                 .args(["new", "/pr"])
                 .arg(payload)
                 .arg("/cf")
-                .arg(scripts("windows").join("priconfig.xml"))
+                .arg(scripts.join("priconfig.xml"))
                 .arg("/of")
                 .arg(payload.join("resources.pri"))
                 .arg("/o"),

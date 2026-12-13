@@ -24,7 +24,7 @@ fn cache_settings(mpv: &Mpv) -> (f64, f64, bool) {
     (
         mpv.get_property::<f64>("options/cache-secs").unwrap(),
         mpv.get_property::<f64>("options/demuxer-readahead-secs").unwrap(),
-        mpv.get_property::<bool>("pause").unwrap(),
+        read_flag(mpv, "pause").unwrap(),
     )
 }
 

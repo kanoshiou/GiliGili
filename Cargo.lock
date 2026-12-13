@@ -10722,6 +10722,7 @@ name = "xtask"
 version = "0.1.14"
 dependencies = [
  "anyhow",
+ "libmpv2-sys",
  "reqwest 0.13.5",
  "roxmltree 0.21.2",
  "semver",

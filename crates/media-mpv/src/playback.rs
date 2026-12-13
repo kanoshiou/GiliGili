@@ -387,9 +387,10 @@ fn run(
             init.set_property("vo", "libmpv")?;
         }
         init.set_property("force-window", "no")?;
-        init.set_property("osc", "no")?;
         init.set_property("osd-level", 0_i64)?;
         for name in [
+            "osc",
+            "ytdl",
             "load-scripts",
             "load-stats-overlay",
             "load-console",
@@ -418,7 +419,6 @@ fn run(
         }
         init.set_property("idle", "yes")?;
         init.set_property("keep-open", if live { "no" } else { "yes" })?;
-        init.set_property("ytdl", "no")?;
         init.set_property("tls-verify", "yes")?;
         init.set_property("network-timeout", 8.0_f64)?;
         init.set_property("audio-client-name", "GiliGili")?;
@@ -608,8 +608,21 @@ fn initialize_mpv(
     Ok((mpv, configured))
 }
 
+#[repr(transparent)]
+struct MpvFlag(std::ffi::c_int);
+
+unsafe impl libmpv2::GetData for MpvFlag {
+    fn get_format() -> Format {
+        Format::Flag
+    }
+}
+
+fn read_flag(mpv: &Mpv, name: &str) -> libmpv2::Result<bool> {
+    mpv.get_property::<MpvFlag>(name).map(|flag| flag.0 != 0)
+}
+
 fn playback_position(mpv: &Mpv) -> Option<Duration> {
-    if !mpv.get_property::<bool>("seekable").unwrap_or(false) {
+    if !read_flag(mpv, "seekable").unwrap_or(false) {
         return None;
     }
     Duration::try_from_secs_f64(mpv.get_property::<f64>("time-pos").ok()?).ok()
@@ -1116,7 +1129,7 @@ fn capture_frame(renderer: Option<&Renderer<'_>>, command: Command) {
 }
 
 fn read_status(mpv: &Mpv, status: &mut Status, sample: &mut PositionSample) {
-    let flag = |name| mpv.get_property::<bool>(name).unwrap_or_default();
+    let flag = |name| read_flag(mpv, name).unwrap_or_default();
     let seconds = |name| {
         mpv.get_property::<f64>(name)
             .ok()
@@ -1127,7 +1140,7 @@ fn read_status(mpv: &Mpv, status: &mut Status, sample: &mut PositionSample) {
     sample.paused = flag("pause");
     sample.buffering = flag("paused-for-cache");
     sample.duration = seconds("duration");
-    sample.seeking = mpv.get_property::<bool>("seeking").ok();
+    sample.seeking = read_flag(mpv, "seeking").ok();
     status.seekable = flag("seekable");
     status.speed = seconds("speed").max(0.01);
     status.volume = mpv
@@ -1144,7 +1157,7 @@ fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
 }
 
 fn external_audio_selected(mpv: &Mpv) -> bool {
-    matches!(mpv.get_property::<bool>("current-tracks/audio/external"), Ok(true))
+    read_flag(mpv, "current-tracks/audio/external").unwrap_or(false)
 }
 
 fn control(

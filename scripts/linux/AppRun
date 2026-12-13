@@ -1,7 +1,13 @@
 #!/bin/sh
 set -eu
 
-app_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+app_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+export APPDIR="$app_dir"
+if [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] &&
+    [ ! -d /dev/dri ] && [ ! -e /dev/nvidiactl ] && [ ! -e /dev/dxg ] &&
+    [ -z "${VK_DRIVER_FILES+x}${VK_ICD_FILENAMES+x}" ]; then
+    export VK_ICD_FILENAMES=
+fi
 if [ "$#" -eq 2 ] && [ "$1" = --open-file ]; then
     case "$2" in
         /*|'') ;;
