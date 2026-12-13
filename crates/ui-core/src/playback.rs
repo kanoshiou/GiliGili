@@ -153,15 +153,7 @@ impl ListPlayback {
     }
 
     pub fn new(entries: Vec<Episode>, action: ListAction, cx: &gpui_kit::App) -> Option<Self> {
-        let reverse_from_first = cx
-            .global::<LocalHistory>()
-            .store()
-            .ok()
-            .and_then(|store| store.player_options().ok())
-            .unwrap_or_default()
-            .reverse_from_first;
-        let start =
-            action.start(&entries, None, reverse_from_first, LocalHistory::recent_playback(cx))?;
+        let start = action.start(&entries, LocalHistory::recent_playback(cx))?;
         Some(Self {
             playlist: Playlist::new(entries, start.index, start.order)?,
             from_beginning: start.from_beginning,

@@ -385,8 +385,6 @@ impl ListAction {
     pub fn start(
         self,
         entries: &[Episode],
-        selected: Option<usize>,
-        reverse_from_first: bool,
         resume_with_recency: impl Fn(&Bvid) -> Option<(i64, ResumePoint)>,
     ) -> Option<PlaylistStart> {
         let last = entries.len().checked_sub(1)?;
@@ -415,12 +413,31 @@ impl ListAction {
                     .map(|index| (index, Order::Forward, false))
                     .unwrap_or((0, Order::Forward, true))
             }
-            Self::Reverse if reverse_from_first => (last, Order::Reverse, true),
-            Self::Reverse => selected
-                .or_else(recent)
-                .map(|index| (index, Order::Reverse, false))
-                .unwrap_or((last, Order::Reverse, true)),
+            Self::Reverse => (last, Order::Reverse, true),
         };
         Some(PlaylistStart { index, order, from_beginning })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::links::VideoLink;
+
+    #[test]
+    fn reverse_starts_at_the_beginning_of_the_last_episode_without_resuming() {
+        let entries = ["BV1xx411c7mD", "BV17x411w7KC"].map(|id| Episode {
+            link: VideoLink::parse(id).unwrap(),
+            cid: None,
+            title: id.to_owned(),
+            duration: None,
+        });
+        let start = ListAction::Reverse
+            .start(&entries, |_| panic!("unexpected history lookup"))
+            .unwrap();
+        assert_eq!(start.index, entries.len() - 1);
+        assert_eq!(start.order, Order::Reverse);
+        assert!(start.from_beginning);
+        assert!(ListAction::Reverse.start(&[], |_| None).is_none());
     }
 }

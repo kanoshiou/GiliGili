@@ -842,15 +842,9 @@ impl DetailView {
         let Some(list) = self.episode_queue.list(source) else {
             return;
         };
-        let selected = self
-            .is_current_episode(&list.current().link)
-            .then_some(list.current_index());
-        let Some(PlaylistStart { index, order, from_beginning }) = action.start(
-            list.entries(),
-            selected,
-            self.options.reverse_from_first,
-            LocalHistory::recent_playback(cx),
-        ) else {
+        let Some(PlaylistStart { index, order, from_beginning }) =
+            action.start(list.entries(), LocalHistory::recent_playback(cx))
+        else {
             return;
         };
         let queue = &mut self.episode_queue;
