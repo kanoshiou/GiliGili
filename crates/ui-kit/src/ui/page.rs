@@ -592,15 +592,25 @@ impl RenderOnce for ListPlaybackButton {
             let play = self.play;
             options
                 .aria_expanded(expanded)
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    [(ListAction::Continue, "继续播放"), (ListAction::Reverse, "倒序播放")]
-                        .into_iter()
-                        .fold(menu, |menu, (action, label)| {
-                            let play = play.clone();
-                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                play(action, window, cx);
-                            }))
-                        })
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                    let width = PLAY_WIDTH.to_pixels(window.rem_size())
+                        + CONTROL_HEIGHT.to_pixels(window.rem_size());
+                    [
+                        (ListAction::Continue, "继续播放", "iconoir/list-video.svg"),
+                        (ListAction::Reverse, "倒序播放", "iconoir/sort-descending.svg"),
+                    ]
+                    .into_iter()
+                    .fold(menu.min_w(width), |menu, (action, label, icon)| {
+                        let play = play.clone();
+                        menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                div().text_size(super::rem(12.)).child(label)
+                            })
+                            .accessibility_label(label)
+                            .icon(Icon::empty().path(icon).size(rems(1.)).text_color(rgb(palette.muted)))
+                            .on_click(move |_, window, cx| play(action, window, cx)),
+                        )
+                    })
                 })
                 .on_open_change(move |&expanded, _, cx| {
                     open.update(cx, |open, cx| {
