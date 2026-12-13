@@ -1,11 +1,10 @@
-use crate::RequestError;
+use crate::{RequestError, article::ArticleSource};
 use http::HeaderValue;
 use std::num::NonZeroU64;
-use url::Url;
 
 pub const SHORT_REVIEW_LIMIT: usize = 100;
 
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
 pub enum ReviewKind {
     #[default]
     Long,
@@ -64,15 +63,18 @@ pub struct ReviewPage {
     pub total: Option<u64>,
 }
 
+#[derive(Clone)]
 pub struct Review {
     pub id: Option<ReviewId>,
     pub author_id: Option<NonZeroU64>,
     pub author: String,
+    pub avatar: Option<String>,
+    pub likes: Option<u64>,
     pub title: Option<String>,
     pub content: String,
     pub date: Option<String>,
     pub score: Option<ReviewScore>,
-    pub article: Option<Url>,
+    pub article: Option<ArticleSource>,
 }
 
 #[derive(Clone)]

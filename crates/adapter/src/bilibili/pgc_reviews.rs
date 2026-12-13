@@ -5,11 +5,11 @@ use serde::Deserialize;
 
 use http::{HeaderValue, header};
 
-use url::Url;
+use app_core::article::ArticleSource;
 
 use crate::bilibili::network::ResponseRead;
 
-use super::{API, Api, Envelope, Flag, RequestError, SITE, WEB_ORIGIN, api_error, http_error};
+use super::{API, Api, Envelope, Flag, RequestError, WEB_ORIGIN, api_error, http_error};
 
 impl Reviews for Api {
     fn pgc_reviews(
@@ -46,6 +46,7 @@ impl Reviews for Api {
             )?
             .into_data()?;
         Ok(ReviewPage {
+            total: data.total(cursor.is_some()),
             items: data
                 .list
                 .unwrap_or_default()
@@ -57,7 +58,6 @@ impl Reviews for Api {
                 .filter(|next| !next.is_empty() && next != "0")
                 .map(ReviewCursor)
                 .filter(|next| Some(next) != cursor),
-            total: data.total.or(data.count),
         })
     }
 
@@ -168,12 +168,23 @@ struct ReviewList {
     total: Option<u64>,
 }
 
+impl ReviewList {
+    fn total(&self, more: bool) -> Option<u64> {
+        let empty = !more && self.list.as_ref().is_some_and(Vec::is_empty);
+        self.total
+            .into_iter()
+            .chain(self.count)
+            .find(|&count| count > 0 || empty)
+    }
+}
+
 #[derive(Deserialize)]
 struct ReviewRow {
     review_id: Option<u64>,
     article_id: Option<u64>,
     url: Option<String>,
     author: Option<ReviewAuthor>,
+    stat: Option<ReviewStat>,
     mid: Option<u64>,
     title: Option<String>,
     content: Option<String>,
@@ -186,15 +197,9 @@ impl ReviewRow {
         let article = self
             .url
             .as_deref()
-            .and_then(super::https_url)
-            .filter(|url| {
-                url.host_str().is_some_and(super::links::is_main_host)
-                    && (url.path().starts_with("/read/") || url.path().starts_with("/opus/"))
-            })
-            .or_else(|| {
-                let id = NonZeroU64::new(self.article_id?)?;
-                Url::parse(&format!("{SITE}read/cv{id}")).ok()
-            });
+            .and_then(app_core::links::web_url)
+            .and_then(|(url, _)| ArticleSource::from_url(&url))
+            .or_else(|| NonZeroU64::new(self.article_id?).map(ArticleSource::Read));
         let author = self.author.unwrap_or_default();
         Review {
             id: self.review_id.and_then(ReviewId::new),
@@ -202,6 +207,8 @@ impl ReviewRow {
                 .mid
                 .and_then(NonZeroU64::new)
                 .or_else(|| NonZeroU64::new(self.mid?)),
+            avatar: author.avatar.as_deref().and_then(super::image_url).map(Into::into),
+            likes: self.stat.and_then(|stat| stat.likes),
             author: author
                 .uname
                 .filter(|name| !name.is_empty())
@@ -217,8 +224,14 @@ impl ReviewRow {
 
 #[derive(Default, Deserialize)]
 struct ReviewAuthor {
+    avatar: Option<String>,
     mid: Option<u64>,
     uname: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ReviewStat {
+    likes: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -251,4 +264,62 @@ struct SubmitResponse {
     id: Option<u64>,
     content: Option<String>,
     need_captcha: Option<Flag>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArticleSource, ReviewList, ReviewRow};
+    use std::num::NonZeroU64;
+
+    #[test]
+    fn resolves_native_long_reviews_and_falls_back_to_the_article_id() -> serde_json::Result<()> {
+        let id = NonZeroU64::MIN;
+        for (json, expected) in [
+            (
+                r#"{"url":"https://www.bilibili.com/read/cv1"}"#,
+                Some(ArticleSource::Read(id)),
+            ),
+            (
+                r#"{"url":"//www.bilibili.com/opus/1","article_id":2}"#,
+                Some(ArticleSource::Opus(id)),
+            ),
+            (
+                r#"{"url":"https://www.bilibili.com/read/cv0","article_id":1}"#,
+                Some(ArticleSource::Read(id)),
+            ),
+            (r#"{"article_id":1}"#, Some(ArticleSource::Read(id))),
+            (r#"{"url":"https://example.com/read/cv1","article_id":0}"#, None),
+        ] {
+            let row: ReviewRow = serde_json::from_str(json)?;
+            let article = row.into_review().article;
+            assert_eq!(article, expected);
+            if let Some(article) = article {
+                assert_eq!(ArticleSource::from_url(&article.url()), Some(article));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_totals_are_unknown_for_nonempty_or_paginated_reviews() -> serde_json::Result<()> {
+        let mut data: ReviewList = serde_json::from_str(r#"{"total":0,"count":0,"list":[{}]}"#)?;
+        assert_eq!(data.total(false), None);
+        data.count = Some(7);
+        assert_eq!(data.total(false), Some(7));
+        let empty: ReviewList = serde_json::from_str(r#"{"total":0,"list":[]}"#)?;
+        assert_eq!(empty.total(false), Some(0));
+        assert_eq!(empty.total(true), None);
+        Ok(())
+    }
+
+    #[test]
+    fn maps_review_avatar_and_likes() -> serde_json::Result<()> {
+        let row: super::ReviewRow = serde_json::from_str(
+            r#"{"author":{"avatar":"//i0.hdslb.com/bfs/face/a.jpg"},"stat":{"likes":42}}"#,
+        )?;
+        let review = row.into_review();
+        assert_eq!(review.avatar.as_deref(), Some("https://i0.hdslb.com/bfs/face/a.jpg"));
+        assert_eq!(review.likes, Some(42));
+        Ok(())
+    }
 }

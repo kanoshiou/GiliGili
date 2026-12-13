@@ -148,6 +148,7 @@ pub enum RelatedSeasonStat {
     Followers(u64),
 }
 
+#[derive(Clone, Copy)]
 pub struct Rating {
     pub score: f32,
     pub count: Option<u64>,

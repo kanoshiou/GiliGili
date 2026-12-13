@@ -38,6 +38,7 @@ pub enum SeasonEvent {
     Open(SeasonLink),
     Reviews {
         media: NonZeroU64,
+        rating: Option<app_core::pgc::Rating>,
         title: String,
     },
     Collection {
@@ -149,6 +150,19 @@ impl SeasonPlayback {
 
 const SEASON_ROW_HEIGHT: f32 = 52.;
 const SEASON_ROW_GAP: f32 = 4.;
+
+fn anime_detail_metadata(work: &Season) -> Option<String> {
+    join_metadata([
+        Some(work.areas.join(" / ")),
+        work.published.clone(),
+        Some(work.styles.join(" / ")),
+        work.stats.follow_text.clone(),
+        work.rating
+            .as_ref()
+            .and_then(|rating| rating.count)
+            .map(|count| format!("{count}人评分")),
+    ])
+}
 
 fn season_metadata_text(
     work: &Season,
@@ -486,7 +500,7 @@ impl DetailView {
                 .flex_col()
                 .gap_2()
                 .border_t_1()
-                .border_color(rgb(self.palette.border))
+                .border_color(self.palette.panel_border())
                 .pt_3()
                 .child(div().text_base().font_weight(FontWeight::MEDIUM).child("课程简介"))
                 .child(self.description(description, cx))
@@ -565,10 +579,11 @@ impl DetailView {
         let season = self.mode.season().filter(|season| !season.is_course())?;
         let media = season.work.media_id?;
         let title = season.work.title.clone();
+        let rating = season.work.rating;
         Some(ui::chip(id, label, false, self.palette).on_click(cx.listener(
             move |view, _, window, cx| {
                 view.dismiss_video_panel(window, cx);
-                cx.emit(SeasonEvent::Reviews { media, title: title.clone() });
+                cx.emit(SeasonEvent::Reviews { media, rating, title: title.clone() });
             },
         )))
     }
@@ -586,10 +601,19 @@ impl DetailView {
         })
     }
 
+    pub(super) fn is_anime(&self) -> bool {
+        self.mode
+            .season()
+            .is_some_and(|season| season.work.kind == SeasonKind::Anime)
+    }
+
     pub(super) fn season_metadata(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.mode.season()?;
         let work = &season.work;
         let caption = |value: String| div().text_sm().text_color(rgb(self.palette.muted)).child(value);
+        if work.kind == SeasonKind::Anime {
+            return anime_detail_metadata(work).map(caption);
+        }
         let metadata = [
             work.rating.as_ref().map(|rating| match rating.count {
                 Some(count) => format!("评分 {:.1} · {count} 人", rating.score),
@@ -675,7 +699,7 @@ impl DetailView {
                         } else {
                             transparent_black()
                         })
-                        .when(selected, |row| row.bg(rgb(palette.accent).opacity(0.10)))
+                        .when(selected, |row| row.bg(palette.accent_fill(0.10)))
                         .children(selected.then(|| {
                             div()
                                 .absolute()
@@ -694,7 +718,7 @@ impl DetailView {
                                     if selected {
                                         style.bg(rgb(palette.accent).opacity(0.16))
                                     } else {
-                                        style.bg(rgb(palette.hover))
+                                        style.bg(palette.hover_fill())
                                     }
                                 })
                                 .focus_visible(move |style| style.border_color(rgb(palette.accent)))
@@ -789,7 +813,7 @@ impl DetailView {
                         .gap_1()
                         .pb_1()
                         .border_b_1()
-                        .border_color(rgb(palette.border))
+                        .border_color(palette.panel_border())
                         .child(div().flex().flex_1().min_w_0().flex_wrap().children(
                             work.sections.iter().enumerate().map(|(index, section)| {
                                 ui::chip(
@@ -882,6 +906,25 @@ mod tests {
             resume: None,
             owner: None,
         }
+    }
+
+    #[test]
+    fn anime_details_only_include_supplemental_metadata() {
+        let mut work = season(None);
+        work.subtitle = Some("已观看626.1万次".into());
+        work.update = Some("已完结，全12话".into());
+        work.stats.danmakus = Some(32000);
+        work.rating = Some(app_core::pgc::Rating { score: 9.7, count: None });
+        assert_eq!(anime_detail_metadata(&work), None);
+        work.areas = vec!["日本".into()];
+        work.published = Some("2013年1月2日".into());
+        work.styles = vec!["日常".into(), "泡面".into(), "萌系".into()];
+        work.stats.follow_text = Some("70.9万系列追番".into());
+        work.rating.as_mut().unwrap().count = Some(3181);
+        assert_eq!(
+            anime_detail_metadata(&work).as_deref(),
+            Some("日本 · 2013年1月2日 · 日常 / 泡面 / 萌系 · 70.9万系列追番 · 3181人评分")
+        );
     }
 
     #[test]

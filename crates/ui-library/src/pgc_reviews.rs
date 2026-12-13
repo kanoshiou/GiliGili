@@ -1,33 +1,45 @@
-use std::{collections::HashSet, num::NonZeroU64};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet},
+    num::NonZeroU64,
+    rc::Rc,
+};
 
 use app_core::{
     RequestError,
     accounts::Purpose,
+    pgc::Rating,
     pgc_reviews::{
-        OwnShortReview, Review, ReviewKind, ReviewPage, ReviewScore, ReviewSort, SHORT_REVIEW_LIMIT,
-        ShortReviewAction,
+        OwnShortReview, Review, ReviewCursor, ReviewId, ReviewKind, ReviewPage, ReviewScore, ReviewSort,
+        SHORT_REVIEW_LIMIT, ShortReviewAction,
     },
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Task,
-    Window,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, ListAlignment, ListState, StyledText,
+    Subscription, Task, Transformation, Window,
+    accesskit::Role,
+    assets::IconName,
     base::{
-        SelectableText,
+        Button as RowButton, ElementExt, SelectableText,
         input::{InputEvent, TextareaState},
     },
     component::{
-        Disableable, Selectable, WindowExt,
+        Disableable, Icon, Selectable, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Textarea,
+        tab::Tab,
     },
     div,
     prelude::*,
-    px, rgb,
+    px, radians, rgb, svg,
 };
 
 use ui_core::accounts::VideoIdentity;
-use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+use ui_core::{
+    actions::{OpenContentLink, OpenSettings},
+    navigation::SettingsSection as Section,
+};
 
 use ui_core::snapshot::Load;
 use ui_core::accounts::AccountChanges;
@@ -44,9 +56,12 @@ struct Draft {
 pub struct ReviewsVisit {
     media_id: NonZeroU64,
     title: String,
+    rating: Option<Rating>,
     kind: ReviewKind,
     sort: ReviewSort,
+    totals: HashMap<ReviewKind, u64>,
     draft: Option<(Draft, String)>,
+    snapshot: Option<ReviewSnapshot>,
 }
 
 impl Draft {
@@ -55,14 +70,55 @@ impl Draft {
     }
 }
 
+#[derive(Clone)]
+struct ReviewSnapshot {
+    account_revision: u64,
+    feed: Rc<ReviewFeed>,
+    scroll: ListState,
+}
+
+#[derive(Clone, Default)]
+enum Pagination {
+    #[default]
+    Automatic,
+    Manual,
+    Failed(RequestError),
+}
+
+#[derive(Clone, Default)]
+struct ReviewFeed {
+    items: Vec<Review>,
+    ids: HashSet<ReviewId>,
+    next: Option<ReviewCursor>,
+    pagination: Pagination,
+}
+
+impl ReviewFeed {
+    fn append(&mut self, page: ReviewPage) {
+        let before = self.items.len();
+        self.items.extend(
+            page.items
+                .into_iter()
+                .filter(|row| row.id.is_none_or(|id| self.ids.insert(id))),
+        );
+        self.next = page.next;
+        self.pagination = if self.items.len() == before {
+            Pagination::Manual
+        } else {
+            Pagination::Automatic
+        };
+    }
+}
+
 pub struct PgcReviews {
     media_id: NonZeroU64,
     title: String,
+    rating: Option<Rating>,
     kind: ReviewKind,
     sort: ReviewSort,
-    list: Load<ReviewPage>,
+    totals: HashMap<ReviewKind, u64>,
+    list: Load<Rc<ReviewFeed>>,
     list_request: Option<Task<()>>,
-    list_error: Option<RequestError>,
     viewer: Result<Option<VideoIdentity>, RequestError>,
     account_revision: u64,
     own: Load<Option<OwnShortReview>>,
@@ -71,7 +127,7 @@ pub struct PgcReviews {
     input: Entity<TextareaState>,
     write: Option<Task<()>>,
     notice: Option<String>,
-    scroll: ScrollHandle,
+    scroll: ListState,
     palette: Palette,
     _input_events: Subscription,
 }
@@ -80,6 +136,7 @@ impl PgcReviews {
     pub fn new(
         media_id: NonZeroU64,
         title: String,
+        rating: Option<Rating>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -87,9 +144,12 @@ impl PgcReviews {
             ReviewsVisit {
                 media_id,
                 title,
+                rating,
                 kind: ReviewKind::default(),
                 sort: ReviewSort::default(),
+                totals: HashMap::new(),
                 draft: None,
+                snapshot: None,
             },
             window,
             cx,
@@ -100,8 +160,18 @@ impl PgcReviews {
         ReviewsVisit {
             media_id: self.media_id,
             title: self.title.clone(),
+            rating: self.rating,
             kind: self.kind,
             sort: self.sort,
+            totals: self.totals.clone(),
+            snapshot: match &self.list {
+                Load::Ready(feed) if self.kind == ReviewKind::Long => Some(ReviewSnapshot {
+                    account_revision: self.account_revision,
+                    feed: feed.clone(),
+                    scroll: self.scroll.clone(),
+                }),
+                _ => None,
+            },
             draft: self
                 .draft
                 .clone()
@@ -135,11 +205,12 @@ impl PgcReviews {
         let mut view = Self {
             media_id: visit.media_id,
             title: visit.title,
+            rating: visit.rating,
             kind: visit.kind,
             sort: visit.sort,
+            totals: visit.totals,
             list: Load::Loading,
             list_request: None,
-            list_error: None,
             viewer,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             own: Load::Loading,
@@ -148,11 +219,16 @@ impl PgcReviews {
             input,
             write: None,
             notice: None,
-            scroll: ScrollHandle::new(),
+            scroll: ListState::new(2, ListAlignment::Top, window.viewport_size().height),
             palette: Palette::LIGHT,
             _input_events: input_events,
         };
-        view.load_list(false, cx);
+        if let Some(snapshot) = visit.snapshot.filter(|s| s.account_revision == view.account_revision) {
+            view.list = Load::Ready(snapshot.feed);
+            view.scroll = snapshot.scroll;
+        } else {
+            view.load_list(false, cx);
+        }
         view.load_own(cx);
         view
     }
@@ -174,6 +250,7 @@ impl PgcReviews {
         self.account_revision = AccountChanges::revision(cx, Purpose::Main);
         self.viewer = VideoIdentity::selected(&ui_core::services::application(cx));
         self.notice = None;
+        self.totals.clear();
         if self
             .draft
             .as_ref()
@@ -196,20 +273,32 @@ impl PgcReviews {
         }
     }
 
+    fn prefetch_cursor(&self) -> Option<&ReviewCursor> {
+        let Load::Ready(feed) = &self.list else {
+            return None;
+        };
+        if self.list_request.is_some()
+            || self.write.is_some()
+            || !matches!(feed.pagination, Pagination::Automatic)
+        {
+            return None;
+        }
+        feed.next.as_ref()
+    }
+
     fn load_list(&mut self, more: bool, cx: &mut Context<Self>) {
         let cursor = if more {
-            if self.list_request.is_some() {
+            let Load::Ready(feed) = &mut self.list else { return };
+            if self.list_request.is_some() || feed.next.is_none() {
                 return;
             }
-            match &self.list {
-                Load::Ready(page) if page.next.is_some() => page.next.clone(),
-                _ => return,
-            }
+            Rc::make_mut(feed).pagination = Pagination::Automatic;
+            feed.next.clone()
         } else {
             self.list = Load::Loading;
+            self.scroll.reset(2);
             None
         };
-        self.list_error = None;
         let api = ui_core::services::application(cx);
         let (media_id, kind, sort) = (self.media_id, self.kind, self.sort);
         let cookie = self
@@ -228,20 +317,28 @@ impl PgcReviews {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.list_request.take();
-                match (&mut view.list, result) {
-                    (Load::Ready(current), Ok(page)) if more => {
-                        let mut seen: HashSet<_> =
-                            current.items.iter().filter_map(|row| row.id).collect();
-                        current.items.extend(
-                            page.items
-                                .into_iter()
-                                .filter(|row| row.id.is_none_or(|id| seen.insert(id))),
-                        );
-                        current.next = page.next;
-                        current.total = page.total.or(current.total);
+                if let Ok(page) = &result {
+                    if let Some(total) = page.total {
+                        view.totals.insert(kind, total);
+                    } else if !page.items.is_empty() && view.totals.get(&kind) == Some(&0) {
+                        view.totals.remove(&kind);
                     }
-                    (Load::Ready(_), Err(error)) if more => view.list_error = Some(error),
-                    (_, result) => view.list = result.into(),
+                }
+                match result {
+                    Ok(page) => {
+                        if !more {
+                            view.list = Load::Ready(Rc::default());
+                        }
+                        if let Load::Ready(feed) = &mut view.list {
+                            let start = feed.items.len();
+                            Rc::make_mut(feed).append(page);
+                            view.scroll.splice(start + 1..start + 2, feed.items.len() - start + 1);
+                        }
+                    }
+                    Err(error) => match &mut view.list {
+                        Load::Ready(feed) => Rc::make_mut(feed).pagination = Pagination::Failed(error),
+                        _ => view.list = Load::Failed(error),
+                    },
                 }
                 cx.notify();
             });
@@ -297,7 +394,6 @@ impl PgcReviews {
     fn select_kind(&mut self, kind: ReviewKind, cx: &mut Context<Self>) {
         if self.kind != kind {
             self.kind = kind;
-            self.scroll.set_offset(Default::default());
             self.load_list(false, cx);
         }
     }
@@ -310,7 +406,7 @@ impl PgcReviews {
         self.notice = None;
         let own = self.own_review();
         self.select_kind(ReviewKind::Short, cx);
-        self.scroll.set_offset(Default::default());
+        self.scroll.scroll_to(Default::default());
         match &self.viewer {
             Err(_) => self.reload_account(cx),
             Ok(None) => window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx),
@@ -447,33 +543,73 @@ impl PgcReviews {
 
 impl Render for PgcReviews {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = ui::virtual_list_with_window("pgc-reviews", &self.scroll, cx, Self::row)
+            .when(!self.palette.has_wallpaper(), |rows| rows.bg(rgb(self.palette.background)))
+            .text_color(rgb(self.palette.ink));
+        let Some(cursor) = self.prefetch_cursor().cloned() else {
+            return rows;
+        };
+        let owner = cx.weak_entity();
+        let (kind, sort) = (self.kind, self.sort);
+        ui::page::on_virtual_list_near_bottom(
+            rows,
+            &self.scroll,
+            ui::page::PaginationTrigger::HalfViewportBeforeBottom,
+            move |cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    if view.kind == kind && view.sort == sort && view.prefetch_cursor() == Some(&cursor)
+                    {
+                        view.load_list(true, cx);
+                    }
+                });
+            },
+        )
+    }
+}
+
+impl PgcReviews {
+    fn row(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = div().w_full().max_w(px(1060.)).mx_auto().px_5();
+        let Some(index) = index.checked_sub(1) else {
+            return Some(row.pt_5().pb_4().child(self.header(cx)).into_any_element());
+        };
+        if let Load::Ready(feed) = &self.list
+            && let Some(review) = feed.items.get(index)
+        {
+            if self.kind == ReviewKind::Short
+                && self.viewer_id().is_some_and(|owner| {
+                    (review.author_id == Some(owner) && review.id.is_some())
+                        || matches!(&self.own, Load::Ready(Some(own)) if review.id == Some(own.id))
+                })
+            {
+                return None;
+            }
+            return Some(
+                row.pb_3()
+                    .child(self.review(index, review, window, cx))
+                    .into_any_element(),
+            );
+        }
+        Some(row.pb_5().child(self.status(cx)).into_any_element())
+    }
+
+    fn header(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let own = self.own_review();
         let write_disabled = self.write.is_some()
             || (self.own_request.is_some() && own.is_none() && self.draft.is_none());
         let review_tabs = [(ReviewKind::Long, "长评"), (ReviewKind::Short, "短评")];
-        let sorts = [(ReviewSort::Default, "默认排序"), (ReviewSort::Newest, "最新发布")];
         div()
-            .id("pgc-reviews")
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .bg(rgb(palette.background))
-            .text_color(rgb(palette.ink))
+            .flex()
+            .flex_col()
+            .gap_4()
             .child(
-                div()
-                    .w_full()
-                    .max_w(px(1060.))
-                    .mx_auto()
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
+                flow()
+                    .justify_between()
                     .child(
                         flow()
-                            .justify_between()
+                            .min_w_0()
+                            .gap_3()
                             .child(
                                 div()
                                     .min_w_0()
@@ -481,90 +617,91 @@ impl Render for PgcReviews {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.title.clone()),
                             )
-                            .child(
-                                Button::new("pgc-short-editor-open")
-                                    .primary()
-                                    .label(self.own_label(own.as_ref()))
-                                    .disabled(write_disabled)
-                                    .on_click(
-                                        cx.listener(|view, _, window, cx| view.start_editor(window, cx)),
-                                    ),
-                            ),
+                            .children(self.rating.map(|rating| overall_rating(palette, rating))),
                     )
                     .child(
+                        Button::new("pgc-short-editor-open")
+                            .primary()
+                            .label(self.own_label(own.as_ref()))
+                            .disabled(write_disabled)
+                            .on_click(cx.listener(|view, _, window, cx| view.start_editor(window, cx))),
+                    ),
+            )
+            .child(
+                flow()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(palette.panel_border())
+                    .child(ui::page::underline_tabs("pgc-review-tabs").children(
+                        review_tabs.into_iter().enumerate().map(|(i, (kind, label))| {
+                            let selected = self.kind == kind;
+                            let label = match self.totals.get(&kind).filter(|_| selected) {
+                                Some(count) => format!("{label} {count}"),
+                                None => label.to_owned(),
+                            };
+                            ui::page::underline_tab(("pgc-review-kind", i), label, selected, palette)
+                                .on_click(cx.listener(move |view, _, _, cx| view.select_kind(kind, cx)))
+                        }),
+                    ))
+                    .child(
                         flow()
-                            .justify_between()
-                            .child(flow().children(review_tabs.into_iter().enumerate().map(
-                                |(i, (kind, label))| {
-                                    Button::new(("pgc-review-kind", i))
-                                        .secondary()
-                                        .label(label)
-                                        .selected(self.kind == kind)
-                                        .on_click(
-                                            cx.listener(move |view, _, _, cx| {
-                                                view.select_kind(kind, cx)
-                                            }),
-                                        )
-                                },
-                            )))
+                            .child(
+                                ui::page::segmented_filter("pgc-review-sort")
+                                    .last_empty_space(div())
+                                    .child(Tab::from("默认"))
+                                    .child(Tab::from("最新"))
+                                    .selected_index(usize::from(self.sort == ReviewSort::Newest))
+                                    .on_click(cx.listener(|view, &index: &usize, _, cx| {
+                                        let sort = [ReviewSort::Default, ReviewSort::Newest][index];
+                                        if view.sort != sort {
+                                            view.sort = sort;
+
+                                            view.load_list(false, cx);
+                                        }
+                                    })),
+                            )
+                            .child(div().w(px(1.)).h(px(14.)).bg(palette.panel_border()))
+                            .child(
+                                ui::page::icon_button("pgc-review-refresh", IconName::RefreshCw, "刷新")
+                                    .disabled(self.list_request.is_some() || self.write.is_some())
+                                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                            ),
+                    ),
+            )
+            .children(
+                self.notice
+                    .as_ref()
+                    .map(|notice| div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())),
+            )
+            .when(self.kind == ReviewKind::Short, |page| {
+                page.children(self.draft.as_ref().map(|draft| self.editor(draft, cx)))
+                    .children(own.as_ref().map(|review| {
+                        card(palette)
                             .child(
                                 flow()
-                                    .children(sorts.into_iter().enumerate().map(|(i, (sort, label))| {
-                                        Button::new(("pgc-review-sort", i))
-                                            .secondary()
-                                            .label(label)
-                                            .selected(self.sort == sort)
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                if view.sort != sort {
-                                                    view.sort = sort;
-                                                    view.scroll.set_offset(Default::default());
-                                                    view.load_list(false, cx);
-                                                }
-                                            }))
-                                    }))
-                                    .child(
-                                        Button::new("pgc-review-refresh")
-                                            .secondary()
-                                            .label("刷新")
-                                            .disabled(
-                                                self.list_request.is_some() || self.write.is_some(),
-                                            )
-                                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                                    ),
-                            ),
-                    )
-                    .children(self.notice.as_ref().map(|notice| {
-                        div().text_sm().text_color(rgb(palette.muted)).child(notice.clone())
-                    }))
-                    .when(self.kind == ReviewKind::Short, |page| {
-                        page.children(self.draft.as_ref().map(|draft| self.editor(draft, cx)))
-                            .children(own.as_ref().map(|review| {
-                                card(palette)
+                                    .justify_between()
                                     .child(div().font_weight(FontWeight::SEMIBOLD).child("我的短评"))
-                                    .children(review.score.map(|score| score_text(palette, score)))
-                                    .when(!review.content.is_empty(), |card| {
-                                        card.child(SelectableText::new(
-                                            "pgc-own-short-review",
-                                            review.content.clone(),
-                                        ))
-                                    })
-                            }))
-                            .when(own.is_none(), |page| {
-                                let error = match (&self.viewer, &self.own) {
-                                    (Err(error), _) | (_, Load::Failed(error)) => Some(error),
-                                    _ => None,
-                                };
-                                page.children(error.map(|error| {
-                                    ui::notice(palette, "无法读取我的短评", Some(&error.to_string()))
-                                }))
+                                    .children(review.score.map(|score| stars(palette, score))),
+                            )
+                            .when(!review.content.is_empty(), |card| {
+                                card.child(body(palette).child(SelectableText::new(
+                                    "pgc-own-short-review",
+                                    review.content.trim().to_owned(),
+                                )))
                             })
+                    }))
+                    .when(own.is_none(), |page| {
+                        let error = match (&self.viewer, &self.own) {
+                            (Err(error), _) | (_, Load::Failed(error)) => Some(error),
+                            _ => None,
+                        };
+                        page.children(error.map(|error| {
+                            ui::notice(palette, "无法读取我的短评", Some(&error.to_string()))
+                        }))
                     })
-                    .child(self.review_list(own.as_ref(), cx)),
-            )
+            })
     }
-}
 
-impl PgcReviews {
     fn editor(&self, draft: &Draft, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let busy = self.write.is_some();
@@ -662,107 +799,177 @@ impl PgcReviews {
             )
     }
 
-    fn review_list(&self, own: Option<&OwnShortReview>, cx: &Context<Self>) -> AnyElement {
+    fn status(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
-        let Load::Ready(page) = &self.list else {
-            return match &self.list {
-                Load::Loading => ui::notice(palette, "正在加载评价…", None).into_any_element(),
-                Load::Failed(error) => ui::notice(palette, "评价加载失败", Some(&error.to_string()))
-                    .child(
-                        Button::new("pgc-review-retry")
-                            .secondary()
-                            .label("重试")
-                            .on_click(cx.listener(|view, _, _, cx| view.load_list(false, cx))),
-                    )
-                    .into_any_element(),
-                Load::Ready(_) => unreachable!(),
-            };
+        let feed = match &self.list {
+            Load::Loading => return ui::notice(palette, "正在加载评价…", None),
+            Load::Failed(error) => {
+                return ui::notice(palette, "评价加载失败", Some(&error.to_string())).child(
+                    Button::new("pgc-review-retry")
+                        .secondary()
+                        .label("重试")
+                        .on_click(cx.listener(|view, _, _, cx| view.load_list(false, cx))),
+                );
+            }
+            Load::Ready(feed) => feed,
         };
-        let kind = self.kind;
-        let owner = self.viewer_id();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(page.total.map(|total| {
-                let label = match kind {
-                    ReviewKind::Long => "长评",
-                    ReviewKind::Short => "短评",
-                };
+        if feed.next.is_none() {
+            return if feed.items.is_empty() {
+                ui::notice(palette, "暂无评价", None)
+            } else {
                 div()
-                    .text_sm()
+            };
+        }
+        let retry = |label| {
+            Button::new("pgc-review-more")
+                .secondary()
+                .label(label)
+                .on_click(cx.listener(|view, _, _, cx| view.load_list(true, cx)))
+        };
+        match &feed.pagination {
+            Pagination::Failed(error) => {
+                ui::notice(palette, "未能加载更多评价", Some(&error.to_string())).child(retry("重试"))
+            }
+            Pagination::Manual => flow().justify_center().child(retry("加载更多")),
+            Pagination::Automatic if self.list_request.is_some() => div()
+                .text_center()
+                .text_sm()
+                .text_color(rgb(palette.muted))
+                .child("正在加载更多评价…"),
+            Pagination::Automatic => div(),
+        }
+    }
+
+    fn review(
+        &self,
+        index: usize,
+        review: &Review,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .child(ui_account::avatar(review.avatar.as_ref(), px(24.), palette))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(review.author.clone()),
+            )
+            .children(review.date.as_ref().map(|date| {
+                div()
+                    .flex_none()
                     .text_color(rgb(palette.muted))
-                    .child(format!("{total} 条{label}"))
+                    .child(format!("·  {date}"))
             }))
-            .when(page.items.is_empty(), |list| {
-                list.child(ui::notice(palette, "暂无评价", None))
+            .children(review.score.map(|score| stars(palette, score).ml_auto()));
+        let title = review.title.as_ref().map(|title| {
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.clone())
+        });
+        let Some(article) = review.article.filter(|_| self.kind == ReviewKind::Long) else {
+            return card(palette)
+                .child(header)
+                .children(title)
+                .when(!review.content.trim().is_empty(), |card| {
+                    card.child(body(palette).child(SelectableText::new(
+                        ("pgc-review-content", index),
+                        review.content.trim().to_owned(),
+                    )))
+                })
+                .into_any_element();
+        };
+        let (content, images) = preview(&review.content);
+        let clipped = window.use_keyed_state(("pgc-review-clipped", index), cx, |_, _| Cell::new(false));
+        let more = images || (!content.is_empty() && clipped.read(cx).get());
+        let view = cx.entity_id();
+        card_style(RowButton::new(("pgc-review-article", index)), palette)
+            .items_stretch()
+            .line_height(gpui_kit::relative(1.4))
+            .cursor_pointer()
+            .hover(move |card| card.bg(palette.hover_fill()))
+            .focus_visible(move |card| card.border_color(rgb(palette.accent)))
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(Box::new(OpenContentLink(article.url())), cx)
             })
-            .children(
-                page.items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| {
-                        kind == ReviewKind::Long
-                            || own
-                                .is_none_or(|review| row.id != Some(review.id) && row.author_id != owner)
-                    })
-                    .map(|(index, row)| self.review(index, row)),
-            )
-            .children(
-                self.list_error
-                    .as_ref()
-                    .map(|error| ui::notice(palette, "未能加载更多评价", Some(&error.to_string()))),
-            )
-            .when(page.next.is_some(), |list| {
-                list.child(
-                    flow().justify_center().child(
-                        Button::new("pgc-review-more")
-                            .secondary()
-                            .label(if self.list_request.is_some() {
-                                "正在加载…"
-                            } else if self.list_error.is_some() {
-                                "重试加载更多"
+            .child(header)
+            .children(title)
+            .when(!content.is_empty(), |card| {
+                let text = StyledText::new(content.clone());
+                let layout = text.layout().clone();
+                card.child(
+                    body(palette)
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .overflow_hidden()
+                        .child(text)
+                        .on_prepaint(move |_, window, cx| {
+                            if !images {
+                                let truncated = layout.text() != content;
+                                if clipped.read(cx).replace(truncated) != truncated {
+                                    window.on_next_frame(move |_, cx| cx.notify(view));
+                                }
+                            }
+                        }),
+                )
+            })
+            .when(more, |card| {
+                card.child(
+                    flow()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .when_some(review.likes, |row, likes| {
+                            row.child(Icon::new(IconName::ThumbsUp).size_3())
+                                .child(likes.to_string())
+                        })
+                        .when(images, |row| {
+                            row.child(if review.likes.is_some() {
+                                "· 含配图"
                             } else {
-                                "加载更多"
+                                "含配图"
                             })
-                            .disabled(self.list_request.is_some())
-                            .on_click(cx.listener(|view, _, _, cx| view.load_list(true, cx))),
-                    ),
+                        })
+                        .child(
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_color(rgb(palette.accent))
+                                .child("阅读全文")
+                                .child(Icon::new(IconName::ChevronRight).size_3()),
+                        ),
                 )
             })
             .into_any_element()
     }
+}
 
-    fn review(&self, index: usize, review: &Review) -> Div {
-        let palette = self.palette;
-        card(palette)
-            .child(
-                flow()
-                    .gap_3()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(review.author.clone())
-                    .children(review.date.clone())
-                    .children(review.score.map(|score| score_text(palette, score))),
-            )
-            .children(
-                review
-                    .title
-                    .as_ref()
-                    .map(|title| div().font_weight(FontWeight::SEMIBOLD).child(title.clone())),
-            )
-            .when(!review.content.is_empty(), |card| {
-                card.child(SelectableText::new(("pgc-review-content", index), review.content.clone()))
-            })
-            .children(review.article.clone().map(|url| {
-                flow().child(
-                    Button::new(("pgc-review-article", index))
-                        .secondary()
-                        .label("阅读全文")
-                        .on_click(move |_, _, cx| ui_core::browser::open(url.as_str(), cx)),
-                )
-            }))
-    }
+fn preview(content: &str) -> (String, bool) {
+    let images = content.contains("[图片]");
+    let text = content
+        .replace("[图片]", "")
+        .trim()
+        .lines()
+        .map(str::trim_start)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text, images)
+}
+
+fn body(palette: Palette) -> Div {
+    div()
+        .text_size(px(14.))
+        .font_weight(FontWeight::NORMAL)
+        .line_height(gpui_kit::relative(1.7))
+        .text_color(rgb(palette.ink).opacity(0.82))
 }
 
 fn flow() -> Div {
@@ -770,21 +977,136 @@ fn flow() -> Div {
 }
 
 fn card(palette: Palette) -> Div {
-    div()
+    card_style(div(), palette)
+}
+
+fn card_style<E: Styled>(element: E, palette: Palette) -> E {
+    element
         .flex()
         .flex_col()
         .min_w_0()
-        .gap_3()
+        .gap_2()
         .rounded_lg()
         .p_4()
-        .bg(rgb(palette.surface))
+        .bg(palette.surface_fill())
         .border_1()
-        .border_color(rgb(palette.border))
+        .border_color(palette.panel_border())
 }
 
-fn score_text(palette: Palette, score: ReviewScore) -> Div {
+fn star_color(palette: Palette) -> gpui_kit::Rgba {
+    rgb(if palette.is_dark() { 0xffce65 } else { 0xd8890b })
+}
+
+fn overall_rating(palette: Palette, rating: Rating) -> Div {
+    let gold = star_color(palette);
     div()
-        .text_sm()
-        .text_color(rgb(palette.accent))
-        .child(format!("{} / 5 星", score.stars()))
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .text_color(rgb(palette.muted))
+        .text_size(px(13.))
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w(px(24.))
+                .h(px(20.))
+                .child(
+                    svg()
+                        .path(ui::icons::RATING_STAR)
+                        .size(px(20.))
+                        .text_color(gold)
+                        .with_transformation(Transformation::rotate(radians(-9_f32.to_radians()))),
+                )
+                .child(
+                    svg()
+                        .path(ui::icons::RATING_SPARKLE)
+                        .absolute()
+                        .right_0()
+                        .top(-px(1.))
+                        .size(px(8.))
+                        .text_color(rgb(if palette.is_dark() { 0xfff1bb } else { 0xf5ab27 })),
+                ),
+        )
+        .child(
+            div()
+                .font_family(if cfg!(target_os = "macos") {
+                    ".AppleSystemUIFontRounded"
+                } else {
+                    ".SystemUIFont"
+                })
+                .text_size(px(17.))
+                .text_color(if palette.is_dark() {
+                    gold
+                } else {
+                    rgb(palette.warning.ink)
+                })
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{:.1}", rating.score)),
+        )
+        .children(rating.count.map(|count| format!("· {count} 人评价")))
+}
+
+fn stars(palette: Palette, score: ReviewScore) -> gpui_kit::Stateful<Div> {
+    let gold = star_color(palette);
+    div()
+        .flex_none()
+        .flex()
+        .gap(px(2.))
+        .id("review-stars")
+        .role(Role::Image)
+        .aria_label(format!("{} 星", score.stars()))
+        .children(ReviewScore::ALL.into_iter().map(|star| {
+            svg()
+                .path(ui::icons::RATING_STAR)
+                .size(px(16.))
+                .text_color(if star <= score { gold } else { gold.opacity(0.22) })
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pagination, Review, ReviewCursor, ReviewFeed, ReviewId, ReviewPage, preview};
+
+    #[test]
+    fn empty_or_duplicate_pages_pause_until_a_manual_append_adds_rows() {
+        let mut feed = ReviewFeed::default();
+        let page = |ids: &[u64], next: &str| ReviewPage {
+            items: ids
+                .iter()
+                .map(|&id| Review {
+                    id: ReviewId::new(id),
+                    author_id: None,
+                    author: String::new(),
+                    avatar: None,
+                    likes: None,
+                    title: None,
+                    content: String::new(),
+                    date: None,
+                    score: None,
+                    article: None,
+                })
+                .collect(),
+            next: Some(ReviewCursor(next.into())),
+            total: None,
+        };
+        feed.append(page(&[1, 2], "a"));
+        assert!(matches!(feed.pagination, Pagination::Automatic));
+        for rows in [&[1, 2][..], &[]] {
+            feed.append(page(rows, "b"));
+            assert!(matches!(feed.pagination, Pagination::Manual));
+            assert_eq!(feed.items.len(), 2);
+            assert_eq!(feed.next, Some(ReviewCursor("b".into())));
+        }
+        feed.append(page(&[2, 3], "c"));
+        assert_eq!(feed.items.len(), 3);
+        assert!(matches!(feed.pagination, Pagination::Automatic));
+    }
+
+    #[test]
+    fn preview_trims_paragraph_indents_and_separates_image_markers() {
+        assert_eq!(preview("　 好看 "), ("好看".into(), false));
+        assert_eq!(preview("　第一段\n\n  第二段 [图片]"), ("第一段\n\n第二段".into(), true));
+        assert_eq!(preview("[图片]"), (String::new(), true));
+    }
 }

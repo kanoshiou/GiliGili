@@ -1340,9 +1340,9 @@ impl MainView {
             }
             match event {
                 SeasonEvent::Open(link) => view.open_playback_link(PlaybackLink::Season(*link, None), None, window, cx),
-                SeasonEvent::Reviews { media, title } => {
+                SeasonEvent::Reviews { media, title, rating } => {
                     view.push_route(Departure::Other, window, cx, |_, window, cx| {
-                        let reviews = cx.new(|cx| PgcReviews::new(*media, title.clone(), window, cx));
+                        let reviews = cx.new(|cx| PgcReviews::new(*media, title.clone(), *rating, window, cx));
                         (Route::PgcReviews(reviews), None)
                     });
                 }

@@ -7,6 +7,8 @@ use gpui_kit::{
 };
 
 const SIDEBAR_PREFIX: &str = "sidebar/";
+pub const RATING_STAR: &str = "rating-star.svg";
+pub const RATING_SPARKLE: &str = "rating-sparkle.svg";
 pub const APP_LOGO: &str = "giligili-logo.svg";
 
 gpui_kit::assets::icon_assets!(
@@ -216,8 +218,14 @@ pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == APP_LOGO {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../../../../logo.svg"))));
+        let asset: Option<&'static [u8]> = match path {
+            APP_LOGO => Some(include_bytes!("../../../../logo.svg")),
+            RATING_STAR => Some(include_bytes!("../../assets/rating-star.svg")),
+            RATING_SPARKLE => Some(include_bytes!("../../assets/rating-sparkle.svg")),
+            _ => None,
+        };
+        if let Some(bytes) = asset {
+            return Ok(Some(Cow::Borrowed(bytes)));
         }
         if let Some(name) = path
             .strip_prefix(SIDEBAR_PREFIX)
