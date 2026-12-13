@@ -97,9 +97,9 @@ impl AuthGateEmptyState {
                             .items_center()
                             .justify_center()
                             .rounded_lg()
-                            .bg(rgb(palette.surface))
+                            .bg(palette.surface_fill())
                             .border_1()
-                            .border_color(rgb(palette.border))
+                            .border_color(palette.panel_border())
                             .child(Icon::new(icon).size(px(20.)).text_color(rgb(palette.muted))),
                     )
                     .child(

@@ -49,7 +49,7 @@ impl LiveView {
                 ui::player::sidebar_tabs(palette)
                     .px_2()
                     .pt_1()
-                    .bg(rgb(palette.chrome))
+                    .bg(palette.chrome_fill())
                     .child(ui::chip("live-chat-tab", "聊天", !rank, palette).on_click(cx.listener(
                         |view, event, window, cx| {
                             focus_after_pointer(event, &view.focus, window, cx);
@@ -203,8 +203,8 @@ impl LiveView {
         div()
             .flex_none()
             .border_t_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.chrome))
+            .border_color(palette.panel_border())
+            .bg(palette.chrome_fill())
             .px_2()
             .py_2()
             .flex()
@@ -333,9 +333,7 @@ impl LiveView {
                     .label(like_label)
                     .selected(count > 0)
                     .when(count > 0, |button| {
-                        button
-                            .bg(rgb(palette.accent).opacity(0.15))
-                            .text_color(rgb(palette.accent))
+                        button.bg(palette.accent_fill(0.15)).text_color(rgb(palette.accent))
                     })
                     .icon(IconName::Heart)
                     .on_click(cx.listener(|view, event, window, cx| {
@@ -561,7 +559,7 @@ impl LiveView {
             .track_focus(&self.chat.selection_focus)
             .flex_none()
             .border_t_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .px_3()
             .py_2()
             .flex()
@@ -658,7 +656,7 @@ impl LiveView {
             .max_h(px(238.))
             .flex_initial()
             .border_t_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .px_3()
             .py_2()
             .child(
@@ -923,7 +921,7 @@ impl LiveView {
     }
 
     fn chat_caption(&self, label: impl Into<gpui_kit::SharedString>) -> Div {
-        div().text_sm().text_color(rgb(self.palette.muted)).child(label.into())
+        ui::caption(self.palette).text_sm().child(label.into())
     }
 
     fn medal_badge(&self, name: &str, level: u64, lit: bool) -> Div {
@@ -931,19 +929,17 @@ impl LiveView {
         let (fill, ink, divider): (Hsla, Hsla, Hsla) = if lit {
             let accent = Hsla::from(rgb(palette.accent));
             (
-                rgb(palette.selection).into(),
+                palette.selection_fill().into(),
                 accent,
-                Hsla::from(rgb(palette.border)).blend(accent.opacity(if level >= 20 {
-                    0.35
-                } else {
-                    0.16
-                })),
+                Hsla::from(palette.panel_border()).blend(
+                    accent.opacity(palette.interface_alpha() * if level >= 20 { 0.35 } else { 0.16 }),
+                ),
             )
         } else {
             (
-                rgb(palette.hover).into(),
+                palette.subtle_fill().into(),
                 rgb(palette.muted).into(),
-                rgb(palette.border).into(),
+                palette.panel_border().into(),
             )
         };
         div()
@@ -963,7 +959,9 @@ impl LiveView {
                 div()
                     .border_l_1()
                     .border_color(divider)
-                    .bg(fill.blend(ink.opacity(if lit && level >= 20 { 0.13 } else { 0.06 })))
+                    .bg(fill.blend(ink.opacity(
+                        palette.interface_alpha() * if lit && level >= 20 { 0.13 } else { 0.06 },
+                    )))
                     .px_1()
                     .font_features(ui::tabular_numbers())
                     .child(level.to_string()),

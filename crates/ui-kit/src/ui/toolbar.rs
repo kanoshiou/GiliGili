@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, ElementId, FontWeight, Window,
+    Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, ElementId, Window,
     assets::IconName,
     base::Tab,
     component::{
-        ActiveTheme, Icon, Sizable, Size,
+        Icon, Sizable, Size,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
@@ -129,10 +129,10 @@ impl ToolbarTab {
         14. * self.label.chars().count() as f32 + 18.
     }
 
-    pub fn segment(self, scale: f32, palette: Palette, cx: &App) -> Tab {
+    pub fn segment(self, scale: f32, palette: Palette) -> Tab {
         let width = self.width();
         let Self { label, selected, select } = self;
-        let ring = cx.theme().ring;
+        let ring = rgb(palette.accent).into();
         Tab::new(label)
             .selected(selected)
             .accessibility_label(label)
@@ -143,12 +143,19 @@ impl ToolbarTab {
             .text_color(rgb(palette.muted))
             .styles(|styles| {
                 styles.selected(|tab| {
-                    let tab = if palette.is_dark() {
+                    let tab = if let Some(fill) = palette.segment_fill() {
+                        tab.bg(fill)
+                    } else if palette.is_dark() {
                         tab.bg(rgb(palette.pressed))
                     } else {
                         gpui_kit::component::tab::light_segment_thumb(tab)
                     };
-                    tab.text_color(rgb(palette.ink)).font_weight(FontWeight::MEDIUM)
+                    let ink = if palette.has_wallpaper() {
+                        palette.accent
+                    } else {
+                        palette.ink
+                    };
+                    tab.text_color(rgb(ink)).font_weight(palette.title_weight())
                 })
             })
             .hover(move |tab| tab.text_color(rgb(palette.ink)))

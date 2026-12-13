@@ -37,7 +37,12 @@ use super::{
 
 pub fn titlebar_search_input(state: &Entity<InputState>, scale: f32, palette: Palette) -> Input {
     Styled::h(Input::new(state).small(), px(28. * scale))
-        .border_color(rgb(palette.input).opacity(0.55))
+        .when(palette.has_wallpaper(), |input| input.bg(palette.control_fill()))
+        .border_color(if palette.has_wallpaper() {
+            palette.panel_border()
+        } else {
+            rgb(palette.input).opacity(0.55)
+        })
         .text_size(px(14. * scale))
         .line_height(px(20. * scale))
         .cleanable(true)
@@ -187,23 +192,41 @@ pub fn on_list_near_bottom(
 ) -> Div {
     list.on_children_prepainted(move |children, window, cx| {
         let viewport = window.content_mask().bounds;
-        let threshold = match trigger {
-            PaginationTrigger::AtBottom => bottom_threshold,
-            PaginationTrigger::HalfViewportBeforeBottom => {
-                (viewport.size.height / 2.).max(bottom_threshold)
-            }
-            PaginationTrigger::OneViewportBeforeBottom => viewport.size.height,
-        };
-        if viewport.size.height <= px(0.)
-            || children
-                .last()
-                .is_some_and(|bounds| bounds.bottom() > viewport.bottom() + threshold)
-        {
-            return;
+        let bottom = children.last().map_or(viewport.bottom(), |bounds| bounds.bottom());
+        if trigger.reached(viewport, bottom, bottom_threshold) {
+            let append = append.clone();
+            window.defer(cx, move |_, cx| append(cx));
         }
-        let append = append.clone();
-        window.defer(cx, move |_, cx| append(cx));
     })
+}
+
+pub fn on_virtual_list_near_bottom(
+    list: Div,
+    state: &gpui_kit::ListState,
+    trigger: PaginationTrigger,
+    append: impl FnOnce(&mut App) + Clone + 'static,
+) -> Div {
+    let state = state.clone();
+    list.on_children_prepainted(move |_, window, cx| {
+        if let Some(last) = state.item_count().checked_sub(1).and_then(|i| state.bounds_for_item(i))
+            && trigger.reached(state.viewport_bounds(), last.bottom(), px(0.))
+        {
+            let append = append.clone();
+            window.defer(cx, move |_, cx| append(cx));
+        }
+    })
+}
+
+impl PaginationTrigger {
+    fn reached(&self, viewport: gpui_kit::Bounds<Pixels>, bottom: Pixels, minimum: Pixels) -> bool {
+        let height = viewport.size.height;
+        let threshold = match self {
+            Self::AtBottom => minimum,
+            Self::HalfViewportBeforeBottom => (height / 2.).max(minimum),
+            Self::OneViewportBeforeBottom => height,
+        };
+        height > px(0.) && bottom <= viewport.bottom() + threshold
+    }
 }
 
 pub fn library_body_width(width: f32, window: &Window) -> f32 {
@@ -288,7 +311,7 @@ impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let secondary = !self.filters.is_empty() || !self.actions.is_empty();
         let has_batch = self.batch.is_some();
-        let border = rgb(self.palette.border);
+        let border = self.palette.panel_border();
         let first = toolbar()
             .min_h_9()
             .justify_between()
@@ -339,8 +362,8 @@ pub fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
         .small()
         .w(rems(16.))
         .max_w_full()
-        .bg(cx.theme().background)
-        .border_color(cx.theme().foreground.alpha(0.08))
+        .bg(super::settings::control_surface(cx))
+        .border_color(super::settings::control_border(cx))
         .rounded(rems(0.45))
         .prefix(
             Icon::new(IconName::Search)
@@ -399,7 +422,7 @@ impl MediaLayout {
             .h(CONTROL_HEIGHT)
             .rounded_md()
             .border_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .children(
                 [
                     (Self::Grid, "grid", IconName::LayoutDashboard, "网格视图"),
@@ -437,7 +460,7 @@ const SOFT_ACCENT_RESTING_OPACITY: f32 = 0.14;
 
 pub fn soft_accent_colors(palette: Palette, cx: &App) -> ButtonCustomVariant {
     let accent = rgb(palette.accent);
-    soft_accent_variant(accent, 0., cx).color(accent.opacity(SOFT_ACCENT_RESTING_OPACITY).into())
+    soft_accent_variant(accent, 0., cx).color(palette.accent_fill(SOFT_ACCENT_RESTING_OPACITY).into())
 }
 
 fn soft_accent_variant(accent: Rgba, surface_opacity: f32, cx: &App) -> ButtonCustomVariant {
@@ -481,9 +504,9 @@ impl CapsuleStyle {
 pub fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
     let tint: Rgba = if cx.theme().is_dark() { white() } else { black() }.into();
     CapsuleStyle {
-        fill: tint.opacity(0.05),
-        border: Some(tint.opacity(0.08)),
-        divider: tint.opacity(0.10),
+        fill: tint.opacity(0.05 * palette.interface_alpha()),
+        border: Some(tint.opacity(0.08 * palette.interface_alpha())),
+        divider: tint.opacity(0.10 * palette.interface_alpha()),
         colors: ButtonCustomVariant::new(cx)
             .foreground(rgb(palette.ink).into())
             .hover(tint.opacity(0.09).into())
@@ -494,15 +517,15 @@ pub fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
 fn soft_accent_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
     let accent = rgb(palette.accent);
     CapsuleStyle {
-        fill: accent.opacity(SOFT_ACCENT_RESTING_OPACITY),
+        fill: palette.accent_fill(SOFT_ACCENT_RESTING_OPACITY),
         border: Some(accent_border(palette)),
-        divider: accent.opacity(0.25),
-        colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY, cx),
+        divider: palette.accent_fill(0.25),
+        colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY * palette.interface_alpha(), cx),
     }
 }
 
 fn accent_border(palette: Palette) -> Rgba {
-    rgb(palette.accent).opacity(0.30)
+    palette.accent_fill(0.30)
 }
 
 pub fn section_more_link(
@@ -661,7 +684,7 @@ pub fn underline_tab(
 ) -> Tab {
     let label = label.into();
     let accent = rgb(palette.accent);
-    let hover = rgb(palette.hover);
+    let hover = palette.hover_fill();
     Tab::new(id)
         .accessibility_label(label.clone())
         .selected(selected)
@@ -674,7 +697,13 @@ pub fn underline_tab(
         .border_color(transparent_black())
         .text_sm()
         .text_color(rgb(palette.muted))
-        .styles(|styles| styles.selected(|tab| tab.border_color(accent).text_color(accent)))
+        .styles(|styles| {
+            styles.selected(|tab| {
+                tab.border_color(accent)
+                    .text_color(accent)
+                    .when(palette.has_wallpaper(), |tab| tab.font_weight(FontWeight::SEMIBOLD))
+            })
+        })
         .hover(move |tab| tab.text_color(accent))
         .focus_visible(move |tab| tab.bg(hover).text_color(accent))
         .child(label)
@@ -718,7 +747,7 @@ pub fn selection_count(count: usize) -> Div {
 const ROW: &str = "page-row";
 
 pub fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
-    interactive_row_with_hover(id, rgb(palette.hover))
+    interactive_row_with_hover(id, palette.hover_fill())
 }
 
 fn interactive_row_with_hover(id: impl Into<ElementId>, hover: Rgba) -> Stateful<Div> {
@@ -880,4 +909,46 @@ pub fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> Div {
                     AttachmentBadge::Duration(duration) => duration_label(duration).into_any_element(),
                 })
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{ListAlignment, ListState, TestAppContext, TestDispatcher, list, point, size};
+    use std::cell::Cell;
+
+    #[test]
+    fn virtual_list_prefetches_at_half_a_viewport() {
+        struct Feed(f32, Rc<Cell<bool>>);
+
+        impl Render for Feed {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let state = ListState::new(3, ListAlignment::Top, px(400.));
+                let last_height = self.0;
+                let signal = self.1.clone();
+                let rows = list(state.clone(), move |index, _, _| {
+                    div()
+                        .h(px(if index == 2 { last_height } else { 200. }))
+                        .into_any_element()
+                });
+                on_virtual_list_near_bottom(
+                    div().size_full().child(rows.size_full()),
+                    &state,
+                    PaginationTrigger::HalfViewportBeforeBottom,
+                    move |_| signal.set(true),
+                )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        for (last_height, expected) in [(201., false), (200., true), (80., true)] {
+            let called = Rc::new(Cell::new(false));
+            let feed = cx.update(|_, cx| cx.new(|_| Feed(last_height, called.clone())));
+            cx.draw(point(px(0.), px(0.)), size(px(360.), px(400.)), |_, _| {
+                feed.clone().into_any_element()
+            });
+            assert_eq!(called.get(), expected, "last_height={last_height}");
+        }
+    }
 }

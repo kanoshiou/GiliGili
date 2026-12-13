@@ -100,6 +100,7 @@ pub fn render_caps(caps: &Keycaps, cx: &App) -> Div {
     if caps.is_empty() {
         return hint("未绑定", cx);
     }
+    let alpha = super::Palette::wallpaper(cx).map_or(1., |palette| palette.interface_alpha());
     let system_font = Font::default().family;
     div()
         .flex()
@@ -125,8 +126,8 @@ pub fn render_caps(caps: &Keycaps, cx: &App) -> Div {
                         .whitespace_nowrap()
                         .rounded_sm()
                         .border_1()
-                        .border_color(theme.foreground.alpha(0.10))
-                        .bg(theme.foreground.alpha(0.045))
+                        .border_color(theme.foreground.alpha(0.10 * alpha))
+                        .bg(theme.foreground.alpha(0.045 * alpha))
                         .text_color(theme.foreground)
                         .font_family(if matches!(key.as_str(), "⌃" | "⌥" | "⌘" | "⇧") {
                             system_font.clone()

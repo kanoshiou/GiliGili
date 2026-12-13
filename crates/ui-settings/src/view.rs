@@ -190,6 +190,8 @@ pub struct SettingsView {
     pub(crate) cloud_privacy: Entity<crate::privacy::CloudPrivacy>,
     pub(crate) message_settings: Entity<MessageSettings>,
     pub(crate) custom_density: bool,
+    pub(crate) wallpaper: crate::appearance::WallpaperEditor,
+    pub(crate) theme_editor: Option<crate::appearance::ThemeEditor>,
     pub(crate) shortcut_editor: ShortcutEditor,
     pub(crate) data_settings: DataSettings,
     pub(crate) player_rate_input: Entity<InputState>,
@@ -217,10 +219,12 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme_editor(window, cx);
         let Some(active) = &self.active else {
             return div().into_any_element();
         };
-        let palette = Palette::for_theme(self.settings.theme, window);
+        let palette = Palette::current(window, cx);
+        self.wallpaper.sync_opacity_slider(palette, window, cx);
         self.settings_page(active, self.width, palette, cx).into_any_element()
     }
 }
@@ -239,7 +243,8 @@ impl SettingsView {
         let subscriptions = vec![
             cx.subscribe(&cloud_privacy, |_, _, detail, cx| cx.emit(*detail)),
             cx.subscribe(&message_settings, |_, _, detail, cx| cx.emit(*detail)),
-            cx.observe_global::<CurrentSettings>(Self::settings_synced),
+            cx.observe_global_in::<CurrentSettings>(window, Self::settings_synced),
+            cx.on_release(|view, cx| view.wallpaper.clear_images(cx)),
             cx.observe_global_in::<DataRestored>(window, Self::data_restored),
             cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
                 view.favorite_picker = FavoritePicker::default();
@@ -265,6 +270,8 @@ impl SettingsView {
             account_view,
             message_settings,
             custom_density: false,
+            wallpaper: crate::appearance::WallpaperEditor::new(settings.wallpaper.clone(), window, cx),
+            theme_editor: None,
             shortcut_editor: ShortcutEditor::new(window, cx),
             data_settings: DataSettings::new(&settings.webdav.prefs, window, cx),
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
@@ -346,6 +353,7 @@ impl SettingsView {
 
     pub fn deactivate(&mut self) {
         self.active = None;
+        self.theme_editor = None;
         self.shortcut_editor.cancel_capture();
     }
 
@@ -394,19 +402,23 @@ impl SettingsView {
         Ok(())
     }
 
-    fn settings_synced(&mut self, cx: &mut Context<Self>) {
+    fn settings_synced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = &cx.global::<CurrentSettings>().0;
         if self.settings.webdav.prefs != settings.webdav.prefs {
             self.data_settings.clear_webdav_feedback();
         }
         self.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
         self.settings = settings.clone();
+        if self.wallpaper_changed() {
+            self.sync_wallpaper(window, cx);
+        }
         cx.notify();
     }
 
     fn data_restored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restored = *cx.global::<DataRestored>();
         if restored.settings {
+            self.theme_editor = None;
             self.settings = cx.global::<CurrentSettings>().0.clone();
             self.settings_error = None;
             self.danmaku_rule_editor = RuleEditor::new(window, cx);

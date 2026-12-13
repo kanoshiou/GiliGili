@@ -123,7 +123,7 @@ impl VideoTile {
             .h(height)
             .overflow_hidden()
             .text_size(self.title_size)
-            .text_color(rgb(palette.ink))
+            .text_color(rgb(palette.panel_ink()))
             .font_weight(Self::TITLE_WEIGHT)
             .line_height(self.title_line)
             .line_clamp(2)
@@ -139,7 +139,8 @@ impl VideoTile {
             .gap(px(6. * self.scale))
             .text_size(px(12. * self.scale))
             .line_height(px(18. * self.scale))
-            .text_color(rgb(palette.muted))
+            .text_color(rgb(palette.panel_muted()))
+            .when(palette.has_wallpaper(), |row| row.font_weight(FontWeight::MEDIUM))
     }
 
     pub fn metric(self, icon: IconName, count: u64) -> Div {

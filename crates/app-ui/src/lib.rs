@@ -475,7 +475,7 @@ impl MainView {
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
-        ui::theme::apply(self.settings.theme, window, &family, cx);
+        ui::theme::apply(&self.settings.theme, window, &family, cx);
         #[cfg(target_os = "macos")]
         {
             use gpui_kit::component::{TITLE_BAR_HEIGHT, TitleBar};
@@ -489,7 +489,7 @@ impl MainView {
     }
 
     fn palette(&self, window: &Window) -> Palette {
-        Palette::for_theme(self.settings.theme, window)
+        Palette::for_theme(&self.settings.theme, window)
     }
 
     fn edit_settings(
@@ -2088,7 +2088,22 @@ impl Render for MainView {
         };
         let height = (f32::from(window.viewport_size().height) - chrome * scale).max(1.);
         let mini_player = self.mini_player([width, height], window, cx);
-        let palette = self.palette(window);
+        let preview = self
+            .current_settings_visit()
+            .and_then(|_| self.settings_view.read(cx).theme_preview(window, cx));
+        let wallpaper = if !player_fullscreen && self.settings.wallpaper.is_some() {
+            self.settings_view.read(cx).wallpaper(cx)
+        } else {
+            None
+        };
+        let palette = preview.unwrap_or_else(|| self.palette(window));
+        let (palette, background) = if let Some((image, adjustments)) = wallpaper {
+            let playback = matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. });
+            let (palette, layer) = ui::wallpaper::layer(image, adjustments, palette, playback);
+            (palette, Some(layer))
+        } else {
+            (palette, None)
+        };
         window.set_rem_size(ui::BASE_REM_SIZE * scale);
         if self.appearance_observer.0 != window.window_handle() {
             self.appearance_observer = Self::observe_appearance(window, cx);
@@ -2281,7 +2296,7 @@ impl Render for MainView {
             .on_scroll(cx.listener(Self::swipe_history))
             .child(content)
             .child(self.swipe_cue.clone());
-        div()
+        let workspace = div()
             .size_full()
             .relative()
             .flex()
@@ -2448,7 +2463,9 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|view, _: &ShowOffline, window, cx| {
                 view.open_offline_queue(window, cx);
-            }))
+            }));
+        let workspace = workspace
+            .children(background)
             .child(pointer_navigation)
             .children(titlebar)
             .children(toolbar)
@@ -2470,13 +2487,14 @@ impl Render for MainView {
                                 .child(status.clone())
                         }))
                         .child(content)
-                        .children(self.audio_bar(window, cx))
+                        .children(self.audio_bar(palette, cx))
                         .children(mini_player),
                 ),
             )
             .children(bar)
             .children(self.gallery.clone())
-            .children(self.lightbox.clone())
+            .children(self.lightbox.clone());
+        ui::theme::workspace(palette, preview.is_some(), workspace, cx)
     }
 }
 

@@ -19,7 +19,7 @@ impl platform::desktop::DesktopView for MainView {
     fn tray_menu_is_dark(cx: &App) -> bool {
         use gpui_kit::component::ThemeMode;
 
-        let theme = cx.global::<crate::CurrentSettings>().0.theme;
+        let theme = &cx.global::<crate::CurrentSettings>().0.theme;
         theme.effective_mode(cx.window_appearance()) == ThemeMode::Dark
     }
 

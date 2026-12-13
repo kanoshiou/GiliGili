@@ -50,7 +50,13 @@ impl BatchBar {
 impl RenderOnce for BatchBar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let muted = rgb(self.palette.muted);
-        let separator = || div().flex_none().w(px(1.)).h(rems(0.875)).bg(rgb(self.palette.border));
+        let separator = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(rems(0.875))
+                .bg(self.palette.panel_border())
+        };
         let separate_remove = !self.actions.is_empty() && self.remove.is_some();
         let separate_done = self.remove.is_some();
         section_divider(toolbar(), self.palette)

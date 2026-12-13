@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, Div, ElementId, FontWeight, IntoElement, SharedString, Stateful, Window,
+    App, Div, ElementId, IntoElement, SharedString, Stateful, Window,
     component::{Disableable, checkbox::Checkbox},
     div,
     prelude::*,
@@ -72,6 +72,12 @@ impl VideoRow {
         }
     }
 
+    fn caption(palette: Palette, layout: MediaLayout) -> Div {
+        crate::ui::caption(palette).when(layout == MediaLayout::Grid, |caption| {
+            caption.text_color(rgb(palette.panel_muted()))
+        })
+    }
+
     pub fn content(&self, title: &str, subtitle: &str, cover: Option<Div>) -> Stateful<Div> {
         let content = div().id("video-row-content").flex().flex_1().min_w_0();
         let content = match self.layout {
@@ -101,17 +107,20 @@ impl VideoRow {
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
+                            .font_weight(self.palette.title_weight())
+                            .when(
+                                self.layout == MediaLayout::Grid && self.palette.has_wallpaper(),
+                                |title| title.text_color(rgb(self.palette.panel_ink())),
+                            )
                             .line_clamp(2)
                             .group_hover(ROW, move |title| title.text_color(accent))
                             .child(title.to_owned()),
                     )
                     .when(!subtitle.is_empty(), |text| {
                         text.child(
-                            div()
+                            Self::caption(self.palette, self.layout)
                                 .text_xs()
                                 .truncate()
-                                .text_color(rgb(self.palette.muted))
                                 .child(subtitle.to_owned()),
                         )
                     }),
@@ -152,19 +161,23 @@ impl VideoRow {
             })
         });
         let metadata = (!self.metadata.is_empty()).then(|| {
-            div()
+            Self::caption(self.palette, self.layout)
                 .min_w_0()
                 .truncate()
                 .text_xs()
-                .text_color(rgb(self.palette.muted))
                 .font_features(tabular_numbers())
                 .child(self.metadata)
         });
-        let hover = rgb(if selected {
-            self.palette.selection
+        let colors = if grid && !selected {
+            self.palette.card_colors()
         } else {
-            self.palette.hover
-        });
+            None
+        };
+        let hover = if selected {
+            self.palette.selection_fill()
+        } else {
+            colors.map_or(self.palette.hover_fill(), |(_, hover)| hover)
+        };
         let row = interactive_row_with_hover(self.id, hover)
             .relative()
             .flex()
@@ -172,8 +185,9 @@ impl VideoRow {
             .p_2()
             .border_1()
             .border_color(transparent_black())
+            .when_some(colors, |row, (fill, _)| row.bg(fill))
             .when(selected, |row| {
-                row.bg(rgb(self.palette.selection))
+                row.bg(self.palette.selection_fill())
                     .border_color(rgb(self.palette.accent).opacity(0.35))
             })
             .when(!grid && !selected, |row| {
@@ -184,7 +198,7 @@ impl VideoRow {
                         .left_0()
                         .right_0()
                         .h(px(1.))
-                        .bg(rgb(self.palette.border)),
+                        .bg(self.palette.panel_border()),
                 )
             })
             .when_some(click, |row, click| {

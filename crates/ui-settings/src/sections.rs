@@ -1,4 +1,4 @@
-use gpui_kit::{Context, Div, FontWeight, div, prelude::*, rgb};
+use gpui_kit::{Context, Div, FontWeight, div, prelude::*};
 use ui_kit::ui::{
     Palette,
     page::{underline_tab, underline_tabs},
@@ -29,7 +29,7 @@ pub(super) fn tabs(active: Section, palette: Palette, cx: &Context<SettingsView>
         div()
             .w_full()
             .border_b_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .child(controls),
     )
 }

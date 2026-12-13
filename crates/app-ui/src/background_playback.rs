@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::{
     Dismiss, MainView,
     navigation::Route,
-    ui::{page, player, theme::player as color},
+    ui::{Palette, page, player, theme::player as color},
 };
 
 use resize::{INSET, Resize, Size};
@@ -135,12 +135,11 @@ impl MainView {
         }
     }
 
-    pub(crate) fn audio_bar(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
+    pub(crate) fn audio_bar(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
         let playback = self.background_playback.as_ref()?;
         let BackgroundSurface::External { audio: Some(audio) } = &playback.surface else {
             return None;
         };
-        let palette = self.palette(window);
         let back = match playback.route {
             Route::Live { .. } => "返回直播间",
             _ => "返回播放页",
@@ -160,8 +159,8 @@ impl MainView {
                 .px_4()
                 .py_2()
                 .border_t_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.chrome))
+                .border_color(palette.chrome_divider())
+                .bg(palette.chrome_fill())
                 .text_color(rgb(palette.ink))
                 .child(
                     page::icon_button("background-audio-toggle", icon, label)
@@ -179,7 +178,7 @@ impl MainView {
                         .text_color(rgb(palette.muted))
                         .child(audio.status),
                 )
-                .child(div().h(px(12.)).w(px(1.)).flex_none().bg(rgb(palette.border)))
+                .child(div().h(px(12.)).w(px(1.)).flex_none().bg(palette.panel_border()))
                 .child(
                     Button::new("background-audio-title")
                         .flex_1()

@@ -63,7 +63,7 @@ pub fn scroll_actions(palette: Palette, refresh: Option<Button>, top: Button, cx
         .p_1()
         .rounded_full()
         .border_1()
-        .border_color(rgb(palette.border))
+        .border_color(palette.panel_border())
         .bg(rgb(palette.popover))
         .shadow_md()
         .children(refresh)
@@ -82,7 +82,7 @@ pub fn scroll_actions(palette: Palette, refresh: Option<Button>, top: Button, cx
 }
 
 pub fn section_divider(section: Div, palette: Palette) -> Div {
-    section.border_b_1().border_color(rgb(palette.border).opacity(0.65))
+    section.border_b_1().border_color(palette.panel_border().opacity(0.65))
 }
 
 pub struct BrowseSections {
@@ -177,7 +177,13 @@ pub fn sub_tab(
         .whitespace_nowrap()
         .text_sm()
         .text_color(rgb(palette.muted))
-        .styles(|styles| styles.selected(|tab| tab.bg(accent.opacity(0.15)).text_color(accent)))
+        .styles(|styles| {
+            styles.selected(|tab| {
+                tab.bg(palette.accent_fill(0.15))
+                    .text_color(accent)
+                    .when(palette.has_wallpaper(), |tab| tab.font_weight(gpui_kit::FontWeight::SEMIBOLD))
+            })
+        })
         .hover(move |tab| tab.text_color(foreground))
         .focus_visible(move |tab| tab.border_color(foreground))
         .children(icon.map(|icon| Icon::new(icon).size(rems(1.))))
@@ -297,7 +303,7 @@ pub fn filter_button(id: impl Into<ElementId>, active: bool, palette: Palette, c
                     .hover(accent.opacity(0.22).into())
                     .active(accent.opacity(0.26).into()),
             )
-            .bg(accent.opacity(0.15))
+            .bg(palette.accent_fill(0.15))
     } else {
         button.custom(ghost_colors(palette.muted, palette, cx))
     }
@@ -324,15 +330,15 @@ fn toolbar_button(id: impl Into<ElementId>) -> Button {
 }
 
 pub fn filter_fill(palette: Palette) -> Rgba {
-    rgb(palette.hover).opacity(0.6)
+    palette.subtle_fill().opacity(0.6)
 }
 
 pub fn ghost_colors(foreground: u32, palette: Palette, cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .foreground(rgb(foreground).into())
         .hover_foreground(rgb(palette.ink).into())
-        .hover(rgb(palette.hover).into())
-        .active(rgb(palette.pressed).into())
+        .hover(palette.hover_fill().into())
+        .active(palette.pressed_fill().into())
 }
 
 #[derive(IntoElement)]
@@ -528,7 +534,7 @@ fn scroll_arrow(scroll: &ScrollHandle, edge: Edge, palette: Palette) -> impl Int
         .when(matches!(edge, Edge::Right), |arrow| arrow.right_0())
         .flex()
         .items_center()
-        .bg(rgb(palette.background))
+        .bg(palette.field_fill())
         .block_mouse_except_scroll()
         .child(
             Button::new("scroll")

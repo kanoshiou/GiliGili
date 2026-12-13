@@ -865,7 +865,7 @@ fn confirmation(
     receiver
 }
 
-fn file_picker(title: &'static str) -> PathPromptOptions {
+pub(crate) fn file_picker(title: &'static str) -> PathPromptOptions {
     PathPromptOptions {
         files: true,
         directories: false,
@@ -874,11 +874,13 @@ fn file_picker(title: &'static str) -> PathPromptOptions {
     }
 }
 
-fn first_path(paths: Option<Vec<PathBuf>>) -> Option<PathBuf> {
+pub(crate) fn first_path(paths: Option<Vec<PathBuf>>) -> Option<PathBuf> {
     paths.and_then(|paths| paths.into_iter().next())
 }
 
-fn selected<T, E: Display, C>(result: Result<Result<Option<T>, E>, C>) -> Result<Option<T>, String> {
+pub(crate) fn selected<T, E: Display, C>(
+    result: Result<Result<Option<T>, E>, C>,
+) -> Result<Option<T>, String> {
     match result {
         Ok(Ok(selection)) => Ok(selection),
         Ok(Err(error)) => Err(format!("无法打开文件对话框。{error}")),

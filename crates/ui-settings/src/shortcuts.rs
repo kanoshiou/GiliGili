@@ -332,7 +332,7 @@ impl SettingsView {
                             .rounded(CONTROL_RADIUS)
                             .border_1()
                             .border_color(theme.ring)
-                            .bg(theme.background)
+                            .bg(crate::ui::settings::control_surface(cx))
                             .px_2()
                             .py_1()
                             .text_sm()

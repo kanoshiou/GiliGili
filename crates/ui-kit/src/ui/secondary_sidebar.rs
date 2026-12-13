@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Div, ElementId, FontWeight,
+    App, Div, ElementId,
     assets::IconName,
     component::{
         ActiveTheme, Selectable,
@@ -38,7 +38,7 @@ pub fn panel(width: f32, scale: f32, cx: &App) -> Div {
         .w(px(width * scale))
         .pr(px(12. * scale))
         .border_r_1()
-        .border_color(cx.theme().foreground.alpha(0.08))
+        .border_color(super::settings::control_border(cx))
         .flex()
         .flex_col()
         .flex_none()
@@ -79,8 +79,8 @@ pub fn item(
         .selected(selected)
         .when(selected, |button| {
             button
-                .bg(cx.theme().foreground.alpha(0.08))
+                .bg(cx.theme().foreground.alpha(0.08 * palette.interface_alpha()))
                 .text_color(rgb(palette.ink))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(palette.title_weight())
         })
 }

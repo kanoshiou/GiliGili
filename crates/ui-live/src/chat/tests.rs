@@ -54,7 +54,7 @@ fn live_window(cx: &mut TestAppContext) -> (Entity<LiveView>, &mut gpui_kit::Vis
     });
     let mut live = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        ui_kit::ui::theme::apply(Default::default(), window, ".SystemUIFont", cx);
+        ui_kit::ui::theme::apply(&Default::default(), window, ".SystemUIFont", cx);
         let timer = shutdown::init(window, cx);
         let view = cx.new(|cx| {
             let mut view = LiveView::restore_with_snapshot(

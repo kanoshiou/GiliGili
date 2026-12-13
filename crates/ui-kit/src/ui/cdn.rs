@@ -328,7 +328,7 @@ impl<'a> CdnLines<'a> {
             .items_center()
             .gap_1()
             .border_t_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .pt_1()
             .child(
                 div()

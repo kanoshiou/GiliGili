@@ -45,13 +45,14 @@ impl LiveView {
             palette.muted
         })
         .into();
-        let tint: Hsla = rgb(if time.is_some() {
-            palette.warning.tint
+        let tint: Hsla = if time.is_some() {
+            rgb(palette.warning.tint).opacity(palette.interface_alpha())
         } else {
-            palette.hover
-        })
+            palette.subtle_fill()
+        }
         .into();
-        let divider = Hsla::from(rgb(palette.border)).blend(ink.opacity(0.24));
+        let divider =
+            Hsla::from(palette.panel_border()).blend(ink.opacity(0.24 * palette.interface_alpha()));
         let id = chat.id;
         let trigger = Button::new("live-super-chat")
             .small()
@@ -110,7 +111,7 @@ impl LiveView {
                 .px_2()
                 .py_1()
                 .border_b_1()
-                .border_color(rgb(palette.border))
+                .border_color(palette.panel_border())
                 .child(
                     div()
                         .flex()

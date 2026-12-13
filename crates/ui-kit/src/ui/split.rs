@@ -23,7 +23,7 @@ pub fn resize_rail(
 ) -> Option<Div> {
     let (line, grip) = match state {
         ResizeHandleState::Idle if edge.is_none() => return None,
-        ResizeHandleState::Idle => (rgb(palette.border), None),
+        ResizeHandleState::Idle => (palette.panel_border(), None),
         ResizeHandleState::Hovered => (rgb(palette.ink).opacity(0.24), Some(0.50)),
         ResizeHandleState::Pressed => (rgb(palette.ink).opacity(0.34), Some(0.64)),
         ResizeHandleState::Dragging => (rgb(palette.ink).opacity(0.42), Some(0.76)),
@@ -102,6 +102,7 @@ pub fn rail_handle<T: 'static, E: Render + 'static>(
     axis: Axis,
     edge: HandleEdge,
     palette: Palette,
+    show_idle: bool,
 ) -> ResizeHandle<T, E> {
     resize_handle(id, axis)
         .inside(edge)
@@ -111,6 +112,9 @@ pub fn rail_handle<T: 'static, E: Render + 'static>(
             } else {
                 ResizeHandleState::Idle
             };
+            if !show_idle && matches!(state, ResizeHandleState::Idle) {
+                return None;
+            }
             resize_rail(handle.axis(), handle.edge(), palette, state).map(IntoElement::into_any_element)
         }))
 }
@@ -182,7 +186,7 @@ fn split_handle<V: 'static>(
     let press = window.use_keyed_state((source, "press"), cx, |_, _| Cell::new(None));
     let update = Rc::new(cx.listener(update));
 
-    rail_handle(id, axis, edge, palette)
+    rail_handle(id, axis, edge, palette, true)
         .on_mouse_down(MouseButton::Left, {
             let press = press.clone();
             move |event, _, cx| {

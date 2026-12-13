@@ -33,16 +33,12 @@ pub const CONTROL_RADIUS: Rems = rems(CONTROL_RADIUS_PX / 14.);
 pub const SELECT_WIDTH: Rems = rems(11.);
 
 pub fn more_settings(section: SettingsSection, palette: Palette) -> Div {
-    div()
-        .pt_1()
-        .border_t_1()
-        .border_color(gpui_kit::rgb(palette.border))
-        .child(
-            more_settings_button(section, format!("更多{}设置", section.label()), palette)
-                .w_full()
-                .child(div().flex_1())
-                .child(div().child("↗")),
-        )
+    div().pt_1().border_t_1().border_color(palette.panel_border()).child(
+        more_settings_button(section, format!("更多{}设置", section.label()), palette)
+            .w_full()
+            .child(div().flex_1())
+            .child(div().child("↗")),
+    )
 }
 
 pub fn more_settings_button(
@@ -56,15 +52,19 @@ pub fn more_settings_button(
 }
 
 pub fn control_border(cx: &App) -> Hsla {
-    cx.theme().foreground.alpha(0.08)
+    Palette::wallpaper(cx).map_or_else(|| cx.theme().foreground.alpha(0.08), |p| p.panel_border().into())
+}
+
+pub fn control_surface(cx: &App) -> Hsla {
+    cx.theme().input_surface.unwrap_or(cx.theme().background)
 }
 
 pub fn input_surface(cx: &App) -> Hsla {
     let theme = cx.theme();
-    if theme.is_dark() {
+    if theme.is_dark() && Palette::wallpaper(cx).is_none() {
         theme.sidebar
     } else {
-        theme.background
+        control_surface(cx)
     }
 }
 
@@ -166,7 +166,12 @@ pub fn section(
     rows: impl IntoIterator<Item = impl IntoElement>,
     cx: &App,
 ) -> Div {
-    section_with_heading(hint(title, cx).font_weight(FontWeight::MEDIUM), aside, Some(rows), cx)
+    let heading = hint(title, cx)
+        .font_weight(FontWeight::MEDIUM)
+        .when(Palette::wallpaper(cx).is_some(), |heading| {
+            heading.text_color(cx.theme().foreground).font_weight(FontWeight::SEMIBOLD)
+        });
+    section_with_heading(heading, aside, Some(rows), cx)
 }
 
 pub fn section_with_heading(
@@ -195,21 +200,34 @@ pub fn section_with_heading(
 
 pub fn section_card(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
     let theme = cx.theme();
-    let surface = match theme.mode {
-        ThemeMode::Light => white(),
-        ThemeMode::Dark => theme.background.blend(white().alpha(0.028)),
+    let (surface, edge, divider) = if let Some(palette) = Palette::wallpaper(cx) {
+        let alpha = palette.interface_alpha();
+        (
+            palette.surface_fill().into(),
+            white().alpha(alpha * if palette.is_dark() { 0.10 } else { 0.32 }),
+            theme.foreground.alpha(alpha * 0.12),
+        )
+    } else {
+        let surface = match theme.mode {
+            ThemeMode::Light => white(),
+            ThemeMode::Dark => theme.background.blend(white().alpha(0.028)),
+        };
+        (surface, control_border(cx), control_border(cx))
     };
     div()
         .flex()
         .flex_col()
         .rounded(CONTROL_RADIUS)
         .border_1()
-        .border_color(control_border(cx))
+        .border_color(edge)
         .bg(surface)
+        .when_some(Palette::wallpaper(cx), |card, palette| {
+            card.text_color(gpui_kit::rgb(palette.panel_ink()))
+        })
         .children(rows.into_iter().enumerate().map(|(index, row)| {
             div()
                 .min_w_0()
-                .when(index > 0, |row| row.border_t_1().border_color(control_border(cx)))
+                .when(index > 0, |row| row.border_t_1().border_color(divider))
                 .child(row)
         }))
 }
@@ -336,6 +354,7 @@ pub fn setting_label(
     let text = div()
         .debug_selector(|| title.to_string())
         .text_size(LABEL_SIZE)
+        .when(Palette::wallpaper(cx).is_some(), |label| label.font_weight(FontWeight::MEDIUM))
         .line_height(rems(18. / 14.))
         .child(title.clone());
     if let Some(help) = help {
@@ -375,6 +394,10 @@ fn hint_style(cx: &App) -> Div {
         .text_size(HELP_SIZE)
         .line_height(HELP_LINE_HEIGHT)
         .text_color(cx.theme().muted_foreground)
+        .when_some(Palette::wallpaper(cx), |hint, palette| {
+            hint.text_color(gpui_kit::rgb(palette.panel_muted()))
+                .font_weight(FontWeight::MEDIUM)
+        })
 }
 
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -418,9 +441,11 @@ pub fn segmented_control_with_clicks(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
+    let palette = Palette::wallpaper(cx);
+    let thumb = palette.and_then(Palette::segment_fill);
     let (foreground, muted, raised, hover, ring) = (
         theme.foreground,
-        theme.muted_foreground,
+        palette.map_or(theme.muted_foreground, |p| gpui_kit::rgb(p.panel_muted()).into()),
         theme.popover.blend(theme.foreground.alpha(0.06)),
         theme.foreground.alpha(0.06),
         theme.ring,
@@ -460,12 +485,15 @@ pub fn segmented_control_with_clicks(
                 .styles(|styles| {
                     styles
                         .selected(|tab| {
-                            let tab = if theme.is_dark() {
+                            let tab = if let Some(fill) = thumb {
+                                tab.bg(fill)
+                            } else if theme.is_dark() {
                                 tab.bg(raised)
                             } else {
                                 gpui_kit::component::tab::light_segment_thumb(tab)
                             };
-                            tab.text_color(foreground).font_weight(FontWeight::MEDIUM)
+                            tab.text_color(if thumb.is_some() { ring } else { foreground })
+                                .font_weight(theme.selected_tab_weight.unwrap_or(FontWeight::MEDIUM))
                         })
                         .disabled(|tab| tab.opacity(0.55))
                 })
@@ -669,7 +697,7 @@ where
                     .placeholder(self.placeholder)
                     .when(searchable, |select| select.search_placeholder("搜索字体"))
                     .when(self.muted, |select| select.text_color(cx.theme().muted_foreground))
-                    .bg(cx.theme().background)
+                    .bg(control_surface(cx))
                     .border_color(control_border(cx))
                     .h(CONTROL_HEIGHT)
                     .rounded(CONTROL_RADIUS)

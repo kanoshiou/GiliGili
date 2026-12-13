@@ -53,6 +53,7 @@ pub mod settings;
 pub mod split;
 pub mod sprite_preview;
 pub mod theme;
+pub mod wallpaper;
 pub mod tick_slider;
 pub mod toolbar;
 pub use auth_gate::AuthGateEmptyState;
@@ -149,9 +150,18 @@ pub fn virtual_list<V: 'static>(
     cx: &gpui_kit::Context<V>,
     row: impl Fn(&V, usize, &gpui_kit::Context<V>) -> Option<gpui_kit::AnyElement> + 'static,
 ) -> Div {
+    virtual_list_with_window(id, state, cx, move |view, index, _, cx| row(view, index, cx))
+}
+
+pub fn virtual_list_with_window<V: 'static>(
+    id: &'static str,
+    state: &ListState,
+    cx: &gpui_kit::Context<V>,
+    row: impl Fn(&V, usize, &mut Window, &mut gpui_kit::Context<V>) -> Option<gpui_kit::AnyElement> + 'static,
+) -> Div {
     let owner = cx.weak_entity();
-    let rows = gpui_kit::list(state.clone(), move |index, _, cx| {
-        let item = owner.update(cx, |view, cx| row(view, index, cx)).ok().flatten();
+    let rows = gpui_kit::list(state.clone(), move |index, window, cx| {
+        let item = owner.update(cx, |view, cx| row(view, index, window, cx)).ok().flatten();
         div().id((id, index)).w_full().children(item).into_any_element()
     });
     with_vertical_scrollbar(
@@ -253,7 +263,7 @@ pub fn soft_pill(
         .rounded_full()
         .border_1()
         .border_color(gpui_kit::transparent_black())
-        .bg(rgb(palette.hover))
+        .bg(palette.subtle_fill())
         .text_color(rgb(palette.muted))
         .text_xs()
         .hover(move |pill| {
@@ -388,8 +398,10 @@ pub fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
 }
 
 pub fn related_cover(url: Option<&String>, window: &Window) -> Div {
-    let width = px(96.);
-    let height = px(54.);
+    sidebar_cover(url, px(96.), px(54.), window)
+}
+
+pub fn sidebar_cover(url: Option<&String>, width: Pixels, height: Pixels, window: &Window) -> Div {
     let size = cover_size(width, height, window.scale_factor());
     div()
         .w(width)
@@ -415,7 +427,7 @@ pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
     display_cover(url.map(String::as_str), fit, COVER_RADIUS)
 }
 
-fn display_cover(url: Option<&str>, fit: ObjectFit, radius: Pixels) -> Div {
+pub fn display_cover(url: Option<&str>, fit: ObjectFit, radius: Pixels) -> Div {
     let image = url.map(|url| display_picture(url.into(), fit, radius, None));
     DisplayCover::container(image, radius)
 }
@@ -601,6 +613,12 @@ fn cover_surface(radius: Pixels, cx: &App) -> Div {
     div().size_full().bg(cx.theme().skeleton).rounded(radius)
 }
 
+pub fn caption(palette: Palette) -> Div {
+    div()
+        .text_color(rgb(palette.muted))
+        .when(palette.has_wallpaper(), |text| text.font_weight(FontWeight::MEDIUM))
+}
+
 pub fn tabular_numbers() -> FontFeatures {
     static TABULAR: LazyLock<FontFeatures> =
         LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
@@ -631,8 +649,9 @@ pub fn chip(
         .when(!label.is_empty(), |button| button.label(label))
         .selected(selected)
         .when(selected, |chip| {
-            chip.bg(rgb(palette.accent).opacity(0.15))
+            chip.bg(palette.accent_fill(0.15))
                 .text_color(rgb(palette.accent))
+                .when(palette.has_wallpaper(), |chip| chip.font_weight(FontWeight::SEMIBOLD))
         })
 }
 
@@ -655,7 +674,7 @@ pub fn badge(
         .min_h(px(if account { 20. } else { 18. }))
         .px(px(4.))
         .rounded(px(4.))
-        .bg(rgb(background))
+        .bg(rgb(background).opacity(palette.interface_alpha()))
         .text_color(rgb(foreground))
         .text_size(px(if account { 12. } else { 11. }))
         .line_height(px(16.))
