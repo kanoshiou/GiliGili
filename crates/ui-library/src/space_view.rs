@@ -270,7 +270,7 @@ pub struct SpaceView {
     search_trigger: gpui_kit::FocusHandle,
     search_open: bool,
     scroll: ScrollHandle,
-    rails: HashMap<ContentKind, ScrollHandle>,
+    rails: [ScrollHandle; 2],
     reaction: ContentKind,
     profile_notice: Option<RequestError>,
     unavailable_tab: bool,
@@ -350,7 +350,7 @@ impl SpaceView {
             search_trigger: cx.focus_handle().tab_stop(true),
             search_open: false,
             scroll: ScrollHandle::new(),
-            rails: HashMap::new(),
+            rails: Default::default(),
             reaction: ContentKind::RecentCoins,
             profile_notice: None,
             unavailable_tab: false,
@@ -681,13 +681,6 @@ impl SpaceView {
                 view.set_counts(profile.following, profile.followers, cx);
                 view.set_name(&profile.name, cx);
             });
-        }
-        if self.mode == Mode::Mine {
-            for (kind, _) in &profile.previews {
-                if rail_limit(*kind).is_some() {
-                    self.rails.entry(*kind).or_default();
-                }
-            }
         }
         if let Some((account, _)) = &self.account {
             account.update(cx, |view, cx| view.set_avatar(profile.avatar.clone(), cx));

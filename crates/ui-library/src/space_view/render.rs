@@ -43,6 +43,7 @@ use super::{
 };
 
 const AVATAR_SIZE: f32 = 56.;
+const MEDIA_AVATAR_SIZE: f32 = 36.;
 const HEADER_PADDING: f32 = 16.;
 const IDENTITY_GAP: f32 = 12.;
 const NARROW_HEADER_WIDTH: f32 = 620.;
@@ -244,6 +245,19 @@ impl SpaceView {
             .child(about)
     }
 
+    fn media_header(&self, identity: Div, metrics: Div) -> Div {
+        let scale = self.layout.scale;
+        let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
+        self.card()
+            .p(px(8. * scale))
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .when(narrow, |row| row.flex_col().items_stretch())
+            .child(identity.when(narrow, |row| row.flex_none()))
+            .child(metrics)
+    }
+
     fn header(&self, profile: &Profile, header: Header, window: &Window, cx: &Context<Self>) -> Div {
         let scale = self.layout.scale;
         let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
@@ -251,18 +265,11 @@ impl SpaceView {
         let metrics = self
             .header_metrics(profile, header, window, cx)
             .child(self.header_actions(profile, header, window, cx));
-        let identity = self.identity(profile, header, cx).when(narrow, |row| row.flex_none());
+        let identity = self.identity(profile, header, cx);
         if header == Header::Media {
-            return self
-                .card()
-                .p(px(8. * scale))
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .when(narrow, |row| row.flex_col().items_stretch())
-                .child(identity)
-                .child(metrics);
+            return self.media_header(identity, metrics);
         }
+        let identity = identity.when(narrow, |row| row.flex_none());
         div()
             .relative()
             .flex_none()
@@ -517,7 +524,11 @@ impl SpaceView {
             .items_center()
             .child(ui_account::avatar(
                 profile.avatar.as_ref(),
-                px(if compact { 36. * scale } else { AVATAR_SIZE }),
+                px(if compact {
+                    MEDIA_AVATAR_SIZE * scale
+                } else {
+                    AVATAR_SIZE
+                }),
                 palette,
             ))
             .child(
@@ -576,7 +587,7 @@ impl SpaceView {
 
     pub fn media_sections(&self, window: &Window, cx: &Context<Self>) -> (Div, Option<Div>) {
         let profile = match &self.profile {
-            Load::Loading => return (self.muted("正在加载账号…"), None),
+            Load::Loading => None,
             Load::Failed(error) => {
                 return (
                     self.muted(error.to_string()).child(
@@ -589,14 +600,33 @@ impl SpaceView {
                     None,
                 );
             }
-            Load::Ready(profile) => profile,
+            Load::Ready(profile) => Some(profile),
         };
-        let header = self.header(profile, Header::Media, window, cx);
+        let header = if let Some(profile) = profile {
+            self.header(profile, Header::Media, window, cx)
+        } else {
+            let size = px(MEDIA_AVATAR_SIZE * self.layout.scale);
+            let fill = cx.theme().skeleton;
+            self.media_header(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap(px(IDENTITY_GAP * self.layout.scale))
+                    .items_center()
+                    .child(div().size(size).rounded_full().bg(fill))
+                    .child(div().w_32().h_4().rounded_sm().bg(fill)),
+                div()
+                    .h_6()
+                    .w_32()
+                    .flex()
+                    .items_center()
+                    .child(div().w_full().h_3().rounded_sm().bg(fill)),
+            )
+        };
         let kinds = [ContentKind::RecentCoins, ContentKind::RecentLikes];
-        let available = |kind| profile.previews.iter().find(|(key, _)| *key == kind);
-        let Some((kind, items)) =
-            available(self.reaction).or_else(|| kinds.into_iter().find_map(available))
-        else {
+        let available = |kind| profile?.previews.iter().find(|(key, _)| *key == kind);
+        let selected = available(self.reaction).or_else(|| kinds.into_iter().find_map(available));
+        if profile.is_some() && selected.is_none() {
             return (
                 header,
                 Some(
@@ -605,13 +635,16 @@ impl SpaceView {
                         .child(self.muted("暂无内容")),
                 ),
             );
-        };
-        let kind = *kind;
-        let Some(scroll) = self.rails.get(&kind) else {
-            return (header, None);
-        };
+        }
+        let kind = selected.map_or(self.reaction, |(kind, _)| *kind);
+        let index = usize::from(kind == ContentKind::RecentLikes);
         let settings = &cx.global::<ui_core::services::CurrentSettings>().0;
-        let rail = MediaRail::new(self.layout.width, settings, scroll, items.len());
+        let rail = MediaRail::preview(
+            self.layout.width,
+            settings,
+            &self.rails[index],
+            selected.map_or(0, |(_, items)| items.len()),
+        );
         let tabs = segmented_filter("activity-kind")
             .children(kinds.map(|kind| {
                 Tab::new()
@@ -622,68 +655,69 @@ impl SpaceView {
                     })
                     .disabled(available(kind).is_none())
             }))
-            .selected_index(usize::from(kind == ContentKind::RecentLikes))
+            .selected_index(index)
             .on_click(cx.listener(move |view, &index: &usize, _, cx| {
                 view.reaction = kinds[index];
                 cx.notify();
             }));
-        let all =
-            Button::new("all-activity")
-                .label("查看全部")
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
-                        tab: SpaceTab::Home,
-                        kind,
-                    }));
-                }));
-        let section = div()
-            .id("activity")
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(rail.heading(tabs, div(), all))
-            .child(rail.items(cx, move |view, index, width, cx| {
-                let Load::Ready(profile) = &view.profile else {
-                    return None;
-                };
-                let (_, items) = profile.previews.iter().find(|(key, _)| *key == kind)?;
-                let item = items.get(index)?;
-                let metadata = item.video_metadata.as_ref();
-                let cover = thumbnail(
-                    ui::cover(item.image.as_ref(), ObjectFit::Cover),
-                    metadata.and_then(|video| video.duration),
-                    None,
-                    view.palette,
-                );
-                let creator = metadata.and_then(|video| video.creator.clone()).unwrap_or_default();
-                let card = ui::page::media_card(
-                    ("recent", index),
-                    &item.title,
-                    creator,
-                    cover,
-                    width,
-                    view.palette,
-                );
-                let ItemTarget::Link(link) = &item.target else {
-                    return Some(card.into_any_element());
-                };
-                let video = VideoCardMenu::from_link(link, &item.title, item.image.as_deref(), None);
-                let target = link.clone();
-                let palette = view.palette;
-                Some(VideoCardMenu::bind(
-                    card.role(gpui_kit::accesskit::Role::Link)
-                        .aria_label(item.title.clone())
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .hover(move |card| card.text_color(rgb(palette.accent)))
-                        .focus_visible(move |card| card.bg(palette.hover_fill()))
-                        .on_click(
-                            cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))),
-                        ),
-                    video,
-                ))
+        let all = Button::new("all-activity")
+            .disabled(selected.is_none())
+            .label("查看全部")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab: SpaceTab::Home, kind }));
             }));
+        let section =
+            div()
+                .id("activity")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(rail.heading(tabs, div(), all));
+        if selected.is_none() {
+            return (header, Some(div().child(section.child(rail.placeholder(cx)))));
+        }
+        let section = section.child(rail.items(cx, move |view, index, width, cx| {
+            let Load::Ready(profile) = &view.profile else {
+                return None;
+            };
+            let (_, items) = profile.previews.iter().find(|(key, _)| *key == kind)?;
+            let item = items.get(index)?;
+            let metadata = item.video_metadata.as_ref();
+            let cover = thumbnail(
+                ui::cover(item.image.as_ref(), ObjectFit::Cover),
+                metadata.and_then(|video| video.duration),
+                None,
+                view.palette,
+            );
+            let creator = metadata.and_then(|video| video.creator.clone()).unwrap_or_default();
+            let card = ui::page::media_card(
+                ("recent", index),
+                &item.title,
+                creator,
+                cover,
+                width,
+                view.palette,
+            );
+            let ItemTarget::Link(link) = &item.target else {
+                return Some(card.into_any_element());
+            };
+            let video = VideoCardMenu::from_link(link, &item.title, item.image.as_deref(), None);
+            let target = link.clone();
+            let palette = view.palette;
+            Some(VideoCardMenu::bind(
+                card.role(gpui_kit::accesskit::Role::Link)
+                    .aria_label(item.title.clone())
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |card| card.text_color(rgb(palette.accent)))
+                    .focus_visible(move |card| card.bg(palette.hover_fill()))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))),
+                    ),
+                video,
+            ))
+        }));
         (header, Some(div().child(section)))
     }
 
