@@ -85,6 +85,7 @@ impl Render for CommentsView {
                         cx,
                     )),
                 ))
+                .size_full()
                 .into_any_element();
         }
         let local_frame = self.scroll.page_frame.is_none().then(|| self.scroll.latch.frame());
