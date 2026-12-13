@@ -2077,7 +2077,7 @@ impl Render for MainView {
         let preview = self
             .current_settings_visit()
             .and_then(|_| self.settings_view.read(cx).theme_preview(window, cx));
-        let wallpaper = if !player_fullscreen && self.settings.wallpaper.is_some() {
+        let wallpaper = if !player_fullscreen && self.settings.wallpaper.path.is_some() {
             self.settings_view.read(cx).wallpaper(cx)
         } else {
             None

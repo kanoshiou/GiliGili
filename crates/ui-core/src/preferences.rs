@@ -700,11 +700,22 @@ impl WebDavSettings {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Wallpaper {
-    pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
     #[serde(default)]
     pub adjustments: WallpaperAdjustments,
+}
+
+impl Wallpaper {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    fn deserialize_or_default<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<Self>::deserialize(deserializer)?.unwrap_or_default())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -765,8 +776,11 @@ pub struct Settings {
     pub navigation: NavigationPrefs,
     #[serde(flatten)]
     pub theme: ThemeSettings,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wallpaper: Option<Wallpaper>,
+    #[serde(
+        deserialize_with = "Wallpaper::deserialize_or_default",
+        skip_serializing_if = "Wallpaper::is_default"
+    )]
+    pub wallpaper: Wallpaper,
     pub font_family: Option<String>,
     pub scale: u16,
     #[serde(alias = "browse_width", deserialize_with = "deserialize_feed_width")]
@@ -805,7 +819,7 @@ impl Default for Settings {
             shortcuts: ShortcutBindings::default(),
             navigation: NavigationPrefs::default(),
             theme: ThemeSettings::default(),
-            wallpaper: None,
+            wallpaper: Wallpaper::default(),
             font_family: None,
             scale: Self::DEFAULT_SCALE,
             feed_max_width: FeedWidth::default(),
@@ -841,9 +855,7 @@ impl Settings {
     }
 
     pub fn normalize(&mut self) {
-        if let Some(wallpaper) = &mut self.wallpaper {
-            wallpaper.adjustments = wallpaper.adjustments.normalized();
-        }
+        self.wallpaper.adjustments = self.wallpaper.adjustments.normalized();
         self.navigation.normalize();
         self.shortcuts.normalize();
         self.scale = self.scale.clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
@@ -1307,7 +1319,7 @@ mod tests {
         use super::WallpaperAdjustments;
         let mut settings: Settings =
             serde_json::from_str(r#"{"wallpaper":{"path":"photo.png"}}"#).unwrap();
-        let wallpaper = settings.wallpaper.as_mut().unwrap();
+        let wallpaper = &mut settings.wallpaper;
         assert_eq!(
             wallpaper.adjustments,
             WallpaperAdjustments {
@@ -1327,7 +1339,7 @@ mod tests {
         settings.normalize();
         let saved = serde_json::to_value(&settings).unwrap();
         let restored: Settings = serde_json::from_value(saved).unwrap();
-        let prefs = restored.wallpaper.unwrap().adjustments;
+        let prefs = restored.wallpaper.adjustments;
         assert_eq!(
             prefs,
             WallpaperAdjustments {
@@ -1341,8 +1353,41 @@ mod tests {
         assert_eq!(prefs.opacity(true), 0.15);
         assert_eq!(WallpaperAdjustments { mask: 100, ..prefs }.opacity(false), 0.9);
         assert_eq!(WallpaperAdjustments { mask: 90, ..prefs }.opacity(true), 1.);
-        settings.wallpaper = None;
-        assert!(serde_json::to_value(settings).unwrap().get("wallpaper").is_none());
+        settings.wallpaper.path = None;
+        let saved = serde_json::to_value(settings).unwrap();
+        assert!(saved["wallpaper"].get("path").is_none());
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(restored.wallpaper.path.is_none());
+        assert_eq!(restored.wallpaper.adjustments, prefs);
+    }
+
+    #[test]
+    fn wallpaper_adjustments_survive_removal_restart_and_replacement() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"wallpaper":{"path":"first.jpg","adjustments":{"blur":4,"mask":36,"card_opacity":42,"follow_colors":true}}}"#,
+        )
+        .unwrap();
+        let original = settings.wallpaper.adjustments;
+        assert_eq!(original.interface_opacity, Some(42));
+        settings.wallpaper.path = None;
+        let bytes = serde_json::to_vec(&settings).unwrap();
+        let mut next: Settings = serde_json::from_slice(&bytes).unwrap();
+        next.normalize();
+        next.wallpaper.path = Some("second.png".into());
+        let saved = serde_json::to_value(next).unwrap();
+        assert_eq!(saved["wallpaper"]["path"], "second.png");
+        assert_eq!(saved["wallpaper"]["adjustments"]["card_opacity"], 42);
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.wallpaper.adjustments, original);
+    }
+
+    #[test]
+    fn missing_or_null_wallpaper_keeps_defaults_without_an_image() {
+        for json in ["{}", r#"{"wallpaper":null}"#, r#"{"wallpaper":{"path":"old.png"}}"#] {
+            let mut settings: Settings = serde_json::from_str(json).unwrap();
+            settings.wallpaper.path = None;
+            assert!(serde_json::to_value(settings).unwrap().get("wallpaper").is_none());
+        }
     }
 
     #[test]

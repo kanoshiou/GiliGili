@@ -29,7 +29,7 @@ pub(super) const MASK: &str = "遮罩浓度";
 pub(super) const OPACITY: &str = "界面不透明度";
 
 pub(crate) struct WallpaperEditor {
-    saved: Option<Wallpaper>,
+    saved: Wallpaper,
     extracting: Option<Task<()>>,
     displayed: Option<WallpaperFrame>,
     expanded: bool,
@@ -45,12 +45,8 @@ pub(crate) struct WallpaperEditor {
 }
 
 impl WallpaperEditor {
-    pub(crate) fn new(
-        saved: Option<Wallpaper>,
-        window: &mut Window,
-        cx: &mut Context<SettingsView>,
-    ) -> Self {
-        let adjustments = saved.as_ref().map(|w| w.adjustments).unwrap_or_default();
+    pub(crate) fn new(saved: Wallpaper, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let adjustments = saved.adjustments;
         let mut slider = |bounds: std::ops::RangeInclusive<u8>, value: u8| {
             cx.new(|_| {
                 SliderState::new()
@@ -101,20 +97,18 @@ impl WallpaperEditor {
             _subscriptions: subscriptions,
             bounds: None,
         };
-        if let Some(saved) = &editor.saved {
-            editor.load(saved.path.clone(), false, window, cx);
+        if let Some(path) = editor.saved.path.clone() {
+            editor.load(path, false, window, cx);
         }
         editor
     }
 
     fn adjustments(&self, cx: &App) -> WallpaperAdjustments {
         WallpaperAdjustments {
-            follow_colors: self.follows_colors(),
+            follow_colors: self.saved.adjustments.follow_colors,
             blur: self.blur.read(cx).value().end().round() as u8,
             mask: self.mask.read(cx).value().end().round() as u8,
-            interface_opacity: self
-                .opacity_preview
-                .or_else(|| self.saved.as_ref()?.adjustments.interface_opacity),
+            interface_opacity: self.opacity_preview.or(self.saved.adjustments.interface_opacity),
         }
         .normalized()
     }
@@ -127,7 +121,7 @@ impl WallpaperEditor {
         cx: &mut Context<SettingsView>,
     ) {
         let target = self.target(window, cx);
-        let follow_colors = self.follows_colors();
+        let follow_colors = self.saved.adjustments.follow_colors;
         self.error = None;
         self.loading = Some(cx.spawn_in(window, async move |view, cx| {
             let worker_path = path.clone();
@@ -148,9 +142,8 @@ impl WallpaperEditor {
                     Err(message) => view.wallpaper.error = Some(message.into()),
                     Ok(display) => {
                         if selecting {
-                            let next = Wallpaper { path, adjustments: view.wallpaper.adjustments(cx) };
                             if let Err(error) =
-                                view.try_edit_settings(window, cx, |s| s.wallpaper = Some(next))
+                                view.try_edit_settings(window, cx, |s| s.wallpaper.path = Some(path))
                             {
                                 view.wallpaper.error = Some(error);
                                 cx.notify();
@@ -199,13 +192,12 @@ impl WallpaperEditor {
         self.replace_display(None, cx);
     }
 
-    fn follows_colors(&self) -> bool {
-        self.saved.as_ref().is_some_and(|w| w.adjustments.follow_colors)
-    }
-
     fn prepare_colors(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         let Some(frame) = &self.displayed else { return };
-        if !self.follows_colors() || frame.source.colors_ready() || self.extracting.is_some() {
+        if !self.saved.adjustments.follow_colors
+            || frame.source.colors_ready()
+            || self.extracting.is_some()
+        {
             return;
         }
         let source = frame.source.clone();
@@ -261,7 +253,7 @@ impl WallpaperEditor {
     }
 
     pub(super) fn controls(&self, palette: Palette, cx: &Context<SettingsView>) -> Div {
-        let configured = self.saved.is_some();
+        let configured = self.saved.path.is_some();
         let status = if self.loading.is_some() {
             Some("正在加载…")
         } else if let Some(error) = &self.error {
@@ -304,7 +296,7 @@ impl WallpaperEditor {
                         .accessibility_label("移除背景图片")
                         .tooltip("移除背景图片")
                         .on_click(cx.listener(|view, _, window, cx| {
-                            view.edit_settings(window, cx, |s| s.wallpaper = None);
+                            view.edit_settings(window, cx, |s| s.wallpaper.path = None);
                         })),
                 )
             })
@@ -334,7 +326,7 @@ impl WallpaperEditor {
     }
 
     pub(super) fn following(&self) -> bool {
-        self.displayed.is_some() && self.follows_colors()
+        self.displayed.is_some() && self.saved.adjustments.follow_colors
     }
 
     pub(super) fn adjustment_rows(
@@ -366,9 +358,7 @@ impl WallpaperEditor {
         let follow = settings_switch("follow-wallpaper-colors", FOLLOW, values.follow_colors, cx)
             .on_change(cx.listener(|view, &checked, window, cx| {
                 view.edit_settings(window, cx, |settings| {
-                    if let Some(wallpaper) = &mut settings.wallpaper {
-                        wallpaper.adjustments.follow_colors = checked;
-                    }
+                    settings.wallpaper.adjustments.follow_colors = checked;
                 });
                 view.sync_wallpaper(window, cx);
                 window.refresh();
@@ -410,17 +400,10 @@ impl SettingsView {
 
     fn save_adjustments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let adjustments = self.wallpaper.adjustments(cx);
-        let Some(current) = self.settings.wallpaper.as_ref() else {
-            return;
-        };
-        if current.adjustments == adjustments {
+        if self.settings.wallpaper.adjustments == adjustments {
             return;
         }
-        self.edit_settings(window, cx, |s| {
-            if let Some(wallpaper) = &mut s.wallpaper {
-                wallpaper.adjustments = adjustments;
-            }
-        });
+        self.edit_settings(window, cx, |s| s.wallpaper.adjustments = adjustments);
         self.sync_wallpaper(window, cx);
     }
 
@@ -431,14 +414,14 @@ impl SettingsView {
     pub(crate) fn sync_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let saved = &self.settings.wallpaper;
         let editor = &mut self.wallpaper;
-        if editor.saved.as_ref().map(|w| &w.path) != saved.as_ref().map(|w| &w.path) {
+        if editor.saved.path != saved.path {
             editor.clear_images(cx);
             *editor = WallpaperEditor::new(saved.clone(), window, cx);
             window.refresh();
-        } else if let Some(wallpaper) = saved {
-            editor.saved = saved.clone();
+        } else {
+            let values = saved.adjustments;
+            editor.saved.adjustments = values;
             editor.prepare_colors(window, cx);
-            let values = wallpaper.adjustments;
             let current = editor.adjustments(cx);
             if values.blur != current.blur {
                 editor
