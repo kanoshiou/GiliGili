@@ -51,6 +51,7 @@ pub struct VideoRow {
     palette: Palette,
     metadata: String,
     compact: bool,
+    natural_title: bool,
     selection: Option<RowSelection>,
     actions: Option<RowActions>,
 }
@@ -69,6 +70,7 @@ impl VideoRow {
             palette,
             metadata: String::new(),
             compact: false,
+            natural_title: false,
             selection: None,
             actions: None,
         }
@@ -109,6 +111,7 @@ impl VideoRow {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .when(self.natural_title, |text| text.gap(crate::ui::rem(5.)))
                     .child(
                         div()
                             .text_sm()
@@ -117,6 +120,13 @@ impl VideoRow {
                                 self.layout == MediaLayout::Grid && self.palette.has_wallpaper(),
                                 |title| title.text_color(rgb(self.palette.panel_ink())),
                             )
+                            .when(self.layout == MediaLayout::Grid, |title| {
+                                title
+                                    .line_height(crate::ui::rem(super::GRID_TITLE_LINE))
+                                    .when(!self.natural_title, |title| {
+                                        title.h(crate::ui::rem(2. * super::GRID_TITLE_LINE))
+                                    })
+                            })
                             .line_clamp(2)
                             .group_hover(ROW, move |title| title.text_color(accent))
                             .child(title.to_owned()),
@@ -130,6 +140,11 @@ impl VideoRow {
                         )
                     }),
             )
+    }
+
+    pub fn natural_title(mut self) -> Self {
+        self.natural_title = true;
+        self
     }
 
     pub fn compact(mut self, compact: bool) -> Self {

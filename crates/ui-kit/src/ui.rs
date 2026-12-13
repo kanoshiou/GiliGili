@@ -720,7 +720,7 @@ pub fn status(palette: Palette, state: Notice, title: &str, message: Option<&str
     status_panel(palette, icon, rgb(tint).into(), title, message)
 }
 
-fn status_panel(
+pub fn status_panel(
     palette: Palette,
     icon: IconName,
     tint: Hsla,

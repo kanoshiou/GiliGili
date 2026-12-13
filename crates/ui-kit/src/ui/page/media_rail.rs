@@ -1,0 +1,144 @@
+use gpui_kit::{
+    Div, FontWeight, ScrollHandle, Stateful,
+    assets::IconName,
+    component::{
+        Disableable, Icon, Sizable,
+        button::{Button, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    px,
+};
+use ui_core::preferences::Settings;
+use super::{CardGrid, icon_button};
+
+pub struct MediaRail<'a> {
+    grid: CardGrid,
+    scroll: &'a ScrollHandle,
+    count: usize,
+    scale: f32,
+}
+
+impl<'a> MediaRail<'a> {
+    pub const LIMIT: usize = 15;
+    pub fn new(width: f32, settings: &Settings, scroll: &'a ScrollHandle, count: usize) -> Self {
+        let grid = CardGrid::media_rail(width, settings);
+        Self::from_grid(grid, settings.scale(), scroll, count)
+    }
+
+    fn from_grid(grid: CardGrid, scale: f32, scroll: &'a ScrollHandle, count: usize) -> Self {
+        Self { grid, scroll, count, scale }
+    }
+
+    pub fn width(&self) -> f32 {
+        if self.count <= usize::from(self.grid.columns) {
+            return self.grid.width;
+        }
+        let columns = f32::from(self.grid.columns);
+        ((self.grid.width * columns - self.grid.gap) / (columns + 0.18)).max(1.)
+    }
+
+    pub fn gap(&self) -> f32 {
+        self.grid.gap
+    }
+
+    pub fn row(&self) -> Stateful<Div> {
+        div()
+            .id("media-row")
+            .w_full()
+            .flex()
+            .gap_x(px(self.grid.gap))
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(self.scroll)
+    }
+
+    pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
+        let mut actions = actions.flex().items_center().gap_1();
+        let columns = usize::from(self.grid.columns);
+        if self.count > columns {
+            let stride = self.width() + self.grid.gap;
+            let step = px(stride * columns as f32);
+            let end =
+                px(stride * self.count as f32 - (self.grid.width + self.grid.gap) * columns as f32);
+            let offset = -self.scroll.offset().x;
+            for (id, icon, tooltip, delta, disabled) in [
+                ("previous", IconName::ChevronLeft, "上一页", step, offset <= px(0.5)),
+                ("next", IconName::ChevronRight, "下一页", -step, end - offset <= px(0.5)),
+            ] {
+                let scroll = self.scroll.clone();
+                actions = actions.child(icon_button(id, icon, tooltip).disabled(disabled).on_click(
+                    move |_, window, _| {
+                        crate::ui::browse::scroll_by(&scroll, delta, window);
+                    },
+                ));
+            }
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                actions.child(
+                    more.ghost()
+                        .small()
+                        .child(Icon::new(IconName::ChevronRight).size(px(12. * self.scale))),
+                ),
+            )
+    }
+}
+
+pub fn media_card(
+    id: impl Into<gpui_kit::ElementId>,
+    title: &str,
+    subtitle: String,
+    cover: Div,
+    width: f32,
+    palette: super::Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(width))
+        .flex_none()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .aspect_ratio(16. / 9.)
+                .child(div().absolute().inset_0().child(cover)),
+        )
+        .child(
+            div()
+                .text_sm()
+                .font_weight(palette.title_weight())
+                .truncate()
+                .child(title.to_owned()),
+        )
+        .child(crate::ui::caption(palette).text_xs().truncate().child(subtitle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rails_show_a_hint_of_the_next_card_only_when_scrollable() {
+        let scroll = ScrollHandle::new();
+        for (width, columns) in [(340., 1), (650., 2), (1574., 5)] {
+            let grid = CardGrid::fit(width, 16., columns);
+            let count = usize::from(columns);
+            let full = MediaRail::from_grid(grid, 1., &scroll, count);
+            assert_eq!(full.width(), grid.width);
+            let long = MediaRail::from_grid(grid, 1., &scroll, count + 1);
+            let peek = width - f32::from(columns) * (long.width() + long.gap());
+            assert!((0.15..=0.20).contains(&(peek / long.width())));
+        }
+    }
+}

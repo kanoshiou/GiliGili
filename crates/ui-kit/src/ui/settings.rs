@@ -21,6 +21,7 @@ use ui_core::{actions::OpenSettings, navigation::SettingsSection};
 
 use super::Palette;
 
+pub const READING_WIDTH: f32 = 720.;
 pub const SECTION_GAP: Rems = rems(28. / 14.);
 pub const SECTION_PADDING: f32 = 16.;
 pub const LABEL_SIZE: Rems = rems(13. / 14.);

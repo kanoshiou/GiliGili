@@ -66,7 +66,7 @@ use ui_core::{
 use ui_kit::ui::{
     self, Palette,
     page::{PAGE_INSET as INSET, content_width},
-    settings::{SECTION_GAP, SECTION_PADDING, SettingRow, hint, section},
+    settings::{READING_WIDTH, SECTION_GAP, SECTION_PADDING, SettingRow, hint, section},
     theme::InterfaceFonts,
 };
 
@@ -88,7 +88,6 @@ const RESTART: &str = "下次启动生效";
 const OPEN_WITH_TITLE: &str = "添加到视频文件的打开方式";
 #[cfg(windows)]
 const DEFAULT_APPS_TITLE: &str = "默认应用";
-const READING_WIDTH: f32 = 720.;
 
 type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 

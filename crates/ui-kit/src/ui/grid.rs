@@ -36,9 +36,15 @@ impl CardGrid {
         GridFit::new(settings.list_card_width, settings).layout(width, None)
     }
 
+    pub fn media_rail(width: f32, settings: &Settings) -> Self {
+        let minimum = settings.home_card_width.saturating_mul(4) / 5;
+        let grid = GridFit::new(minimum, settings).layout(width, None);
+        Self::fit(width, grid.gap, grid.columns.min(7))
+    }
+
     pub fn library(width: f32, settings: &Settings) -> Self {
         let grid = Self::browse(width, settings);
-        Self::fit(width, grid.gap, grid.columns.min(4))
+        Self::fit(width, grid.gap, grid.columns.min(5))
     }
 
     pub fn fit(width: f32, gap: f32, columns: u16) -> Self {
@@ -93,8 +99,22 @@ impl CardGrid {
         cx: &gpui_kit::Context<V>,
         item: F,
     ) -> impl IntoElement + use<V, F> {
+        self.items_with_row_gap(count, height, px(self.gap), cx, item)
+    }
+
+    pub fn items_with_row_gap<
+        V: 'static,
+        F: Fn(&mut V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
+    >(
+        self,
+        count: usize,
+        height: Pixels,
+        row_gap: Pixels,
+        cx: &gpui_kit::Context<V>,
+        item: F,
+    ) -> impl IntoElement + use<V, F> {
         let owner = cx.weak_entity();
-        self.uniform_rows(count, height, px(self.gap), move |rows, _, cx| {
+        self.uniform_rows(count, height, row_gap, move |rows, _, cx| {
             if rows.is_empty() {
                 return Vec::new();
             }

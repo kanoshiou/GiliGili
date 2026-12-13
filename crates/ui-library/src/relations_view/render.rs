@@ -29,7 +29,7 @@ use ui_kit::{
         self,
         page::{
             PaginationTrigger, RowActions, empty_state, icon_button, interactive_row,
-            on_list_near_bottom, profile_metric,
+            on_list_near_bottom, banner_metric,
         },
     },
 };
@@ -132,6 +132,8 @@ impl RelationsView {
         &self,
         entity: &Entity<Self>,
         window: &Window,
+        scale: f32,
+        cx: &gpui_kit::App,
     ) -> impl Iterator<Item = Button> {
         [
             (Panel::Following, "space-followings", "关注", self.counts.0),
@@ -140,8 +142,8 @@ impl RelationsView {
         ]
         .into_iter()
         .filter(|(panel, _, _, _)| *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own()))
-        .map(|(panel, id, label, count)| {
-            profile_metric(id, label, count, self.panel == Some(panel), self.palette)
+        .map(move |(panel, id, label, count)| {
+            banner_metric(id, label, count, scale, cx)
                 .disabled(self.editing)
                 .on_click(window.listener_for(entity, move |view, _, _, cx| {
                     view.select_panel(panel, cx);

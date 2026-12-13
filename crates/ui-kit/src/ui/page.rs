@@ -1,5 +1,7 @@
 mod batch;
 mod video_row;
+mod media_rail;
+pub use media_rail::{MediaRail, media_card};
 
 pub use batch::{BatchBar, batch_action, batch_done, batch_remove};
 pub use video_row::{RowSelection, VideoRow};
@@ -118,16 +120,19 @@ pub struct LibraryToolbar {
 }
 
 impl LibraryToolbar {
-    pub fn without_title(self, palette: Palette, batch: Option<BatchBar>) -> Div {
-        let controls = toolbar()
-            .min_w_0()
-            .ml_auto()
-            .justify_end()
-            .children(self.search.map(|input| Styled::h(input, CONTROL_HEIGHT)))
-            .children(self.primary)
-            .children(self.view)
-            .children(self.batch)
-            .children(self.more);
+    fn controls(self) -> impl Iterator<Item = AnyElement> {
+        self.search
+            .into_iter()
+            .map(|input| Styled::h(input, CONTROL_HEIGHT).into_any_element())
+            .chain(self.primary)
+            .chain(self.view)
+            .chain(self.batch.map(IntoElement::into_any_element))
+            .chain(self.more)
+    }
+
+    pub fn without_title(mut self, palette: Palette, batch: Option<BatchBar>) -> Div {
+        let filters = self.filters.take();
+        let controls = toolbar().min_w_0().ml_auto().justify_end().children(self.controls());
         div()
             .flex_none()
             .flex()
@@ -138,7 +143,7 @@ impl LibraryToolbar {
                     .min_h_11()
                     .pb_2()
                     .when(batch.is_none(), |row| row.border_b_1().border_color(palette.panel_border()))
-                    .children(self.filters)
+                    .children(filters)
                     .child(controls),
             )
             .children(batch)
@@ -163,18 +168,10 @@ impl PageHeader {
         self
     }
 
-    pub fn library_toolbar(mut self, toolbar: LibraryToolbar) -> Self {
+    pub fn library_toolbar(mut self, mut toolbar: LibraryToolbar) -> Self {
         self.show_divider = true;
-        self.tools.extend(toolbar.filters);
-        self.tools.extend(toolbar.view);
-        self.tools.extend(
-            toolbar
-                .search
-                .map(|input| Styled::h(input, CONTROL_HEIGHT).into_any_element()),
-        );
-        self.tools.extend(toolbar.primary);
-        self.tools.extend(toolbar.batch.map(IntoElement::into_any_element));
-        self.tools.extend(toolbar.more);
+        self.tools.extend(toolbar.filters.take());
+        self.tools.extend(toolbar.controls());
         self
     }
 
@@ -360,7 +357,7 @@ impl RenderOnce for PageHeader {
             .gap_2()
             .child(first)
             .when(self.show_divider && !secondary && !has_batch, |header| {
-                header.pb_2().border_b_1().border_color(border)
+                header.pb_3().border_b_1().border_color(rgb(self.palette.ink).opacity(0.18))
             })
             .when(secondary, |header| {
                 header.child(
@@ -435,10 +432,12 @@ pub fn primary_cta(id: &'static str, palette: Palette, cx: &App) -> Button {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MediaLayout {
-    #[default]
     List,
+    #[default]
     Grid,
 }
+
+const GRID_TITLE_LINE: f32 = 22.;
 
 impl MediaLayout {
     pub fn switch<V: 'static>(
@@ -484,13 +483,18 @@ impl MediaLayout {
         let scale = settings.scale();
         match self {
             Self::List => {
-                (CardGrid::fit(width, 0., 1), super::MediaRow::new(width / scale, scale).height)
+                let grid = if width > 1100. * scale {
+                    CardGrid::fit(width, 12. * scale, 2)
+                } else {
+                    CardGrid::fit(width, 0., 1)
+                };
+                (grid, super::MediaRow::new(grid.width / scale, scale).height)
             }
             Self::Grid => {
                 let grid = CardGrid::library(width, settings);
                 let padding = 16. * scale + 2.;
                 let cover = (grid.width - padding).max(0.) * 9. / 16.;
-                let title = 44. * scale;
+                let title = 2. * GRID_TITLE_LINE * scale;
                 let metadata = if separate_metadata { 36. } else { 18. } * scale;
                 let gaps = if separate_metadata { 16. } else { 12. } * scale;
                 (grid, px((cover + padding + title + metadata + gaps).ceil()))
@@ -690,29 +694,62 @@ pub fn profile_metric(
     id: &'static str,
     label: &'static str,
     count: Option<u64>,
-    selected: bool,
     palette: Palette,
 ) -> Button {
-    Button::new(id)
+    metric_button(id, label, count)
         .ghost()
         .small()
         .compact()
+        .when_some(count, |button, count| {
+            button.child(div().font_weight(FontWeight::SEMIBOLD).child(super::abbreviated_count(count)))
+        })
+        .child(div().text_color(rgb(palette.muted)).child(label))
+}
+
+pub fn banner_button_colors(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .foreground(white())
+        .hover(white().opacity(0.12))
+        .active(white().opacity(0.2))
+}
+
+pub fn banner_metric(
+    id: &'static str,
+    label: &'static str,
+    count: Option<u64>,
+    scale: f32,
+    cx: &App,
+) -> Button {
+    metric_button(id, label, count)
+        .custom(banner_button_colors(cx))
+        .h(px(50. * scale))
+        .min_w(px(54. * scale))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .when_some(count, |column, count| {
+                    column.child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(super::abbreviated_count(count)),
+                    )
+                })
+                .child(div().text_xs().child(label)),
+        )
+}
+
+fn metric_button(id: &'static str, label: &'static str, count: Option<u64>) -> Button {
+    Button::new(id)
         .px_1()
-        .selected(selected)
         .accessibility_label(count.map_or_else(
             || label.to_owned(),
             |count| format!("{label} {}", super::grouped_count(count)),
         ))
         .when_some(count, |button, count| {
-            button
-                .tooltip(format!("{label} {}", super::grouped_count(count)))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(super::abbreviated_count(count)),
-                )
+            button.tooltip(format!("{label} {}", super::grouped_count(count)))
         })
-        .child(div().text_color(rgb(palette.muted)).child(label))
 }
 
 pub fn underline_tabs(id: impl Into<ElementId>) -> Tabs {
@@ -1056,6 +1093,85 @@ mod tests {
     use super::*;
     use gpui_kit::{ListAlignment, ListState, TestAppContext, TestDispatcher, list, point, size};
     use std::cell::Cell;
+
+    #[test]
+    fn scrolling_a_virtual_library_grid_triggers_append_only_near_the_end() {
+        struct Feed {
+            scroll: ScrollHandle,
+            count: usize,
+            appends: Rc<Cell<usize>>,
+        }
+        impl Render for Feed {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let grid = CardGrid::fit(400., 0., 4);
+                let cards = grid.items_with_row_gap(self.count, px(200.), px(30.), cx, |_, _, _| {
+                    Some(div().into_any_element())
+                });
+                let appends = self.appends.clone();
+                let body = on_list_near_bottom(
+                    div().child(div().child(cards)),
+                    PaginationTrigger::HalfViewportBeforeBottom,
+                    px(0.),
+                    move |_| appends.set(appends.get() + 1),
+                );
+                div()
+                    .id("library-test")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(body)
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        let appends = Rc::new(Cell::new(0));
+        let scroll = ScrollHandle::new();
+        let feed = cx.update(|_, cx| {
+            cx.new(|_| Feed {
+                scroll: scroll.clone(),
+                count: 20,
+                appends: appends.clone(),
+            })
+        });
+        for (count, offset, calls) in [
+            (20, 0., 0),
+            (20, 500., 0),
+            (20, 550., 1),
+            (40, 550., 1),
+            (40, 1650., 1),
+            (40, 1700., 2),
+        ] {
+            cx.update(|_, cx| {
+                feed.update(cx, |view, cx| {
+                    view.count = count;
+                    scroll.set_offset(point(px(0.), px(-offset)));
+                    cx.notify();
+                })
+            });
+            cx.draw(point(px(0.), px(0.)), size(px(400.), px(400.)), |_, _| {
+                feed.clone().into_any_element()
+            });
+            assert_eq!(appends.get(), calls, "count={count} offset={offset}");
+        }
+    }
+
+    #[test]
+    fn media_grids_and_compact_lists_follow_available_width_and_scale() {
+        let mut settings = Settings::default();
+        assert!(MediaLayout::default() == MediaLayout::Grid);
+        for scale in [100, 125, 150] {
+            settings.scale = scale;
+            let layout =
+                |layout: MediaLayout, width| layout.row_grid(width * settings.scale(), &settings).0;
+            assert_eq!(layout(MediaLayout::Grid, 500.).columns, 2);
+            assert_eq!(layout(MediaLayout::Grid, 1050.).columns, 4);
+            assert_eq!(layout(MediaLayout::Grid, 1600.).columns, 5);
+            assert_eq!(layout(MediaLayout::List, 1100.).columns, 1);
+            let wide = layout(MediaLayout::List, 1150.);
+            assert_eq!(wide.columns, 2);
+            assert_eq!(wide.width * 2. + wide.gap, 1150. * settings.scale());
+        }
+    }
 
     #[test]
     fn progress_labels_match_across_library_lists() {
