@@ -6,14 +6,13 @@ use gpui_kit::{
     canvas, div, fill, point, prelude::*, px, size,
 };
 
-use super::{HOVER_HEIGHT, HoverActions, Placement, State};
+use super::{HOVER_HEIGHT, HoverActions, State};
 
 const HOVER_GAP: Pixels = px(6.);
 
 #[derive(Clone, Copy)]
 pub(super) struct Hover {
     pub(super) id: NonZeroU64,
-    pub(super) placement: Placement,
     text: Bounds<Pixels>,
     anchor: Point<Pixels>,
 }
@@ -56,7 +55,6 @@ impl Hover {
 
 struct Drawn {
     id: Option<NonZeroU64>,
-    placement: Placement,
     bounds: Bounds<Pixels>,
     sprites: Range<usize>,
 }
@@ -105,7 +103,6 @@ impl Interaction {
     pub(super) fn record(
         &mut self,
         id: Option<NonZeroU64>,
-        placement: Placement,
         window: &mut Window,
         paint: impl FnOnce(&mut Window),
     ) {
@@ -119,7 +116,7 @@ impl Interaction {
         window.with_sprite_bounds(&mut self.sprites, paint);
         let sprites = first..self.sprites.len();
         if let Some(bounds) = self.sprites[sprites.clone()].iter().copied().reduce(|a, b| a.union(&b)) {
-            self.drawn.push(Drawn { id, placement, bounds, sprites });
+            self.drawn.push(Drawn { id, bounds, sprites });
         }
     }
 
@@ -129,12 +126,7 @@ impl Interaction {
             .iter()
             .rev()
             .find(|item| item.contains(position, &self.sprites, px(0.)))?;
-        Some(Hover {
-            id: item.id?,
-            placement: item.placement,
-            text: item.bounds,
-            anchor: position,
-        })
+        Some(Hover { id: item.id?, text: item.bounds, anchor: position })
     }
 
     pub(super) fn finish_frame(
