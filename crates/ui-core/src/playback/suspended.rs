@@ -6,6 +6,7 @@ use std::{
 use app_core::accounts::Purpose;
 use gpui_kit::{App, EntityId, Global, Task, WindowId};
 
+use crate::services::MemoryPressure;
 use crate::{accounts::AccountChanges, incognito::Incognito, navigation::VisitKey, watch_sync};
 
 const RETENTION: Duration = Duration::from_secs(28);
@@ -38,9 +39,7 @@ pub trait SuspendedVisit: Any {
 pub struct SuspendedPlayback {
     entry: Option<Entry>,
     reclaim_images: fn(VisitKey, &mut App),
-    pressured: bool,
-    #[cfg(target_os = "macos")]
-    _pressure_monitor: Task<()>,
+    _pressure: gpui_kit::Subscription,
 }
 
 struct Entry {
@@ -65,32 +64,16 @@ impl Entry {
 
 impl SuspendedPlayback {
     pub fn init(reclaim_images: fn(VisitKey, &mut App), cx: &mut App) {
-        #[cfg(target_os = "macos")]
-        let pressure_monitor = cx.spawn(async move |cx| {
-            use platform::memory_pressure::{Monitor, Pressure};
-
-            let monitor = Monitor::start();
-            while let Ok(pressure) = monitor.recv().await {
-                let _ = cx.update(|cx| {
-                    let pressured = pressure == Pressure::Elevated;
-                    cx.global_mut::<Self>().pressured = pressured;
-                    if pressured {
-                        Self::release_if(true, |_| true, cx);
-                    }
-                });
+        let pressure = cx.observe_global::<MemoryPressure>(|cx| {
+            if MemoryPressure::elevated(cx) {
+                Self::release_if(true, |_| true, cx);
             }
         });
-        cx.set_global(Self {
-            entry: None,
-            reclaim_images,
-            pressured: false,
-            #[cfg(target_os = "macos")]
-            _pressure_monitor: pressure_monitor,
-        });
+        cx.set_global(Self { entry: None, reclaim_images, _pressure: pressure });
     }
 
     pub fn can_retain(cx: &App) -> bool {
-        cx.try_global::<Self>().is_none_or(|state| !state.pressured)
+        !MemoryPressure::elevated(cx)
     }
 
     pub fn has_entry(cx: &App) -> bool {

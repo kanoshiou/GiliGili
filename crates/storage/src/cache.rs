@@ -13,12 +13,12 @@ use app_core::{
     cache::{CacheStats, Key, Kind, ResponseCache},
     network::NetworkPrefs,
 };
-use indexmap::IndexMap;
 
 use self::disk::{Disk, Record};
 pub(crate) use self::disk::{remove_directory, size as directory_size};
 
 const MAX_HOT_BYTES: u64 = 64 * 1024 * 1024;
+const ACCESS_BATCH: usize = 32;
 const MAX_HOT_ENTRIES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -46,7 +46,7 @@ struct State {
     entries: HashMap<Slot, Entry>,
     recency: BTreeMap<u64, Slot>,
     expirations: BTreeSet<(SystemTime, Slot)>,
-    hot: IndexMap<Slot, Arc<[u8]>>,
+    hot: BTreeMap<u64, Arc<[u8]>>,
     disk: Option<Disk>,
     disk_path: Option<PathBuf>,
     pending_accesses: HashMap<Key, u64>,
@@ -63,7 +63,7 @@ impl State {
             entries: HashMap::new(),
             recency: BTreeMap::new(),
             expirations: BTreeSet::new(),
-            hot: IndexMap::new(),
+            hot: BTreeMap::new(),
             disk: None,
             disk_path: None,
             pending_accesses: HashMap::new(),
@@ -85,7 +85,8 @@ impl State {
         let pending = self
             .hot
             .iter()
-            .filter_map(|(&slot, bytes)| {
+            .filter_map(|(&accessed, bytes)| {
+                let slot = self.recency[&accessed];
                 let Slot::Public(key) = slot else { return None };
                 if key.kind != Kind::Image {
                     return None;
@@ -109,7 +110,7 @@ impl State {
             while self.total_bytes() > self.stats.max_bytes && self.evict_hot() {}
         }
         for (key, bytes, expires) in pending {
-            self.store(self.generation, key, &bytes, expires);
+            self.store(self.generation, key, bytes, expires);
         }
         self.trim();
     }
@@ -152,7 +153,7 @@ impl State {
         let entry = self.entries.remove(&slot)?;
         self.recency.remove(&entry.accessed);
         self.expirations.remove(&(entry.expires, slot));
-        self.drop_hot(slot);
+        self.drop_hot(entry.accessed);
         *self.kind_bytes(slot.key().kind) -= entry.size;
         if entry.on_disk {
             self.stats.disk_bytes -= entry.size;
@@ -170,18 +171,19 @@ impl State {
         }
     }
 
-    fn drop_hot(&mut self, slot: Slot) {
-        if let Some(bytes) = self.hot.shift_remove(&slot) {
+    fn drop_hot(&mut self, accessed: u64) {
+        if let Some(bytes) = self.hot.remove(&accessed) {
             self.stats.memory_bytes -= bytes.len() as u64;
         }
     }
 
     fn evict_hot(&mut self) -> bool {
-        let Some((&slot, _)) = self.hot.first() else {
+        let Some((&accessed, _)) = self.hot.first_key_value() else {
             return false;
         };
-        if self.entries.get(&slot).is_some_and(|entry| entry.on_disk) {
-            self.drop_hot(slot);
+        let slot = self.recency[&accessed];
+        if self.entries[&slot].on_disk {
+            self.drop_hot(accessed);
         } else {
             self.take(slot);
         }
@@ -198,17 +200,23 @@ impl State {
             && self.evict_hot()
         {}
         self.stats.memory_bytes += size;
-        self.hot.insert(slot, bytes);
+        self.hot.insert(self.entries[&slot].accessed, bytes);
     }
 
     fn touch(&mut self, slot: Slot) {
         let accessed = self.next_access();
         if let Some(entry) = self.entries.get_mut(&slot) {
+            if let Some(bytes) = self.hot.remove(&entry.accessed) {
+                self.hot.insert(accessed, bytes);
+            }
             self.recency.remove(&entry.accessed);
             entry.accessed = accessed;
             self.recency.insert(accessed, slot);
             if entry.on_disk {
                 self.pending_accesses.insert(slot.key(), accessed);
+                if self.pending_accesses.len() >= ACCESS_BATCH {
+                    self.flush_accesses();
+                }
             }
         }
     }
@@ -264,7 +272,7 @@ impl State {
             if !entry.on_disk {
                 continue;
             }
-            if self.hot.contains_key(&slot) {
+            if self.hot.contains_key(&entry.accessed) {
                 entry.on_disk = false;
             } else {
                 cold.push(slot);
@@ -320,9 +328,8 @@ impl State {
             self.remove(slot);
             return None;
         }
-        if let Some((index, _, bytes)) = self.hot.get_full(&slot) {
+        if let Some(bytes) = self.hot.get(&entry.accessed) {
             let bytes = Arc::clone(bytes);
-            self.hot.move_index(index, self.hot.len() - 1);
             self.touch(slot);
             return Some(bytes);
         }
@@ -339,13 +346,12 @@ impl State {
                 return None;
             }
         };
-        self.touch(slot);
         self.add_hot(slot, Arc::clone(&bytes));
-        self.flush_accesses();
+        self.touch(slot);
         Some(bytes)
     }
 
-    fn store(&mut self, generation: u64, key: Key, bytes: &[u8], expires: SystemTime) {
+    fn store(&mut self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime) {
         let size = bytes.len() as u64;
         let now = SystemTime::now();
         if generation != self.generation || size == 0 || size > self.stats.max_bytes || expires <= now {
@@ -369,7 +375,7 @@ impl State {
         let mut on_disk = false;
         if can_persist && let Some(disk) = &self.disk {
             let record = Record { key, size, expires, last_accessed: accessed };
-            match disk.put(&record, bytes) {
+            match disk.put(&record, &bytes) {
                 Ok(()) => on_disk = true,
                 Err(error) => self.disk_failed("写入", error),
             }
@@ -377,11 +383,8 @@ impl State {
         if size <= hot_limit || on_disk {
             self.insert(slot, size, expires, accessed, on_disk);
             if size <= hot_limit {
-                self.add_hot(slot, Arc::from(bytes));
+                self.add_hot(slot, bytes);
             }
-        }
-        if can_persist {
-            self.flush_accesses();
         }
     }
 }
@@ -497,7 +500,7 @@ impl ResponseCache for Cache {
         (state.generation, state.lookup(key, SystemTime::now()))
     }
 
-    fn store(&self, generation: u64, key: Key, bytes: &[u8], expires: SystemTime) {
+    fn store(&self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime) {
         self.lock().store(generation, key, bytes, expires);
     }
 }
@@ -527,7 +530,7 @@ impl ResponseCache for MemoryCache {
         self.0.lookup(key)
     }
 
-    fn store(&self, generation: u64, key: Key, bytes: &[u8], expires: SystemTime) {
+    fn store(&self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime) {
         self.0.store(generation, key, bytes, expires);
     }
 }
@@ -557,7 +560,7 @@ impl ResponseCache for PersistentCache {
         self.0.lookup(key)
     }
 
-    fn store(&self, generation: u64, key: Key, bytes: &[u8], expires: SystemTime) {
+    fn store(&self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime) {
         self.0.store(generation, key, bytes, expires);
     }
 }
@@ -592,11 +595,44 @@ mod tests {
     }
 
     fn store(cache: &dyn ResponseCache, key: Key, bytes: &[u8]) {
-        cache.store(cache.generation(), key, bytes, expiry());
+        cache.store(cache.generation(), key, Arc::from(bytes), expiry());
     }
 
     fn blob(cache: &PersistentCache, key: Key) -> std::path::PathBuf {
         cache.0.lock().disk.as_ref().unwrap().path(key)
+    }
+
+    #[test]
+    fn hot_hits_share_the_response_and_update_eviction_order() {
+        let cache = MemoryCache::new(8);
+        let bytes = Arc::<[u8]>::from(b"abcd".as_slice());
+        cache.store(cache.generation(), image(1), bytes.clone(), expiry());
+        store(&cache, image(2), b"efgh");
+        assert!(Arc::ptr_eq(&cache.lookup(image(1)).1.unwrap(), &bytes));
+        store(&cache, image(3), b"ijkl");
+        assert!(cache.lookup(image(2)).1.is_none());
+        assert!(Arc::ptr_eq(&cache.lookup(image(1)).1.unwrap(), &bytes));
+    }
+
+    #[test]
+    fn disk_reads_batch_distinct_accesses_and_flush_the_tail_on_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PersistentCache::open(dir.path(), 128).unwrap();
+        for id in 0..ACCESS_BATCH as u8 {
+            store(&cache, image(id), b"x");
+        }
+        drop(cache);
+        let cache = PersistentCache::open(dir.path(), 128).unwrap();
+        for id in 0..ACCESS_BATCH as u8 {
+            assert!(cache.lookup(image(id)).1.is_some());
+            assert_eq!(cache.0.lock().pending_accesses.len(), (id as usize + 1) % ACCESS_BATCH);
+        }
+        cache.lookup(image(0));
+        cache.lookup(image(0));
+        assert_eq!(cache.0.lock().pending_accesses.len(), 1);
+        drop(cache);
+        let cache = PersistentCache::open(dir.path(), 1).unwrap();
+        assert!(cache.lookup(image(0)).1.is_some());
     }
 
     #[test]
@@ -649,10 +685,15 @@ mod tests {
         let cache = PersistentCache::open(dir.path(), 32).unwrap();
         let expired = blob(&cache, image(1));
         let expires = expiry();
-        cache.store(cache.generation(), image(1), b"picture", expires);
+        cache.store(cache.generation(), image(1), Arc::from(b"picture".as_slice()), expires);
         assert!(cache.0.lock().lookup(image(1), expires).is_none());
         assert!(!expired.exists());
-        cache.store(cache.generation(), image(2), b"expired", SystemTime::UNIX_EPOCH);
+        cache.store(
+            cache.generation(),
+            image(2),
+            Arc::from(b"expired".as_slice()),
+            SystemTime::UNIX_EPOCH,
+        );
         assert_eq!(cache.stats().disk_bytes, 0);
         assert_eq!(cache.stats().memory_bytes, 0);
     }
@@ -716,7 +757,7 @@ mod tests {
                 assert!(hit.is_none());
                 ready.wait();
                 cleared.wait();
-                cache.store(generation, image(1), b"stale", expiry());
+                cache.store(generation, image(1), Arc::from(b"stale".as_slice()), expiry());
             });
             ready.wait();
             cache.clear();
@@ -784,7 +825,7 @@ mod tests {
             }
         );
         cache.set_max_bytes(32);
-        cache.store(stale, image(1), b"stale", expiry());
+        cache.store(stale, image(1), Arc::from(b"stale".as_slice()), expiry());
         assert!(cache.lookup(image(1)).1.is_none());
         store(&cache, image(1), b"fresh");
         assert!(path.is_file());
@@ -798,7 +839,7 @@ mod tests {
         let public_request = cache.generation();
         cache.set_persist_enabled(false);
         assert!(cache.lookup(image(1)).1.is_none());
-        cache.store(public_request, image(3), b"stale", expiry());
+        cache.store(public_request, image(3), Arc::from(b"stale".as_slice()), expiry());
         assert!(cache.lookup(image(3)).1.is_none());
         let private_request = cache.generation();
         store(&cache, image(1), b"private");
@@ -809,7 +850,7 @@ mod tests {
         assert!(!blob(&cache, image(2)).exists());
 
         cache.set_persist_enabled(true);
-        cache.store(private_request, image(2), b"late private", expiry());
+        cache.store(private_request, image(2), Arc::from(b"late private".as_slice()), expiry());
         assert!(cache.lookup(image(2)).1.is_none());
         assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"public".as_slice()));
         drop(cache);
@@ -873,7 +914,7 @@ mod tests {
             .is_err()
         );
 
-        cache.store(generation, network(), b"stale", expiry());
+        cache.store(generation, network(), Arc::from(b"stale".as_slice()), expiry());
         assert_eq!(cache.stats().memory_bytes, 0);
         assert!(cache.lookup(image(1)).1.is_none());
         assert!(cache.lookup(network()).1.is_none());

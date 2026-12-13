@@ -6,7 +6,6 @@ use gpui_kit::{
     size,
 };
 use image::{ImageReader, Limits, imageops::FilterType};
-use smallvec::smallvec;
 use url::Url;
 
 pub struct SpritePreview {
@@ -113,7 +112,7 @@ fn sprite(
     .size_full()
 }
 
-fn decode_sheet(bytes: Vec<u8>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
+fn decode_sheet(bytes: Arc<[u8]>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
     let width = grid.columns * grid.width;
     let height = grid.rows * grid.height;
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
@@ -130,11 +129,12 @@ fn decode_sheet(bytes: Vec<u8>, grid: SpriteGrid) -> Option<Arc<RenderImage>> {
     let scale = 1_f32.min(160. / grid.width as f32).min(100. / grid.height as f32);
     let width = ((grid.width as f32 * scale).round() as u32).max(1) * grid.columns;
     let height = ((grid.height as f32 * scale).round() as u32).max(1) * grid.rows;
-    let mut picture = image.resize_exact(width, height, FilterType::Triangle).into_rgba8();
-    for pixel in picture.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(picture)])))
+    let picture = if (width, height) == (image.width(), image.height()) {
+        image
+    } else {
+        image.resize_exact(width, height, FilterType::Triangle)
+    };
+    Some(super::render_cover(picture))
 }
 
 #[cfg(test)]
@@ -147,8 +147,9 @@ mod tests {
         let pixels = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
         pixels.write_to(&mut data, image::ImageFormat::Png).unwrap();
         let grid = SpriteGrid { columns: 2, rows: 1, width: 1, height: 1 };
-        assert!(decode_sheet(data.get_ref().clone(), SpriteGrid { columns: 3, ..grid }).is_none());
-        let sheet = decode_sheet(data.into_inner(), grid).unwrap();
+        let bytes: Arc<[u8]> = data.into_inner().into();
+        assert!(decode_sheet(bytes.clone(), SpriteGrid { columns: 3, ..grid }).is_none());
+        let sheet = decode_sheet(bytes, grid).unwrap();
         assert_eq!(sheet.as_bytes(0).unwrap(), &[0, 0, 255, 255, 255, 0, 0, 255]);
     }
 }

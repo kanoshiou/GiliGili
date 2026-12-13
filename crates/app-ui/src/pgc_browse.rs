@@ -379,6 +379,7 @@ impl CardRequest {
 
 #[derive(Clone, Copy)]
 struct PgcCardStyle {
+    size: app_core::CoverSize,
     kind: BrowseKind,
     scale: f32,
     layout: BrowseCardLayout,
@@ -451,6 +452,7 @@ struct RevealedPoster {
 
 fn reveal_posters<'a>(
     reveal: &mut RevealFrame<'_>,
+    size: app_core::CoverSize,
     indices: Range<usize>,
     urls: impl Iterator<Item = Option<&'a str>>,
     window: &mut Window,
@@ -459,7 +461,9 @@ fn reveal_posters<'a>(
     if !indices.clone().any(|index| reveal.tracks(index)) {
         return None;
     }
-    let images: Vec<_> = urls.map(|url| url.map(|url| ui::load_cover(url, window, cx))).collect();
+    let images: Vec<_> = urls
+        .map(|url| url.map(|url| ui::load_sized_cover(url, size, window, cx)))
+        .collect();
     let indices: Vec<_> = indices.collect();
     reveal.row(&indices, images.iter().map(|image| image.as_ref().map(Option::is_some)));
     Some(
@@ -479,7 +483,8 @@ impl PgcCardStyle {
     fn new(kind: BrowseKind, grid: CardGrid, scale: f32, window: &Window) -> Self {
         let cover = grid.width * 4. / 3.;
         let layout = BrowseCardLayout::compact_poster(cover, scale, window);
-        Self { kind, scale, layout }
+        let size = ui::cover_size(px(grid.width), layout.cover, window.scale_factor());
+        Self { kind, scale, layout, size }
     }
 
     fn radius(self) -> Pixels {
@@ -491,7 +496,7 @@ impl PgcCardStyle {
             Some(RevealedPoster { image, opacity }) => {
                 ui::present_cover(image, opacity, ObjectFit::Cover, self.radius(), cx)
             }
-            None => ui::cover_with_radius(url, ObjectFit::Cover, self.radius()),
+            None => ui::sized_cover_with_radius(url, self.size, self.radius()),
         }
     }
 
@@ -1595,6 +1600,7 @@ impl MainView {
                             if rows.cover_visible(indices.start / columns, style.layout.cover) {
                                 reveal_posters(
                                     &mut reveal,
+                                    style.size,
                                     indices.clone(),
                                     indices
                                         .clone()
@@ -1724,7 +1730,7 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Button {
-        let PgcCardStyle { kind, scale, layout } = style;
+        let PgcCardStyle { kind, scale, layout, .. } = style;
         let card = preview.card();
         let compact = matches!(preview, PgcCardPreview::Following(_, FollowCardPresentation::Compact));
         let (followed, details) = match preview {

@@ -10,7 +10,7 @@ use smallvec::SmallVec;
 use super::{CoverImage, CoverSource, CoverVariant, image_cache::ImageCache};
 
 const MAX_SOURCE_EDGE: u32 = 2048;
-const MAX_EDGE: u32 = 128;
+const MAX_EDGE: std::num::NonZeroU16 = std::num::NonZeroU16::new(128).unwrap();
 const MAX_FRAMES: usize = 100;
 const MAX_DECODED_BYTES: usize = 4 * 1024 * 1024;
 const MIN_DELAY: Duration = Duration::from_millis(20);
@@ -53,11 +53,8 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 }
 
 fn fit(image: DynamicImage) -> DynamicImage {
-    if image.width().max(image.height()) > MAX_EDGE {
-        image.thumbnail(MAX_EDGE, MAX_EDGE)
-    } else {
-        image
-    }
+    let size = app_core::CoverSize { width: MAX_EDGE, height: MAX_EDGE };
+    super::raster::resize(image, size, super::raster::Fit::Inside)
 }
 
 fn animated<'a>(decoder: impl AnimationDecoder<'a>) -> Option<Arc<RenderImage>> {

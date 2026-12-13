@@ -21,7 +21,7 @@ use gpui_kit::{
     px, quad, rgb, size, transparent_black,
 };
 
-use super::{INLINE_OBJECT, Palette, inline_text, load_original_image};
+use super::{INLINE_OBJECT, Palette, inline_text, load_contained_image};
 
 const CLICK_SLOP: f64 = 4.;
 
@@ -537,7 +537,7 @@ impl Element for TextElement {
                 continue;
             };
             let loaded = match &image.source {
-                ImageSource::Url(url) => load_original_image(url, window, cx),
+                ImageSource::Url(url) => load_contained_image(url, bounds.size, window, cx),
                 ImageSource::Loaded(image) => Some(image.clone()),
                 ImageSource::Icon(_) => continue,
             };

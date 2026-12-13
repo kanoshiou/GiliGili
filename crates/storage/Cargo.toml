@@ -14,7 +14,6 @@ chrono.workspace = true
 cosmic-text.workspace = true
 dirs.workspace = true
 http.workspace = true
-indexmap.workspace = true
 media-core.workspace = true
 reqwest.workspace = true
 roxmltree.workspace = true

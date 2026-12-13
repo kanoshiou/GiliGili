@@ -153,7 +153,7 @@ impl SpaceView {
                         .relative()
                         .w_full()
                         .h(px(136. * scale))
-                        .child(ui::original_image(banner, ObjectFit::Cover))
+                        .child(ui::fitted_image(banner, ObjectFit::Cover))
                         .child(div().absolute().left_0().right_0().bottom_0().h(px(36. * scale)).bg(
                             linear_gradient(
                                 0.,

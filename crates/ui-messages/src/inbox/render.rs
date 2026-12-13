@@ -841,7 +841,7 @@ impl MessagesView {
                             .max_w_full()
                             .rounded_md()
                             .overflow_hidden()
-                            .child(ui::original_image(url, ObjectFit::Contain)),
+                            .child(ui::fitted_image(url, ObjectFit::Contain)),
                     )
                     .child(self.content_button(url.clone(), "查看原图", cx))
             }

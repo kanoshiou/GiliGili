@@ -28,6 +28,40 @@ impl Services {
         cx: &mut App,
     ) {
         cx.set_global(Self { application, local_data, playback_backend });
+        MemoryPressure::install(cx);
+    }
+}
+
+pub struct MemoryPressure {
+    elevated: bool,
+    #[cfg(target_os = "macos")]
+    _monitor: gpui_kit::Task<()>,
+}
+
+impl Global for MemoryPressure {}
+
+impl MemoryPressure {
+    fn install(cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        let monitor = cx.spawn(async move |cx| {
+            use platform::memory_pressure::{Monitor, Pressure};
+
+            let monitor = Monitor::start();
+            while let Ok(pressure) = monitor.recv().await {
+                cx.update(|cx| {
+                    cx.global_mut::<Self>().elevated = pressure == Pressure::Elevated;
+                });
+            }
+        });
+        cx.set_global(Self {
+            elevated: false,
+            #[cfg(target_os = "macos")]
+            _monitor: monitor,
+        });
+    }
+
+    pub fn elevated(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|state| state.elevated)
     }
 }
 

@@ -41,12 +41,12 @@ fn header_expiry(headers: &header::HeaderMap, kind: Kind, now: SystemTime) -> Op
         return None;
     }
     for value in headers.get_all(header::VARY) {
-        if value.to_str().ok()?.split(',').any(|name| {
-            !["accept", "accept-encoding", "referer", "user-agent"]
-                .iter()
-                .any(|allowed| name.trim().eq_ignore_ascii_case(allowed))
-        }) {
-            return None;
+        for name in value.to_str().ok()?.split(',') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "accept" | "accept-encoding" | "referer" | "user-agent" => {}
+                "origin" | "x1-bilispy-color" if kind == Kind::Image => {}
+                _ => return None,
+            }
         }
     }
     let mut freshness = match kind {
@@ -81,6 +81,43 @@ fn header_expiry(headers: &header::HeaderMap, kind: Kind, now: SystemTime) -> Op
         freshness = freshness.saturating_sub(age);
     }
     (!freshness.is_zero()).then(|| now + freshness)
+}
+
+type AssetResult = Result<Arc<[u8]>, app_core::RequestError>;
+type AssetRead = Arc<OnceLock<(u64, AssetResult)>>;
+
+#[derive(Default)]
+pub(super) struct AssetReads {
+    running: Mutex<BTreeMap<(u64, Key), AssetRead>>,
+}
+
+impl AssetReads {
+    pub(super) fn get(
+        &self,
+        generation: u64,
+        key: Key,
+        limit: u64,
+        fetch: impl Fn() -> AssetResult,
+    ) -> AssetResult {
+        let id = (generation, key);
+        let lock = || self.running.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            let read = lock().entry(id).or_default().clone();
+            let (started_limit, result) = read.get_or_init(|| (limit, fetch()));
+            let mut running = lock();
+            if running.get(&id).is_some_and(|current| Arc::ptr_eq(current, &read)) {
+                running.remove(&id);
+            }
+            drop(running);
+            match result {
+                Ok(bytes) if bytes.len() as u64 > limit => {
+                    return Err(super::http_error(super::HttpError::InvalidResponse));
+                }
+                Err(app_core::RequestError::InvalidResponse(_)) if *started_limit < limit => continue,
+                _ => return result.clone(),
+            }
+        }
+    }
 }
 
 type CredentialDigest = Option<[u8; 32]>;
@@ -161,6 +198,69 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_reads_share_one_buffer_and_do_not_retain_responses() {
+        let reads = AssetReads::default();
+        let key = Key::new(Kind::Image, [1; 32]);
+        std::thread::scope(|scope| {
+            let (started, wait) = std::sync::mpsc::channel();
+            let reads = &reads;
+            let first = scope.spawn(move || {
+                reads
+                    .get(1, key, 4, || {
+                        started.send(()).unwrap();
+                        let end = Instant::now() + Duration::from_secs(5);
+                        while !reads
+                            .running
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .any(|entry| Arc::strong_count(entry) == 3)
+                        {
+                            assert!(Instant::now() < end);
+                            std::thread::yield_now();
+                        }
+                        Ok(Arc::from([1]))
+                    })
+                    .unwrap()
+            });
+            wait.recv().unwrap();
+            let second = reads.get(1, key, 8, || unreachable!()).unwrap();
+            assert!(Arc::ptr_eq(&second, &first.join().unwrap()));
+        });
+        assert!(reads.running.lock().unwrap().is_empty());
+        assert_eq!(&*reads.get(1, key, 4, || Ok(Arc::from([2]))).unwrap(), &[2]);
+    }
+
+    #[test]
+    fn shared_responses_still_enforce_the_callers_download_limit() {
+        let reads = AssetReads::default();
+        let key = Key::new(Kind::Image, [1; 32]);
+        let insert = |limit, result| {
+            reads
+                .running
+                .lock()
+                .unwrap()
+                .insert((1, key), Arc::new(OnceLock::from((limit, result))));
+        };
+        insert(8, Ok(Arc::from([1, 2, 3, 4, 5])));
+        assert!(reads.get(1, key, 4, || unreachable!()).is_err());
+        insert(4, Err(app_core::RequestError::InvalidResponse(String::new())));
+        assert_eq!(&*reads.get(1, key, 8, || Ok(Arc::from([2]))).unwrap(), &[2]);
+    }
+
+    #[test]
+    fn changed_generation_never_joins_an_earlier_fetch() {
+        let reads = AssetReads::default();
+        let key = Key::new(Kind::Image, [1; 32]);
+        let result = reads.get(1, key, 4, || {
+            assert_eq!(&*reads.get(2, key, 4, || Ok(Arc::from([2])))?, &[2]);
+            Err(app_core::RequestError::Retryable(String::new()))
+        });
+        assert!(result.is_err());
+        assert!(reads.running.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn image_freshness_is_capped_and_respects_shorter_http_lifetimes() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
         let mut headers = header::HeaderMap::new();
@@ -180,6 +280,24 @@ mod tests {
         );
         headers.insert(header::AGE, "120".parse().unwrap());
         assert_eq!(header_expiry(&headers, Kind::Image, now), None);
+    }
+
+    #[test]
+    fn only_public_image_requests_have_fixed_absent_cdn_variant_headers() {
+        let now = SystemTime::now();
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::VARY, "Accept-Encoding,Origin,X1-Bilispy-Color".parse().unwrap());
+        headers.insert(header::CACHE_CONTROL, "max-age=31536000".parse().unwrap());
+        assert_eq!(
+            header_expiry(&headers, Kind::Image, now),
+            Some(now + Duration::from_secs(14 * 24 * 3600))
+        );
+        assert_eq!(header_expiry(&headers, Kind::Network, now), None);
+        for name in ["Cookie", "Authorization", "X-Unknown", "*"] {
+            let mut varied = headers.clone();
+            varied.append(header::VARY, name.parse().unwrap());
+            assert_eq!(header_expiry(&varied, Kind::Image, now), None);
+        }
     }
 
     #[test]

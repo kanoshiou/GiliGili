@@ -38,5 +38,5 @@ pub trait ResponseCache: Send + Sync {
     fn set_max_bytes(&self, max_bytes: u64);
     fn set_persist_enabled(&self, enabled: bool);
     fn lookup(&self, key: Key) -> (u64, Option<Arc<[u8]>>);
-    fn store(&self, generation: u64, key: Key, bytes: &[u8], expires: SystemTime);
+    fn store(&self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime);
 }

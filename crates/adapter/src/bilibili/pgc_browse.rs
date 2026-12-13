@@ -17,7 +17,7 @@ use crate::bilibili::network::ResponseRead;
 use super::{
     Api, Flag, RequestError, SITE, api_error, http_error,
     pgc::{FollowStatus, SeasonLink},
-    sized_cover_url,
+    image_url,
 };
 
 use chrono::{FixedOffset, NaiveDateTime};
@@ -337,11 +337,7 @@ impl IndexItem {
             target: SeasonLink::Season(season),
             season_id: Some(season),
             title: self.title,
-            cover: self
-                .cover
-                .as_deref()
-                .and_then(|cover| sized_cover_url(cover, 300, 400))
-                .map(Into::into),
+            cover: self.cover.as_deref().and_then(image_url).map(Into::into),
             badge: nonempty(self.badge),
             details: details([self.index_show, self.order]),
         })
@@ -415,11 +411,7 @@ impl FollowItem {
                 target: SeasonLink::Season(id),
                 season_id: Some(id),
                 title: self.title,
-                cover: self
-                    .cover
-                    .as_deref()
-                    .and_then(|cover| sized_cover_url(cover, 300, 400))
-                    .map(Into::into),
+                cover: self.cover.as_deref().and_then(image_url).map(Into::into),
                 badge: nonempty(self.badge),
                 details: details([
                     self.new_ep.and_then(|episode| episode.index_show),
@@ -521,11 +513,7 @@ impl AirEpisode {
             target,
             season_id,
             title: self.title,
-            cover: self
-                .cover
-                .as_deref()
-                .and_then(|cover| sized_cover_url(cover, 300, 400))
-                .map(Into::into),
+            cover: self.cover.as_deref().and_then(image_url).map(Into::into),
             badge: (self.delay == Some(1)).then(|| "延期".into()),
             details: details([self.pub_time, self.pub_index, self.delay_reason]),
         })

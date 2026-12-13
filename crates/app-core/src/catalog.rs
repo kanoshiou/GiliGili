@@ -6,6 +6,7 @@ use crate::{
 use http::HeaderValue;
 use std::{
     fmt,
+    sync::Arc,
     num::{NonZeroU16, NonZeroU32, NonZeroU64},
     time::Duration,
 };
@@ -185,11 +186,31 @@ pub struct CoverSize {
     pub height: NonZeroU16,
 }
 
+impl CoverSize {
+    pub const VIDEO: Self = Self {
+        width: NonZeroU16::new(640).unwrap(),
+        height: NonZeroU16::new(360).unwrap(),
+    };
+
+    pub fn rgba_bytes(self) -> usize {
+        usize::from(self.width.get())
+            .saturating_mul(usize::from(self.height.get()))
+            .saturating_mul(4)
+    }
+
+    pub fn satisfies(self, requested: Self) -> bool {
+        let matches = |cached: NonZeroU16, requested: NonZeroU16| {
+            (requested.get()..=requested.get().saturating_add(1)).contains(&cached.get())
+        };
+        matches(self.width, requested.width) && matches(self.height, requested.height)
+    }
+}
+
 pub trait Assets {
-    fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
-    fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Vec<u8>, RequestError>;
-    fn width_cover(&self, url: &str, width: NonZeroU16) -> Result<Vec<u8>, RequestError>;
-    fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
+    fn cover(&self, url: &str) -> Result<Arc<[u8]>, RequestError>;
+    fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Arc<[u8]>, RequestError>;
+    fn width_cover(&self, url: &str, width: NonZeroU16) -> Result<Arc<[u8]>, RequestError>;
+    fn original_cover(&self, url: &str) -> Result<Arc<[u8]>, RequestError>;
     fn write_live_photo(&self, url: &Url, output: &mut dyn std::io::Write) -> Result<(), RequestError>;
 }
 

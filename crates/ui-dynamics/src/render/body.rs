@@ -104,11 +104,11 @@ impl RenderOnce for BodyText {
             color: Some(rgb(self.palette.accent).into()),
             ..Default::default()
         };
+        let emoji_size = EMOJI_SIZE.to_pixels(window.rem_size());
         let ResolvedBody { text, highlights, ranges, actions, images } =
             resolve_body(&self.plan, accent, self.emote_hints, |url| {
-                ui::load_original_image(url, window, cx)
+                ui::load_contained_image(url, gpui_kit::size(emoji_size, emoji_size), window, cx)
             });
-        let emoji_size = EMOJI_SIZE.to_pixels(window.rem_size());
         let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
         let images = images
             .into_iter()

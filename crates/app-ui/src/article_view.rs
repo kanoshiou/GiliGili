@@ -525,7 +525,7 @@ impl ArticleView {
             .max_w_full()
             .rounded_lg()
             .overflow_hidden()
-            .child(ui::original_image(&image.still, ObjectFit::Contain))
+            .child(ui::fitted_image(&image.still, ObjectFit::Contain))
             .on_click(cx.listener(move |view, _, window, cx| {
                 if let Read::Ready(reading) = &view.page {
                     OpenLightbox {

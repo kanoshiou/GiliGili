@@ -1,5 +1,5 @@
 use http::HeaderValue;
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc};
 
 use app_core::timeline::{Chapter, Heatmap, SpriteGrid, Storyboard, Timeline};
 use serde::Deserialize;
@@ -72,7 +72,7 @@ impl Timeline for Api {
         shot.into_storyboard(&index)
     }
 
-    fn sprite_image(&self, sheet: &Url) -> Result<Vec<u8>, RequestError> {
+    fn sprite_image(&self, sheet: &Url) -> Result<Arc<[u8]>, RequestError> {
         self.fetch_asset(sheet.clone(), 8 * 1024 * 1024, Kind::Image)
     }
 }

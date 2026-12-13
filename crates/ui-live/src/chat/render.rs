@@ -561,7 +561,7 @@ impl LiveView {
                             .children(emote.image.as_ref().map(|url| {
                                 div()
                                     .size(px(22.))
-                                    .child(ui::original_image(url.as_str(), ObjectFit::Contain))
+                                    .child(ui::fitted_image(url.as_str(), ObjectFit::Contain))
                             }));
                         match action {
                             EmoteAction::Locked(reason) => button.disabled(true).tooltip(reason),

@@ -1,4 +1,4 @@
-use std::{io::Cursor, sync::Arc};
+use std::sync::Arc;
 
 use app_core::{CoverSize, comments::Picture};
 use gpui_kit::{
@@ -6,14 +6,14 @@ use gpui_kit::{
     div, prelude::*, px, rgb, rgba,
 };
 
-use image::{DynamicImage, ImageDecoder as _, imageops::FilterType};
+use crate::ui::raster::{self, Fit as Crop, Decoded as Preview};
 
 use crate::{
     gallery::{OpenLightbox, PicturePresentation},
     ui::{
         BASE_REM_SIZE, Palette, cover_size,
         image_cache::{ImageCache, ImageKey, PageImage},
-        rem, render_cover,
+        rem,
     },
 };
 
@@ -50,18 +50,6 @@ enum ThumbnailTarget {
     Single { dimensions: Option<(u32, u32)>, scale_bits: u32 },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Crop {
-    Center,
-    Top,
-}
-
-pub(crate) struct Preview {
-    image: Arc<RenderImage>,
-    dimensions: (u32, u32),
-    gif: bool,
-}
-
 impl PageImage for ThumbnailAsset {
     fn key(source: &ThumbnailSource) -> ImageKey {
         ImageKey::Thumbnail(source.clone())
@@ -83,57 +71,37 @@ impl Asset for ThumbnailAsset {
         let app = ui_core::services::application(cx);
         async move {
             let catalog = app.catalog();
-            let original = || decode(catalog.original_cover(&source.url).ok()?);
-            let (image, gif, dimensions, size, crop) = match source.target {
+            let decode = |bytes: Arc<[u8]>, longest_edge: Option<u32>| {
+                let dimensions = |raw| longest_edge.map_or(raw, |edge| scaled_dimensions(raw, edge));
+                let mut preview = raster::decode(&bytes, |raw| match source.target {
+                    ThumbnailTarget::Grid(size) => (size, Crop::Center),
+                    ThumbnailTarget::Single { scale_bits, .. } => {
+                        let (width, height, crop) = thumbnail_layout(true, Some(dimensions(raw)));
+                        (cover_size(px(width), px(height), f32::from_bits(scale_bits)), crop)
+                    }
+                })?;
+                preview.dimensions = dimensions(preview.dimensions);
+                Some(Arc::new(preview))
+            };
+            let derivative = match source.target {
                 ThumbnailTarget::Grid(size) => {
                     let url = app_core::original_image_url(&source.url)?;
-                    let (image, gif) = catalog
+                    catalog
                         .sized_cover(url.as_str(), size)
                         .ok()
-                        .and_then(decode)
-                        .or_else(original)?;
-                    let dimensions = (image.width(), image.height());
-                    (image, gif, dimensions, size, Crop::Center)
+                        .and_then(|bytes| decode(bytes, None))
                 }
                 ThumbnailTarget::Single { dimensions, scale_bits } => {
-                    let scale = f32::from_bits(scale_bits);
-                    let derivative = dimensions.and_then(|dimensions| {
-                        let width = single_request_width(dimensions, scale);
-                        let (image, gif) = decode(catalog.width_cover(&source.url, width).ok()?)?;
-                        let dimensions = scaled_dimensions(
-                            (image.width(), image.height()),
-                            dimensions.0.max(dimensions.1),
-                        );
-                        Some((image, gif, dimensions))
-                    });
-                    let (image, gif, dimensions) = derivative.or_else(|| {
-                        let (image, gif) = original()?;
-                        let dimensions = (image.width(), image.height());
-                        Some((image, gif, dimensions))
-                    })?;
-                    let (width, height, crop) = thumbnail_layout(true, Some(dimensions));
-                    let size = cover_size(px(width), px(height), scale);
-                    (image, gif, dimensions, size, crop)
+                    dimensions.and_then(|dimensions| {
+                        let width = single_request_width(dimensions, f32::from_bits(scale_bits));
+                        let bytes = catalog.width_cover(&source.url, width).ok()?;
+                        decode(bytes, Some(dimensions.0.max(dimensions.1)))
+                    })
                 }
             };
-            Some(Arc::new(Preview {
-                image: render_cover(crop_preview(image, size, crop)),
-                dimensions,
-                gif,
-            }))
+            derivative.or_else(|| decode(catalog.original_cover(&source.url).ok()?, None))
         }
     }
-}
-
-fn decode(bytes: Vec<u8>) -> Option<(DynamicImage, bool)> {
-    let format = image::guess_format(&bytes).ok()?;
-    let mut decoder = image::ImageReader::with_format(Cursor::new(bytes), format)
-        .into_decoder()
-        .ok()?;
-    let orientation = decoder.orientation().ok()?;
-    let mut image = DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
-    Some((image, format == image::ImageFormat::Gif))
 }
 
 fn single_request_width((width, height): (u32, u32), scale: f32) -> std::num::NonZeroU16 {
@@ -154,30 +122,6 @@ fn scaled_dimensions((width, height): (u32, u32), longest_edge: u32) -> (u32, u3
     let scale = f64::from(longest_edge) / f64::from(width.max(height));
     let resize = |edge| (f64::from(edge) * scale).round().max(1.) as u32;
     (resize(width), resize(height))
-}
-
-fn crop_preview(image: DynamicImage, size: CoverSize, crop: Crop) -> DynamicImage {
-    let (width, height) = (image.width(), image.height());
-    let target_width = u32::from(size.width.get());
-    let target_height = u32::from(size.height.get());
-    let scale =
-        (f64::from(target_width) / f64::from(width)).max(f64::from(target_height) / f64::from(height));
-    let crop_width = ((f64::from(target_width) / scale).round() as u32).clamp(1, width);
-    let crop_height = ((f64::from(target_height) / scale).round() as u32).clamp(1, height);
-    if crop_width == width && crop_height == height && scale >= 1. {
-        return image;
-    }
-    let y = if crop == Crop::Top {
-        0
-    } else {
-        (height - crop_height) / 2
-    };
-    let image = image.crop_imm((width - crop_width) / 2, y, crop_width, crop_height);
-    if scale < 1. {
-        image.resize_exact(target_width, target_height, FilterType::Triangle)
-    } else {
-        image
-    }
 }
 
 fn thumbnail_layout(single: bool, dimensions: Option<(u32, u32)>) -> (f32, f32, Crop) {
@@ -207,23 +151,15 @@ impl RenderOnce for Thumbnail {
         let dimensions =
             (picture.width > 0 && picture.height > 0).then_some((picture.width, picture.height));
         let url: Arc<str> = picture.url.as_str().into();
-        let single_preview = single
-            .then(|| {
-                ImageCache::use_image::<ThumbnailAsset>(
-                    &ThumbnailSource {
-                        url: url.clone(),
-                        target: ThumbnailTarget::Single {
-                            dimensions,
-                            scale_bits: raster_scale.to_bits(),
-                        },
-                    },
-                    window,
-                    cx,
-                )
-                .flatten()
-            })
-            .flatten();
-        let dimensions = single_preview.as_ref().map(|preview| preview.dimensions).or(dimensions);
+        let single_source = single.then(|| ThumbnailSource {
+            url: url.clone(),
+            target: ThumbnailTarget::Single { dimensions, scale_bits: raster_scale.to_bits() },
+        });
+        let dimensions = single_source
+            .as_ref()
+            .and_then(|source| cx.peek_asset::<ThumbnailAsset>(source).flatten())
+            .map(|preview| preview.dimensions)
+            .or(dimensions);
         let (width, height, crop) = thumbnail_layout(single, dimensions);
         let tall = crop == Crop::Top;
         let gif_url = app_core::image_url(&picture.url).is_some_and(|url| {
@@ -248,14 +184,16 @@ impl RenderOnce for Thumbnail {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let preview = if single {
-                            single_preview
-                        } else {
+                        let source = single_source.unwrap_or_else(|| {
                             let size =
                                 cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
-                            let source = ThumbnailSource { url, target: ThumbnailTarget::Grid(size) };
-                            ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten()
-                        };
+                            ThumbnailSource { url, target: ThumbnailTarget::Grid(size) }
+                        });
+                        if !ImageCache::visible::<ThumbnailAsset>(&source, bounds, window, cx) {
+                            return (None, None);
+                        }
+                        let preview =
+                            ImageCache::use_image::<ThumbnailAsset>(&source, window, cx).flatten();
                         let label = if gif_url || preview.as_ref().is_some_and(|preview| preview.gif) {
                             Some("GIF")
                         } else if tall {
@@ -331,7 +269,9 @@ impl RenderOnce for Thumbnail {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{GenericImageView, ImageEncoder as _, Rgba, RgbaImage, codecs::jpeg::JpegEncoder};
+    use image::{
+        DynamicImage, GenericImageView, ImageEncoder as _, Rgba, RgbaImage, codecs::jpeg::JpegEncoder,
+    };
 
     #[test]
     fn exif_rotated_single_thumbnail_uses_oriented_long_image_geometry() {
@@ -344,9 +284,9 @@ mod tests {
             .unwrap();
         encoder.encode_image(&DynamicImage::new_rgb8(56, 14)).unwrap();
 
-        let (image, _) = decode(jpeg).unwrap();
-        assert_eq!(image.dimensions(), (14, 56));
-        let dimensions = scaled_dimensions(image.dimensions(), 4000);
+        let image = raster::decode(&jpeg, |_| (cover_size(px(14.), px(56.), 1.), Crop::Center)).unwrap();
+        assert_eq!(image.dimensions, (14, 56));
+        let dimensions = scaled_dimensions(image.dimensions, 4000);
         assert_eq!(dimensions, (1000, 4000));
         let (width, height, crop) = thumbnail_layout(true, Some(dimensions));
         assert_eq!((width, height), (140., 220.));
@@ -360,8 +300,8 @@ mod tests {
             Rgba(if y < 6 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })
         });
         let size = cover_size(px(3.), px(3.), 1.);
-        let tall = crop_preview(image.clone().into(), size, Crop::Top);
-        let centered = crop_preview(image.into(), size, Crop::Center);
+        let tall = raster::resize(image.clone().into(), size, Crop::Top);
+        let centered = raster::resize(image.into(), size, Crop::Center);
         assert_eq!(tall.dimensions(), (3, 3));
         assert_eq!(centered.dimensions(), (3, 3));
         assert_eq!(tall.get_pixel(0, 0), Rgba([255, 0, 0, 255]));

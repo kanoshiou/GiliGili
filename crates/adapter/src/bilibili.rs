@@ -62,8 +62,6 @@ const API: &str = "https://api.bilibili.com";
 const SEARCH_SITE: &str = "https://search.bilibili.com";
 const LIVE_SITE: &str = "https://live.bilibili.com";
 const LIVE_API: &str = "https://api.live.bilibili.com";
-const COVER_WIDTH: u16 = 640;
-const COVER_HEIGHT: u16 = 360;
 const ALREADY_LIKED: i32 = 65006;
 
 #[derive(Clone, Copy)]
@@ -93,6 +91,7 @@ impl Origin {
 pub(crate) struct Api {
     transport: Transport,
     cache: Arc<dyn ResponseCache>,
+    asset_reads: Arc<cache::AssetReads>,
     wbi_keys: Arc<cache::CookieReads<[u8; 64], signing::WbiError>>,
     blocklists: Arc<cache::CookieReads<HashSet<NonZeroU64>, RequestError>>,
 }
@@ -171,43 +170,58 @@ impl Api {
         Ok(Self {
             transport: Transport::new(prefs)?,
             cache,
+            asset_reads: Arc::default(),
             wbi_keys: Arc::new(cache::CookieReads::new(signing::WBI_KEY_TTL)),
             blocklists: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
         })
     }
 
-    fn fetch_cover(&self, url: Option<Url>, size_limit: u64) -> Result<Vec<u8>, RequestError> {
+    fn fetch_cover(&self, url: Option<Url>, size_limit: u64) -> Result<Arc<[u8]>, RequestError> {
         let url = url.ok_or_else(|| RequestError::Unavailable("此视频没有可用的封面。".into()))?;
         self.fetch_asset(url, size_limit, Kind::Image)
     }
 
-    fn fetch_asset(&self, url: Url, size_limit: u64, kind: Kind) -> Result<Vec<u8>, RequestError> {
-        let request = self.transport.get(url.clone()).header(header::REFERER, SITE);
+    fn fetch_asset(&self, url: Url, size_limit: u64, kind: Kind) -> Result<Arc<[u8]>, RequestError> {
         let public = bili_image_host(&url) && url.query().is_none() && network::public_url(&url);
-        if !public {
-            return request
-                .call()
-                .map_err(http_error)?
-                .read_bytes(size_limit)
-                .map_err(http_error);
-        }
         let key = cache::key(kind, &url, SITE);
-        let (generation, cached) = self.cache.lookup(key);
-        if let Some(bytes) = cached.filter(|bytes| bytes.len() as u64 <= size_limit) {
-            let bytes = bytes.to_vec();
-            if self.cache.generation() == generation {
+        let generation = if public {
+            let (generation, cached) = self.cache.lookup(key);
+            if let Some(bytes) = cached
+                && self.cache.generation() == generation
+            {
+                if bytes.len() as u64 > size_limit {
+                    return Err(http_error(HttpError::InvalidResponse));
+                }
                 return Ok(bytes);
             }
-        }
-        let mut response = request.call().map_err(http_error)?;
-        let expires = cache::expiry(&response, &url, kind);
-        let bytes = response.read_bytes(size_limit).map_err(http_error)?;
-        if let Some(expires) = expires
-            && (kind == Kind::Network || image::guess_format(&bytes).is_ok())
-        {
-            self.cache.store(generation, key, &bytes, expires);
-        }
-        Ok(bytes)
+            generation
+        } else {
+            self.cache.generation()
+        };
+        self.asset_reads.get(generation, key, size_limit, || {
+            if public {
+                let (current, cached) = self.cache.lookup(key);
+                if let Some(bytes) = cached
+                    && current == generation
+                {
+                    return Ok(bytes);
+                }
+            }
+            let mut response = self
+                .transport
+                .get(url.clone())
+                .header(header::REFERER, SITE)
+                .call()
+                .map_err(http_error)?;
+            let bytes: Arc<[u8]> = response.read_bytes(size_limit).map_err(http_error)?.into();
+            if public
+                && let Some(expires) = cache::expiry(&response, &url, kind)
+                && (kind == Kind::Network || image::guess_format(&bytes).is_ok())
+            {
+                self.cache.store(generation, key, bytes.clone(), expires);
+            }
+            Ok(bytes)
+        })
     }
 
     fn public_envelope<T: DeserializeOwned>(
@@ -248,7 +262,7 @@ impl Api {
             && envelope.code == 0
             && envelope.data.is_some()
         {
-            self.cache.store(generation, key, &bytes, expires);
+            self.cache.store(generation, key, bytes.into(), expires);
         }
         Ok(envelope)
     }
@@ -357,20 +371,20 @@ impl app_core::Catalog for Api {
 }
 
 impl app_core::Assets for Api {
-    fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
+    fn cover(&self, url: &str) -> Result<Arc<[u8]>, RequestError> {
         self.fetch_cover(cover_url(url), 4 * 1024 * 1024)
     }
 
-    fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Vec<u8>, RequestError> {
+    fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Arc<[u8]>, RequestError> {
         self.fetch_cover(sized_cover_url(url, size.width.get(), size.height.get()), 4 * 1024 * 1024)
     }
 
-    fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Vec<u8>, RequestError> {
+    fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Arc<[u8]>, RequestError> {
         let url = original_image_url(url);
         self.fetch_cover(url.map(|url| resize_cover_url(url, &format!("{width}w"))), 4 * 1024 * 1024)
     }
 
-    fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
+    fn original_cover(&self, url: &str) -> Result<Arc<[u8]>, RequestError> {
         self.fetch_cover(original_image_url(url), 32 * 1024 * 1024)
     }
 
@@ -720,7 +734,8 @@ fn canonical_bvid(bvid: &str) -> Option<Bvid> {
 }
 
 fn cover_url(url: &str) -> Option<Url> {
-    sized_cover_url(url, COVER_WIDTH, COVER_HEIGHT)
+    let size = app_core::CoverSize::VIDEO;
+    sized_cover_url(url, size.width.get(), size.height.get())
 }
 
 fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
@@ -729,6 +744,16 @@ fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
 
 fn resize_cover_url(mut url: Url, resize: &str) -> Url {
     let path = url.path();
+    let path = path
+        .split_once('@')
+        .and_then(|(original, suffix)| {
+            let dimensions = suffix.strip_suffix("_1c.webp")?;
+            let (width, height) = dimensions.split_once("w_")?;
+            width.parse::<std::num::NonZeroU16>().ok()?;
+            height.strip_suffix('h')?.parse::<std::num::NonZeroU16>().ok()?;
+            Some(original)
+        })
+        .unwrap_or(path);
     let is_image = path.ends_with(".jpg")
         || path.ends_with(".jpeg")
         || path.ends_with(".png")
@@ -797,7 +822,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 mod tests {
     use super::{
         Detail, Envelope, HttpError, RequestError, canonical_bvid, http_error, links::VideoLink,
-        original_image_url,
+        original_image_url, sized_cover_url,
     };
 
     #[test]
@@ -876,6 +901,22 @@ mod tests {
                 error.to_string(),
                 "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求。"
             );
+        }
+    }
+
+    #[test]
+    fn display_sizes_replace_prior_cover_crops_without_rewriting_other_transforms() {
+        let cover = "//i0.hdslb.com/cover.jpg@300w_400h_1c.webp";
+        assert_eq!(
+            sized_cover_url(cover, 240, 320).unwrap().as_str(),
+            "https://i0.hdslb.com/cover.jpg@240w_320h_1c.webp"
+        );
+        for url in [
+            "https://i0.hdslb.com/cover.jpg@300w_400h_1c.webp?token=fixture",
+            "https://example.com/cover.jpg@300w_400h_1c.webp",
+            "https://i0.hdslb.com/cover.jpg@other.webp",
+        ] {
+            assert_eq!(sized_cover_url(url, 240, 320).unwrap().as_str(), url);
         }
     }
 

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, ops::Range};
 use app_core::comments::{Emote, EmoteSize};
 use gpui_kit::{
     AnyElement, App, HighlightStyle, Pixels, Rems, SharedString, Window, assets::IconName,
-    combine_highlights, div, img, prelude::*, rgb,
+    combine_highlights, div, prelude::*, rgb,
 };
 
 use ui_core::actions::OpenContentLink;
@@ -207,7 +207,7 @@ struct Preview {
 }
 
 impl Render for Preview {
-    fn render(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
@@ -221,10 +221,9 @@ impl Render for Preview {
             .text_color(rgb(self.palette.ink))
             .shadow_md()
             .child(
-                div().size(rem(72.)).children(
-                    ui::load_original_image(&self.emote.url, window, cx)
-                        .map(|image| img(image).size_full().object_fit(gpui_kit::ObjectFit::Contain)),
-                ),
+                div()
+                    .size(rem(72.))
+                    .child(ui::fitted_image(&self.emote.url, gpui_kit::ObjectFit::Contain)),
             )
             .child(div().text_sm().child(self.emote.label.clone()))
     }

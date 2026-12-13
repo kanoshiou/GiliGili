@@ -2,9 +2,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Task, Window};
 
-const ROW_TIMEOUT: Duration = Duration::from_millis(280);
-const STAGGER: Duration = Duration::from_millis(25);
-const FADE: Duration = Duration::from_millis(200);
+const ROW_TIMEOUT: Duration = Duration::from_millis(140);
+const STAGGER: Duration = Duration::from_millis(16);
+const FADE: Duration = Duration::from_millis(160);
 
 #[derive(Clone, Copy)]
 enum Cover {
@@ -82,13 +82,13 @@ impl RevealFrame<'_> {
         let mut all_ready = true;
         for (&index, ready) in indices.iter().zip(availability.clone()) {
             if let Some(Cover::Waiting(since)) = self.reveal.covers.get_mut(index) {
-                let Some(ready) = ready else {
+                if !self.animate || ready.is_none() || (since.is_none() && ready == Some(true)) {
                     self.reveal.covers[index] = Cover::Shown;
                     continue;
-                };
+                }
                 let expires = *since.get_or_insert(self.now) + ROW_TIMEOUT;
                 deadline = Some(deadline.map_or(expires, |first: Instant| first.min(expires)));
-                all_ready &= ready;
+                all_ready &= ready == Some(true);
             }
         }
         let Some(deadline) = deadline else {
@@ -168,7 +168,7 @@ impl RevealFrame<'_> {
                 .timer(at.saturating_duration_since(Instant::now()));
             let task = cx.spawn(async move |cx| {
                 timer.await;
-                let _ = cx.update(|cx| cx.notify(view));
+                cx.update(|cx| cx.notify(view));
             });
             (at, task)
         });
@@ -183,7 +183,10 @@ mod tests {
     fn a_ready_lower_row_waits_then_covers_fade_from_left_to_right() {
         let start = Instant::now();
         let mut reveal = CoverReveal::new(4);
-        let mut frame = reveal.frame(start, true);
+        let mut cold = reveal.frame(start, true);
+        cold.row(&[0, 1], [Some(false); 2].into_iter());
+        cold.row(&[2, 3], [Some(false); 2].into_iter());
+        let mut frame = reveal.frame(start + STAGGER, true);
         frame.row(&[0, 1], [Some(false), Some(true)].into_iter());
         frame.row(&[2, 3], [Some(true); 2].into_iter());
         assert_eq!(frame.opacity(2), 0.);
@@ -229,6 +232,9 @@ mod tests {
         let start = Instant::now();
         let deadline = start + ROW_TIMEOUT;
         let mut reveal = CoverReveal::new(4);
+        reveal
+            .frame(start, true)
+            .row(&[0, 1, 2, 3], [Some(false); 4].into_iter());
         let availability = [Some(true), None, Some(true), Some(false)];
         let mut frame = reveal.frame(start, true);
         frame.row(&[0, 1, 2, 3], availability.into_iter());
@@ -257,6 +263,9 @@ mod tests {
         assert_eq!(frame.opacity(1), 1.);
 
         reveal.retain_shown([Some(1), None, Some(0)]);
+        reveal
+            .frame(start, true)
+            .row(&[0, 1, 2], [Some(true), Some(false), Some(true)].into_iter());
         let mut frame = reveal.frame(start, true);
         frame.row(&[0, 1, 2], [Some(true); 3].into_iter());
         assert_eq!(frame.opacity(0), 1.);
@@ -266,10 +275,24 @@ mod tests {
     }
 
     #[test]
+    fn warm_covers_show_immediately_even_when_an_earlier_row_is_waiting() {
+        let mut reveal = CoverReveal::new(4);
+        let mut frame = reveal.frame(Instant::now(), true);
+        frame.row(&[0, 1], [Some(false), Some(true)].into_iter());
+        frame.row(&[2, 3], [Some(true); 2].into_iter());
+        assert_eq!(frame.opacity(0), 0.);
+        for index in 1..4 {
+            assert_eq!(frame.opacity(index), 1.);
+        }
+        assert!(!frame.redraw);
+    }
+
+    #[test]
     fn reduced_motion_reveals_ready_covers_without_a_fade() {
         let mut reveal = CoverReveal::new(2);
         let mut frame = reveal.frame(Instant::now(), false);
-        frame.row(&[0, 1], [None, Some(true)].into_iter());
+        frame.row(&[0, 1], [Some(false), Some(true)].into_iter());
+        assert!(frame.wake_at.is_none());
         assert_eq!(frame.opacity(1), 1.);
         assert!(!frame.redraw);
     }

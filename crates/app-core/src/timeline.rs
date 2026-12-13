@@ -1,5 +1,5 @@
 use http::HeaderValue;
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc};
 
 use url::Url;
 
@@ -84,5 +84,5 @@ pub trait Timeline {
         cookie: Option<&HeaderValue>,
     ) -> Option<Storyboard>;
 
-    fn sprite_image(&self, sheet: &Url) -> Result<Vec<u8>, RequestError>;
+    fn sprite_image(&self, sheet: &Url) -> Result<Arc<[u8]>, RequestError>;
 }

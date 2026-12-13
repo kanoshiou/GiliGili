@@ -262,7 +262,7 @@ impl Shared {
 impl Source for Shared {
     #[cfg(target_os = "macos")]
     fn artwork(&self, url: &str) -> Option<Vec<u8>> {
-        self.api.catalog().original_cover(url).ok()
+        self.api.catalog().original_cover(url).ok().map(|bytes| bytes.to_vec())
     }
 
     fn snapshot(&self) -> Option<Snapshot> {

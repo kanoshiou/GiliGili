@@ -1061,6 +1061,7 @@ impl MainView {
                     let mut reveal = rail.covers.frame(Instant::now(), !cx.reduce_motion());
                     let images = reveal_posters(
                         &mut reveal,
+                        style.size,
                         indices.clone(),
                         posters[indices.clone()].iter().map(|poster| poster.url.as_deref()),
                         window,

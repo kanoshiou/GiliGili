@@ -156,7 +156,7 @@ impl Load {
                 .ok()
                 .and_then(|format| ImageFormat::from_mime_type(format.to_mime_type()))
                 .ok_or("图片格式不受支持。")?;
-            let original = Arc::new(Image::from_bytes(format, bytes));
+            let original = Arc::new(Image::from_bytes(format, bytes.to_vec()));
             let pixels = original.to_image_data(svg).map_err(|error| error.to_string())?;
             Ok::<_, String>(Photo { original, pixels })
         });
