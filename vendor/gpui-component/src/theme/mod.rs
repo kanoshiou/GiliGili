@@ -213,6 +213,14 @@ pub struct Theme {
     #[serde(default = "default_true")]
     pub focus_ring: bool,
     pub transparent: Hsla,
+    #[serde(skip)]
+    pub segmented_thumb: Option<Hsla>,
+    #[serde(skip)]
+    pub input_surface: Option<Hsla>,
+    #[serde(skip)]
+    pub primary_button_weight: Option<gpui::FontWeight>,
+    #[serde(skip)]
+    pub selected_tab_weight: Option<gpui::FontWeight>,
     /// Show the scrollbar mode, default: Scrolling
     #[serde(alias = "scrollbar_show")]
     pub scrollbar_mode: ScrollbarMode,
@@ -512,7 +520,9 @@ impl Theme {
     /// otherwise use the `cx.theme().background` color.
     #[inline]
     pub fn input_background(&self) -> Hsla {
-        if self.is_dark() {
+        if let Some(surface) = self.input_surface {
+            surface
+        } else if self.is_dark() {
             self.input.mix_oklab(self.transparent, 0.3)
         } else {
             self.background
@@ -804,6 +814,10 @@ impl From<&ThemeColor> for Theme {
         Theme {
             mode: ThemeMode::default(),
             transparent: Hsla::transparent_black(),
+            segmented_thumb: None,
+            input_surface: None,
+            primary_button_weight: None,
+            selected_tab_weight: None,
             font_family: ".SystemUIFont".into(),
             font_size: px(16.),
             mono_font_family: mono_font::default_mono_font_family(),

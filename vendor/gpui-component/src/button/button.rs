@@ -750,6 +750,11 @@ impl RenderOnce for Button {
                     .when(border_edges.top, |this| this.border_t_1())
                     .when(border_edges.bottom, |this| this.border_b_1())
             })
+            .when(matches!(style, ButtonVariant::Primary), |this| {
+                this.when_some(cx.theme().primary_button_weight, |this, weight| {
+                    this.font_weight(weight)
+                })
+            })
             .when(!self.disabled && !selected, |this| {
                 this.border_color(normal_style.border)
                     .bg(normal_style.bg)

@@ -296,7 +296,9 @@ impl TabBar {
                         .h(inner_height)
                         .rounded(inner_radius)
                         .map(|thumb| {
-                            if cx.theme().is_dark() {
+                            if let Some(fill) = cx.theme().segmented_thumb {
+                                thumb.bg(fill)
+                            } else if cx.theme().is_dark() {
                                 thumb
                                     .bg(cx.theme().tokens.background)
                                     .shadow(raised_shadow())

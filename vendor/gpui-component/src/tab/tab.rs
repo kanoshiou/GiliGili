@@ -11,6 +11,16 @@ use gpui::{
 };
 use gpui_base::LogicalStyledExt as _;
 
+fn segment_background(cx: &App) -> Background {
+    if let Some(fill) = cx.theme().segmented_thumb {
+        fill.into()
+    } else if cx.theme().is_dark() {
+        cx.theme().tokens.background.into()
+    } else {
+        gpui::white().into()
+    }
+}
+
 pub fn light_segment_thumb<E: Styled>(element: E) -> E {
     element.bg(gpui::white()).shadow(vec![
         gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.08)).blur_radius(px(1.)),
@@ -263,11 +273,7 @@ impl TabVariant {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
                 inner_bg: if selected {
-                    if cx.theme().is_dark() {
-                        cx.theme().tokens.background.into()
-                    } else {
-                        gpui::white().into()
-                    }
+                    segment_background(cx)
                 } else {
                     cx.theme().transparent.into()
                 },
@@ -321,12 +327,8 @@ impl TabVariant {
             TabVariant::Segmented => TabStyle {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
-                inner_bg: if cx.theme().is_dark() {
-                    cx.theme().tokens.background.into()
-                } else {
-                    gpui::white().into()
-                },
-                shadow: true,
+                inner_bg: segment_background(cx),
+                shadow: cx.theme().segmented_thumb.is_none(),
                 ..Default::default()
             },
             TabVariant::Underline => TabStyle {
@@ -391,9 +393,13 @@ impl TabVariant {
             },
             TabVariant::Segmented => TabStyle {
                 fg: cx.theme().muted_foreground,
-                bg: cx.theme().tokens.tab_bar.into(),
+                bg: if cx.theme().segmented_thumb.is_some() {
+                    cx.theme().transparent.into()
+                } else {
+                    cx.theme().tokens.tab_bar.into()
+                },
                 inner_bg: if selected {
-                    cx.theme().tokens.background.into()
+                    segment_background(cx)
                 } else {
                     cx.theme().transparent.into()
                 },
@@ -942,7 +948,7 @@ impl RenderOnce for Tab {
             .rounded(inner_radius)
             .when(inner_shadow, |this| this.shadow_xs())
             .when(
-                has_inline_inner_bg && !cx.theme().is_dark(),
+                has_inline_inner_bg && !cx.theme().is_dark() && cx.theme().segmented_thumb.is_none(),
                 light_segment_thumb,
             )
             .hover(|this| this.bg(hover_inner_bg).rounded(inner_radius));
@@ -969,6 +975,9 @@ impl RenderOnce for Tab {
                 styles
                     .selected(|style| {
                         style
+                            .when_some(cx.theme().selected_tab_weight, |style, weight| {
+                                style.font_weight(weight)
+                            })
                             .text_color(selected_style.fg)
                             .bg(selected_outer_bg)
                             .border_l(selected_style.borders.left)
