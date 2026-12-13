@@ -24,7 +24,7 @@ chrono = "0.4.45"
 cosmic-text = "0.19.0"
 crc32fast = "1.5"
 dirs = "5"
-fast_image_resize = { version = "6.2", features = ["image"] }
+fast_image_resize = { version = "6.2", features = ["image", "rayon"] }
 flate2 = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 gio = "0.22.11"
@@ -163,8 +163,10 @@ debug = "line-tables-only"
 
 [profile.dev.package]
 fast_image_resize = { opt-level = 3 }
+fdeflate = { opt-level = 2 }
 jpeg-decoder = { opt-level = 2 }
 material-colors = { opt-level = 3 }
+png = { opt-level = 2 }
 zune-jpeg = { opt-level = 2 }
 gpui = { opt-level = 2 }
 taffy = { opt-level = 2 }

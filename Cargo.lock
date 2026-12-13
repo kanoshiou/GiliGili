@@ -294,6 +294,7 @@ dependencies = [
  "async-channel",
  "chrono",
  "dirs 5.0.1",
+ "futures-util",
  "gpui",
  "gpui-kit",
  "gpui_platform_linux",
@@ -2039,6 +2040,7 @@ dependencies = [
  "document-features",
  "image",
  "num-traits",
+ "rayon",
  "thiserror 2.0.21",
 ]
 

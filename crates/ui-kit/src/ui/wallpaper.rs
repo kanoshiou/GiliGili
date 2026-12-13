@@ -34,14 +34,14 @@ const VERTICAL_ANCHOR: f32 = 0.4;
 
 #[derive(Clone, Copy)]
 pub struct WallpaperTarget {
-    viewport: Size<Pixels>,
+    viewport: Option<Size<Pixels>>,
     blur: u8,
 }
 
 impl WallpaperTarget {
     pub fn new(window: &Window, blur: u8) -> Self {
         Self {
-            viewport: window.viewport_size().map(|edge| edge * window.scale_factor()),
+            viewport: Some(window.viewport_size().map(|edge| edge * window.scale_factor())),
             blur,
         }
     }
@@ -55,10 +55,12 @@ impl WallpaperTarget {
         if self.is_sharp() {
             return longest;
         }
-        let bounds = cover_bounds(source, self.viewport);
-        let needed = f32::from(bounds.size.width.max(bounds.size.height));
         let step = BLUR_REFERENCE / (2. * f32::from(self.blur));
-        let steps = (needed / step).ceil().clamp(1., MAX_FILTER_STEPS);
+        let steps = self.viewport.map_or(MAX_FILTER_STEPS, |viewport| {
+            let bounds = cover_bounds(source, viewport);
+            let needed = f32::from(bounds.size.width.max(bounds.size.height));
+            (needed / step).ceil().clamp(1., MAX_FILTER_STEPS)
+        });
         let filtered = (steps * step).round() as u32;
         filtered.min(longest.saturating_sub(1)).max(PREVIEW_EDGE).min(longest)
     }
@@ -87,9 +89,24 @@ pub struct WallpaperFrame {
     tones: Tones,
 }
 
+pub type PreparedWallpaper = Result<WallpaperFrame, &'static str>;
+
 impl WallpaperFrame {
+    pub fn load(path: &Path, target: WallpaperTarget, follow_colors: bool) -> PreparedWallpaper {
+        let photo = WallpaperImage::load(path)?;
+        if follow_colors {
+            photo.prepare_colors();
+        }
+        Ok(photo.render(target))
+    }
+
+    pub fn startup(path: &Path, adjustments: WallpaperAdjustments) -> PreparedWallpaper {
+        let target = WallpaperTarget { viewport: None, blur: adjustments.blur };
+        Self::load(path, target, adjustments.follow_colors)
+    }
+
     pub fn matches(&self, target: WallpaperTarget) -> bool {
-        self.blur == target.blur && self.edge == target.edge(self.source.size())
+        self.blur == target.blur && self.edge >= target.edge(self.source.size())
     }
 }
 
@@ -166,7 +183,7 @@ pub struct WallpaperImage {
 }
 
 impl WallpaperImage {
-    pub fn load(path: &Path) -> Result<Arc<Self>, &'static str> {
+    fn load(path: &Path) -> Result<Arc<Self>, &'static str> {
         let unavailable = "无法读取图片，请重新选择";
         if !path.is_file() {
             return Err(unavailable);
@@ -360,6 +377,30 @@ mod tests {
     use image::{DynamicImage, ImageFormat, Rgba};
 
     #[test]
+    fn startup_frame_is_ready_for_the_first_draw_and_reuses_its_source() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let pixels = RgbaImage::from_pixel(900, 500, Rgba([190, 66, 132, 255]));
+        DynamicImage::from(pixels)
+            .write_to(&mut file.as_file(), ImageFormat::Png)
+            .unwrap();
+
+        for (blur, follow_colors) in [(0, false), (1, true), (24, true)] {
+            let adjustments = WallpaperAdjustments { blur, follow_colors, ..Default::default() };
+            let frame = WallpaperFrame::startup(file.path(), adjustments).unwrap();
+            assert_eq!(frame.source.colors_ready(), follow_colors);
+            assert_eq!(Arc::ptr_eq(&frame.image, &frame.source.original), blur == 0);
+            for viewport in [size(px(560.), px(320.)), size(px(3840.), px(2160.))] {
+                assert!(frame.matches(WallpaperTarget { viewport: Some(viewport), blur }));
+                for base in [Palette::LIGHT, Palette::DARK] {
+                    let (palette, _) = layer(&frame, adjustments, base, false, viewport);
+                    assert!(palette.has_wallpaper());
+                    assert_eq!(palette.follows_wallpaper(), follow_colors);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn wallpaper_colors_use_opaque_bgra_and_reject_neutral_sources() {
         for pixel in [[255, 0, 0, 0], [0, 0, 0, 255], [128, 128, 128, 255], [255; 4]] {
             assert!(
@@ -387,7 +428,7 @@ mod tests {
         for base in [Palette::LIGHT, Palette::DARK] {
             for blur in [0, 24, 60] {
                 let viewport = size(px(500. + f32::from(blur) * 10.), px(600.));
-                let frame = photo.render(WallpaperTarget { viewport, blur });
+                let frame = photo.render(WallpaperTarget { viewport: Some(viewport), blur });
                 assert!(Arc::ptr_eq(&frame.source, &photo));
                 for follow_colors in [false, true, false] {
                     let prefs = WallpaperAdjustments { follow_colors, blur, ..Default::default() };
@@ -439,13 +480,15 @@ mod tests {
         assert!(!photo.colors_ready());
         assert_eq!(photo.thumbnail.size(0).map(u32::from), size(112, 56));
         let viewport = size(px(800.), px(400.));
-        let target = |blur| WallpaperTarget { viewport, blur };
+        let target = |blur| WallpaperTarget { viewport: Some(viewport), blur };
         assert!(Arc::ptr_eq(&photo.original, &photo.render(target(0)).image));
         assert_eq!(photo.original.as_bytes(0).unwrap().len(), 800 * 400 * 4);
         let light_blur = photo.render(target(1));
         assert!(light_blur.matches(target(1)));
         assert!(!light_blur.matches(target(0)));
-        assert!(!light_blur.matches(WallpaperTarget { viewport: size(px(600.), px(300.)), blur: 1 }));
+        assert!(
+            light_blur.matches(WallpaperTarget { viewport: Some(size(px(600.), px(300.))), blur: 1 })
+        );
         let width = u32::from(light_blur.image.size(0).width) as usize;
         assert!(width > 750);
         let pixels = light_blur.image.as_bytes(0).unwrap();
@@ -505,7 +548,7 @@ mod tests {
     #[test]
     fn blur_resolution_accounts_for_the_covered_area_and_display_scale() {
         let source = size(3840, 2160);
-        let at = |w, h, blur| WallpaperTarget { viewport: size(px(w), px(h)), blur }.edge(source);
+        let at = |w, h, blur| WallpaperTarget { viewport: Some(size(px(w), px(h))), blur }.edge(source);
         assert_eq!(at(1200., 675., 0), 3840);
         assert_eq!(at(1200., 675., 1), 1280);
         assert_eq!(at(1210., 675., 1), 1280);
@@ -518,7 +561,7 @@ mod tests {
     #[test]
     fn small_wallpapers_are_never_upscaled_during_filtering() {
         let viewport = size(px(1920.), px(1080.));
-        let target = WallpaperTarget { viewport, blur: 1 };
+        let target = WallpaperTarget { viewport: Some(viewport), blur: 1 };
         assert_eq!(target.edge(size(200, 300)), 300);
         assert_eq!(target.edge(size(1, 1)), 1);
         assert_eq!(cover_bounds(size(1, 1), Size::default()).size, Size::default());

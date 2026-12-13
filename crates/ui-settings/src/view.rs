@@ -16,7 +16,7 @@ use ui_core::{
     accounts::AccountChanges, incognito::Incognito, playback::CdnSample,
     preferences::changes::DataRestored,
 };
-use ui_kit::ui::Palette;
+use ui_kit::ui::{Palette, wallpaper::PreparedWallpaper};
 
 use crate::{
     CurrentSettings, DataSettings, FavoritePicker, MessageSettings, Section, PlaybackPanel, Settings,
@@ -232,6 +232,7 @@ impl Render for SettingsView {
 impl SettingsView {
     pub fn new(
         settings_error: Option<String>,
+        wallpaper: Option<PreparedWallpaper>,
         account_view: Entity<AccountView>,
         persistence: SettingsPersistence,
         window: &mut Window,
@@ -270,7 +271,12 @@ impl SettingsView {
             account_view,
             message_settings,
             custom_density: false,
-            wallpaper: crate::appearance::WallpaperEditor::new(settings.wallpaper.clone(), window, cx),
+            wallpaper: crate::appearance::WallpaperEditor::new(
+                settings.wallpaper.clone(),
+                wallpaper,
+                window,
+                cx,
+            ),
             theme_editor: None,
             shortcut_editor: ShortcutEditor::new(window, cx),
             data_settings: DataSettings::new(&settings.webdav.prefs, window, cx),

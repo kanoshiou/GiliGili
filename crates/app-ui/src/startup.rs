@@ -1,15 +1,55 @@
 use std::{
+    pin::pin,
     sync::{Arc, LazyLock},
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use app_core::{Application, NetworkPrefs, backup::LocalData};
+use futures_util::future::{Either, select};
+use gpui_kit::{App, Task};
 use ui_core::{preferences::Settings, services::LocalHistory};
-use ui_kit::ui::theme::{InterfaceFonts, PreparedInterfaceFonts};
+use ui_kit::ui::{
+    theme::{InterfaceFonts, PreparedInterfaceFonts},
+    wallpaper::{PreparedWallpaper, WallpaperFrame},
+};
+
+type WallpaperJob = async_channel::Receiver<PreparedWallpaper>;
+
+fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
+    let path = settings.wallpaper.path.clone()?;
+    let adjustments = settings.wallpaper.adjustments;
+    let (tx, rx) = async_channel::bounded(1);
+    thread::spawn(move || {
+        let _ = tx.try_send(WallpaperFrame::startup(&path, adjustments));
+    });
+    Some(rx)
+}
+
+pub(super) fn open_with_wallpaper(
+    cx: &mut App,
+    job: Option<WallpaperJob>,
+    create: impl FnOnce(Option<PreparedWallpaper>, &mut App) -> Task<gpui_kit::Result<()>> + 'static,
+) -> Task<gpui_kit::Result<()>> {
+    let Some(job) = job else { return create(None, cx) };
+    if let Ok(result) = job.try_recv() {
+        return create(Some(result), cx);
+    }
+    let deadline = cx.background_executor().timer(Duration::from_secs(3));
+    cx.spawn(async move |cx| {
+        let result = match select(pin!(job.recv()), deadline).await {
+            Either::Left((Ok(result), _)) => result,
+            Either::Left((Err(_), _)) => Err("背景图片加载失败，请重新选择"),
+            Either::Right(_) => Err("背景图片加载超时，请重新选择"),
+        };
+        cx.update(|cx| create(Some(result), cx)).await
+    })
+}
 
 pub(super) struct Data {
     pub settings: Settings,
     pub settings_error: Option<String>,
+    pub wallpaper: Option<WallpaperJob>,
     pub api: Application,
     pub history: LocalHistory,
 }
@@ -36,6 +76,7 @@ impl Data {
                 )
             }
         };
+        let wallpaper = prepare_wallpaper(&settings);
         let api = connect(&settings.network)?;
         if settings.watch_sync_enabled.is_none() {
             let accounts = api.accounts().and_then(|store| store.accounts());
@@ -52,6 +93,7 @@ impl Data {
         Ok(Self {
             settings,
             settings_error,
+            wallpaper,
             history: LocalHistory::open(&api, local),
             api,
         })

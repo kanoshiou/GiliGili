@@ -202,6 +202,7 @@ struct WindowStartup {
     home_tab: HomeTab,
     home_feeds: HomeFeeds,
     route: StartupRoute,
+    wallpaper: Option<ui::wallpaper::PreparedWallpaper>,
 }
 
 struct MainView {
@@ -269,7 +270,7 @@ impl MainView {
             }
             _ => StartupRoute::Page(page),
         };
-        WindowStartup { home_tab, home_feeds, route }
+        WindowStartup { home_tab, home_feeds, route, wallpaper: None }
     }
 
     fn new(
@@ -327,8 +328,16 @@ impl MainView {
             },
             Self::publish_settings,
         );
-        let settings_view = cx
-            .new(|cx| SettingsView::new(settings_error, account_view.clone(), persistence, window, cx));
+        let settings_view = cx.new(|cx| {
+            SettingsView::new(
+                settings_error,
+                startup.wallpaper,
+                account_view.clone(),
+                persistence,
+                window,
+                cx,
+            )
+        });
         let settings_events = cx.subscribe_in(&settings_view, window, Self::handle_settings_event);
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
@@ -2557,12 +2566,18 @@ pub fn run(
     app.run(move |cx| {
         gpui_kit::init(cx);
         ui::icons::install(cx);
-        let (startup::Data { settings, mut settings_error, api, history }, fonts) =
-            startup.finish().unwrap_or_else(|error| {
-                local.record_error("无法初始化网络", &error);
-                eprintln!("无法初始化网络。{error}");
-                std::process::exit(1);
-            });
+        let (data, fonts) = startup.finish().unwrap_or_else(|error| {
+            local.record_error("无法初始化网络", &error);
+            eprintln!("无法初始化网络。{error}");
+            std::process::exit(1);
+        });
+        let startup::Data {
+            settings,
+            mut settings_error,
+            wallpaper,
+            api,
+            history,
+        } = data;
         if let Err(error) = InterfaceFonts::install(fonts, cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
@@ -2604,20 +2619,23 @@ pub fn run(
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_keys(cx);
         let startup = MainView::prepare(cx);
-        let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
-            ui::after_next_draw(window, |_, cx| {
-                #[cfg(target_os = "macos")]
-                desktop::app_menu::install(cx);
-                let backend = ui_core::services::playback_backend(cx);
-                cx.background_executor()
-                    .spawn_with_priority(gpui::Priority::Low, async move {
-                        if let Err(error) = backend.warm_up() {
-                            eprintln!("无法预热播放器：{error}");
-                        }
-                    })
-                    .detach();
-            });
-            cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+        let opening = startup::open_with_wallpaper(cx, wallpaper, move |wallpaper, cx| {
+            let startup = WindowStartup { wallpaper, ..startup };
+            desktop::Desktop::open(cx, window_prefs, move |window, cx| {
+                ui::after_next_draw(window, |_, cx| {
+                    #[cfg(target_os = "macos")]
+                    desktop::app_menu::install(cx);
+                    let backend = ui_core::services::playback_backend(cx);
+                    cx.background_executor()
+                        .spawn_with_priority(gpui::Priority::Low, async move {
+                            if let Err(error) = backend.warm_up() {
+                                eprintln!("无法预热播放器：{error}");
+                            }
+                        })
+                        .detach();
+                });
+                cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+            })
         });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {

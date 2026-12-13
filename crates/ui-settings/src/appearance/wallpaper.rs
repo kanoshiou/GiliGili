@@ -17,7 +17,7 @@ use ui_core::preferences::{Wallpaper, WallpaperAdjustments};
 use ui_kit::ui::{
     Palette,
     settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, settings_switch},
-    wallpaper::{WallpaperFrame, WallpaperImage, WallpaperTarget},
+    wallpaper::{PreparedWallpaper, WallpaperFrame, WallpaperTarget},
 };
 
 use crate::{SettingsView, controls::disclosure_button, data};
@@ -45,7 +45,12 @@ pub(crate) struct WallpaperEditor {
 }
 
 impl WallpaperEditor {
-    pub(crate) fn new(saved: Wallpaper, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+    pub(crate) fn new(
+        saved: Wallpaper,
+        prepared: Option<PreparedWallpaper>,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> Self {
         let adjustments = saved.adjustments;
         let mut slider = |bounds: std::ops::RangeInclusive<u8>, value: u8| {
             cx.new(|_| {
@@ -97,8 +102,14 @@ impl WallpaperEditor {
             _subscriptions: subscriptions,
             bounds: None,
         };
-        if let Some(path) = editor.saved.path.clone() {
-            editor.load(path, false, window, cx);
+        match prepared {
+            Some(Ok(frame)) => editor.display(frame, window, cx),
+            Some(Err(message)) => editor.error = Some(message.into()),
+            None => {
+                if let Some(path) = editor.saved.path.clone() {
+                    editor.load(path, false, window, cx);
+                }
+            }
         }
         editor
     }
@@ -127,14 +138,7 @@ impl WallpaperEditor {
             let worker_path = path.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    WallpaperImage::load(&worker_path).map(|photo| {
-                        if follow_colors {
-                            photo.prepare_colors();
-                        }
-                        photo.render(target)
-                    })
-                })
+                .spawn(async move { WallpaperFrame::load(&worker_path, target, follow_colors) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.wallpaper.loading = None;
@@ -152,14 +156,7 @@ impl WallpaperEditor {
                             view.wallpaper.saved = view.settings.wallpaper.clone();
                             view.wallpaper.expanded = true;
                         }
-                        view.wallpaper.clear_images(cx);
-                        view.wallpaper.bounds =
-                            Some(cx.observe_window_bounds(window, |view, window, cx| {
-                                view.wallpaper.update_frame(window, cx);
-                            }));
-                        view.wallpaper.displayed = Some(display);
-                        view.wallpaper.prepare_colors(window, cx);
-                        view.wallpaper.update_frame(window, cx);
+                        view.wallpaper.display(display, window, cx);
                     }
                 }
                 window.refresh();
@@ -167,6 +164,16 @@ impl WallpaperEditor {
             });
         }));
         cx.notify();
+    }
+
+    fn display(&mut self, frame: WallpaperFrame, window: &mut Window, cx: &mut Context<SettingsView>) {
+        self.clear_images(cx);
+        self.bounds = Some(cx.observe_window_bounds(window, |view, window, cx| {
+            view.wallpaper.update_frame(window, cx);
+        }));
+        self.displayed = Some(frame);
+        self.prepare_colors(window, cx);
+        self.update_frame(window, cx);
     }
 
     fn replace_display(&mut self, next: Option<WallpaperFrame>, cx: &mut App) {
@@ -416,7 +423,7 @@ impl SettingsView {
         let editor = &mut self.wallpaper;
         if editor.saved.path != saved.path {
             editor.clear_images(cx);
-            *editor = WallpaperEditor::new(saved.clone(), window, cx);
+            *editor = WallpaperEditor::new(saved.clone(), None, window, cx);
             window.refresh();
         } else {
             let values = saved.adjustments;
