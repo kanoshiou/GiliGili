@@ -266,6 +266,56 @@ mod reply_export_tests {
     }
 
     #[test]
+    fn posted_replies_on_an_empty_last_page_are_evicted_and_can_be_reloaded() {
+        let empty = || Replies { root: comment(1, 2), items: Vec::new(), next: None };
+        let mut window = ReplyWindow::new(NonZeroU32::MAX, empty());
+        let posted = comment(2, 0);
+        window.insert_posted(posted.clone());
+        window.insert_posted(posted.clone());
+        let removed = comment(3, 0);
+        let removed_id = removed.id;
+        window.insert_posted(removed);
+        window.remove(removed_id);
+        for _ in 0..window::WINDOW_PAGES {
+            window.extend(NonZeroU32::MAX, empty(), false);
+        }
+        assert_eq!(window.replies.items, std::slice::from_ref(&posted));
+        for _ in 0..window::WINDOW_PAGES {
+            let Some(previous) = window.previous() else { break };
+            window.extend(previous, empty(), false);
+        }
+        assert_eq!(window.replies.next, Some(NonZeroU32::MAX));
+        assert!(window.replies.items.is_empty());
+        assert!(!window.contains(posted.id));
+        window.extend(NonZeroU32::MAX, Replies { items: vec![posted.clone()], ..empty() }, false);
+        assert_eq!(window.replies.items, [posted]);
+        assert_eq!(window.replies.next, None);
+    }
+
+    #[test]
+    fn limiting_retained_pages_resumes_at_the_first_discarded_page() {
+        let replies = |page: NonZeroU32| Replies {
+            root: comment(1, 100),
+            items: vec![comment(u64::from(page.get()) + 1, 0)],
+            next: page.checked_add(2),
+        };
+        let mut window = ReplyWindow::new(NonZeroU32::MIN, replies(NonZeroU32::MIN));
+        for _ in 0..window::WINDOW_PAGES * 2 {
+            let Some(page) = window.replies.next else { break };
+            window.extend(page, replies(page), true);
+        }
+        let mut loaded = window.replies.items.clone();
+        let discarded = loaded.split_off(window::WINDOW_PAGES);
+        window.limit_to_first_window();
+        assert_eq!(window.replies.items, loaded);
+        assert!(discarded.iter().all(|row| !window.contains(row.id)));
+        assert_eq!(
+            window.replies.next,
+            NonZeroU32::MIN.checked_add(2 * window::WINDOW_PAGES as u32)
+        );
+    }
+
+    #[test]
     fn resumes_loaded_replies_without_duplicates_or_reordering_the_view() {
         let root = comment(1, 3);
         let page = NonZeroU32::new(2).unwrap();
