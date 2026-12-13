@@ -583,7 +583,7 @@ pub const SEND_COMMENT_SHORTCUT: FixedShortcut = FixedShortcut::new(
 .action(FixedAction::SendComment);
 
 pub const FIXED: &[FixedShortcut] = &[
-    FixedShortcut::new("关闭当前面板／退出全屏", &[DISMISS], FixedScope::System)
+    FixedShortcut::new("关闭面板／退出全屏或影院模式", &[DISMISS], FixedScope::System)
         .action(FixedAction::Dismiss),
     FixedShortcut::new("搜索设置", &[SEARCH], FixedScope::Settings).action(FixedAction::SettingsSearch),
     FixedShortcut::new("下一个控件", &["tab"], FixedScope::System),

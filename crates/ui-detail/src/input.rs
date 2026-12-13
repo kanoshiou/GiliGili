@@ -14,7 +14,7 @@ use ui_kit::ui::player::{
 
 use super::{
     DanmakuPreferences, DetailView, FullscreenMode, Playback, Screenshot, chrome::ControlPanel,
-    fullscreen::HoldTrigger, timestamp,
+    fullscreen::HoldTrigger, overlay::ExpandedPlayerMode, timestamp,
 };
 
 const POINTER_SCROLL_IDLE: Duration = Duration::from_millis(250);
@@ -814,11 +814,12 @@ impl DetailView {
                 self.focus_keyboard_pane(PlayerPane::Player, window, cx);
                 return true;
             }
-            if self.is_player_fullscreen(window) {
-                self.toggle_fullscreen(window, cx);
-                return true;
+            match self.expanded_player_mode(window) {
+                Some(ExpandedPlayerMode::Fullscreen) => self.toggle_fullscreen(window, cx),
+                Some(ExpandedPlayerMode::Theater) => self.toggle_theater(window, cx),
+                None => return false,
             }
-            return false;
+            return true;
         }
         window.focus(&self.focus, cx);
         self.show_controls(window, cx);
