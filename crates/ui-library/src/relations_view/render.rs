@@ -132,7 +132,6 @@ impl RelationsView {
         &self,
         entity: &Entity<Self>,
         window: &Window,
-        scale: f32,
         cx: &gpui_kit::App,
     ) -> impl Iterator<Item = Button> {
         [
@@ -143,7 +142,7 @@ impl RelationsView {
         .into_iter()
         .filter(|(panel, _, _, _)| *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own()))
         .map(move |(panel, id, label, count)| {
-            banner_metric(id, label, count, scale, cx)
+            banner_metric(id, label, count, cx)
                 .disabled(self.editing)
                 .on_click(window.listener_for(entity, move |view, _, _, cx| {
                     view.select_panel(panel, cx);

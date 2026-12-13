@@ -59,6 +59,7 @@ pub trait SpaceSession: Send + Sync {
     ) -> Result<FavoritePage, RequestError>;
     fn profile(&self, uid: NonZeroU64) -> Result<Profile, RequestError>;
     fn mine_profile(&self) -> Result<Profile, RequestError>;
+    fn mine_banner(&self) -> Result<Option<String>, RequestError>;
     fn mine_dynamic_count(&self) -> Result<u64, RequestError>;
     fn medals(&self, uid: NonZeroU64) -> Result<Vec<Medal>, RequestError>;
     fn uid(&self) -> Option<NonZeroU64>;

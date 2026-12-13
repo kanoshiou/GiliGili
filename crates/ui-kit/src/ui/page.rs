@@ -717,27 +717,16 @@ pub fn banner_metric(
     id: &'static str,
     label: &'static str,
     count: Option<u64>,
-    scale: f32,
     cx: &App,
 ) -> Button {
     metric_button(id, label, count)
         .custom(banner_button_colors(cx))
-        .h(px(50. * scale))
-        .min_w(px(54. * scale))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .when_some(count, |column, count| {
-                    column.child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(super::abbreviated_count(count)),
-                    )
-                })
-                .child(div().text_xs().child(label)),
-        )
+        .small()
+        .compact()
+        .when_some(count, |button, count| {
+            button.child(div().font_weight(FontWeight::SEMIBOLD).child(super::abbreviated_count(count)))
+        })
+        .child(div().text_xs().child(label))
 }
 
 fn metric_button(id: &'static str, label: &'static str, count: Option<u64>) -> Button {

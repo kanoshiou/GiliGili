@@ -37,7 +37,7 @@ use crate::{
     space_account_view::{Section as AccountSection, SpaceAccountEvent, SpaceAccountView},
 };
 
-const SPACE_FEED_WIDTH: f32 = 760.;
+const SPACE_CONTENT_WIDTH: f32 = 760.;
 
 pub enum SpaceEvent {
     Dynamic(DynamicsEvent),
@@ -221,6 +221,10 @@ struct Layout {
 }
 
 impl Layout {
+    fn content_width(&self) -> f32 {
+        self.width.min(SPACE_CONTENT_WIDTH * self.scale)
+    }
+
     fn new(width: f32, mode: Mode, settings: &Settings) -> Self {
         let scale = settings.scale();
         let inset = if width / scale < 560. { INSET / 2. } else { INSET } * scale;
@@ -263,6 +267,8 @@ pub struct SpaceView {
     relations: Option<ProfileRelations>,
     account: Option<(Entity<SpaceAccountView>, Subscription)>,
     input: Entity<InputState>,
+    search_trigger: gpui_kit::FocusHandle,
+    search_open: bool,
     scroll: ScrollHandle,
     rails: HashMap<ContentKind, ScrollHandle>,
     reaction: ContentKind,
@@ -309,6 +315,10 @@ impl SpaceView {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         let input_events = cx.subscribe_in(&input, window, |view, _, event, _, cx| {
+            if matches!(event, InputEvent::Blur) && view.input.read(cx).value().trim().is_empty() {
+                view.search_open = false;
+                cx.notify();
+            }
             if matches!(event, InputEvent::PressEnter { .. })
                 || (matches!(event, InputEvent::Change)
                     && match &view.panel {
@@ -337,6 +347,8 @@ impl SpaceView {
             relations: None,
             account: None,
             input,
+            search_trigger: cx.focus_handle().tab_stop(true),
+            search_open: false,
             scroll: ScrollHandle::new(),
             rails: HashMap::new(),
             reaction: ContentKind::RecentCoins,
@@ -471,7 +483,7 @@ impl SpaceView {
             feed.update(cx, |feed, cx| {
                 feed.set_layout(
                     self.layout.width,
-                    Some(SPACE_FEED_WIDTH * self.layout.scale),
+                    Some(self.layout.content_width()),
                     palette,
                     settings,
                     cx,
@@ -527,12 +539,19 @@ impl SpaceView {
                     let background = executor.clone();
                     executor.spawn(async move {
                         let client = client?;
+                        let banner_client = client.clone();
+                        let banner = background.spawn(async move { banner_client.mine_banner() });
                         let value = client.mine_profile()?;
                         let mut expanded = value.clone();
+                        let executor = background.clone();
                         let previews = background.spawn(async move {
-                            expand_previews(&mut expanded, &client);
+                            expand_previews(&mut expanded, &client, &executor).await;
+                            expanded.banner = banner.await.unwrap_or_else(|_| {
+                                eprintln!("无法读取用户空间横幅（UID {uid}）");
+                                None
+                            });
                             profile.write_at(api.snapshots(), revision, &expanded);
-                            expanded.previews
+                            (expanded.previews, expanded.banner)
                         });
                         Ok((value, previews))
                     })
@@ -587,7 +606,8 @@ impl SpaceView {
             let _ = view.update(cx, |view, cx| {
                 view.profile_request = None;
                 if let Load::Ready(profile) = &mut view.profile {
-                    if let Some(previews) = expanded {
+                    if let Some((previews, banner)) = expanded {
+                        profile.banner = banner;
                         profile.previews = previews;
                     }
                     view.mine_checked = Some(std::time::Instant::now());
@@ -774,6 +794,7 @@ impl SpaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.search_open = false;
         if collection.is_none()
             && let Some(label) = search_label(kind, self.viewer == Some(self.link.uid))
         {
@@ -799,7 +820,7 @@ impl SpaceView {
             feed.update(cx, |view, cx| {
                 view.set_layout(
                     self.layout.width,
-                    Some(SPACE_FEED_WIDTH * self.layout.scale),
+                    Some(self.layout.content_width()),
                     self.palette,
                     &settings,
                     cx,
@@ -1085,18 +1106,32 @@ impl SpaceView {
     }
 }
 
-fn expand_previews(profile: &mut Profile, client: &SpaceClient) {
+async fn expand_previews(
+    profile: &mut Profile,
+    client: &SpaceClient,
+    executor: &gpui_kit::BackgroundExecutor,
+) {
     let uid = profile.uid;
+    let mut requests = Vec::new();
     for (kind, items) in &mut profile.previews {
-        let Some(limit) = rail_limit(*kind) else { continue };
-        if items.len() < limit {
-            match client.content(uid, *kind, "", None) {
-                Ok(page) if page.items.len() > items.len() => *items = page.items,
-                Ok(_) => {}
-                Err(_) => eprintln!("无法补全空间预览（UID {uid}，{}）", kind.label()),
-            }
-        }
+        let kind = *kind;
+        let Some(limit) = rail_limit(kind) else { continue };
         items.truncate(limit);
+        if items.len() < limit {
+            let client = client.clone();
+            let task = executor.spawn(async move { client.content(uid, kind, "", None) });
+            requests.push((kind, items, limit, task));
+        }
+    }
+    for (kind, items, limit, task) in requests {
+        match task.await {
+            Ok(mut page) if page.items.len() > items.len() => {
+                page.items.truncate(limit);
+                *items = page.items;
+            }
+            Ok(_) => {}
+            Err(_) => eprintln!("无法补全空间预览（UID {uid}，{}）", kind.label()),
+        }
     }
 }
 

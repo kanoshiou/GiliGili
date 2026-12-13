@@ -36,6 +36,7 @@ impl StatusColor {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WallpaperPanel {
     opacity: u8,
+    mask: u8,
     ink: u32,
     muted: u32,
 }
@@ -376,6 +377,7 @@ impl Palette {
         };
         self.panel = Some(WallpaperPanel {
             opacity,
+            mask: adjustments.normalized().mask,
             ink: readable(self.ink, panel, 6.),
             muted: readable(self.muted, panel, 4.8),
         });
@@ -445,6 +447,10 @@ impl Palette {
 
     pub fn has_wallpaper(self) -> bool {
         self.panel.is_some()
+    }
+
+    pub fn wallpaper_mask_alpha(self) -> Option<f32> {
+        self.panel.map(|panel| f32::from(panel.mask) / 100.)
     }
 
     pub fn interface_alpha(self) -> f32 {
@@ -837,6 +843,23 @@ mod tests {
             assert_eq!(glass.title_weight(), FontWeight::SEMIBOLD);
             assert_eq!(base.title_weight(), FontWeight::MEDIUM);
             assert!(glass.player() == base.player());
+        }
+    }
+
+    #[test]
+    fn wallpaper_mask_is_independent_of_interface_opacity() {
+        for base in [Palette::LIGHT, Palette::DARK] {
+            assert_eq!(base.wallpaper_mask_alpha(), None);
+            for mask in [0, 15, 65, 90, 255] {
+                let adjustments = WallpaperAdjustments {
+                    mask,
+                    interface_opacity: Some(28),
+                    ..Default::default()
+                };
+                let palette = base.with_wallpaper(adjustments, rgb(base.background));
+                assert_eq!(palette.wallpaper_mask_alpha(), Some(adjustments.opacity(false)));
+                assert_eq!(palette.interface_alpha(), 0.28);
+            }
         }
     }
 

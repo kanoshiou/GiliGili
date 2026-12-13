@@ -18,7 +18,7 @@ use gpui_kit::{
     },
     div, linear_color_stop, linear_gradient,
     prelude::*,
-    black, px, rgb, white,
+    black, px, rgb, transparent_black, white,
 };
 
 use ui_core::snapshot::{Load, Read};
@@ -30,9 +30,9 @@ use ui_kit::{
         self,
         browse::CONTROL_HEIGHT,
         page::{
-            MediaRail, banner_button_colors, library_search, list_playback_button, more_button,
-            banner_metric,
-            segmented_filter, thumbnail, underline_tab, underline_tabs,
+            MediaRail, banner_button_colors, banner_metric, icon_button, library_search,
+            list_playback_button, more_button, segmented_filter, thumbnail, underline_tab,
+            underline_tabs,
         },
     },
 };
@@ -82,7 +82,7 @@ impl Render for SpaceView {
             })
             .when(!feed, |view| view.track_scroll(&self.scroll))
             .px(px(self.layout.inset))
-            .pt(px(18.))
+            .pt(px(12.))
             .pb_4()
             .child(
                 div()
@@ -111,6 +111,11 @@ impl SpaceView {
             Panel::Medals(_) | Panel::Account => None,
         };
         let own = self.viewer == Some(profile.uid);
+        let content_width = match &self.panel {
+            Panel::Dynamics { .. } | Panel::Account => self.layout.content_width(),
+            Panel::Content(_) if self.mode == Mode::Mine => self.layout.content_width(),
+            _ => self.layout.width,
+        };
         let controls = match &self.panel {
             Panel::Dynamics { feed, .. } => Some(self.dynamic_controls(feed, cx)),
             Panel::Content(content) if content.upload_overview() => {
@@ -121,11 +126,16 @@ impl SpaceView {
         let about: AnyElement = match &self.panel {
             Panel::Home => self.home(profile, own, cx).into_any_element(),
             Panel::Dynamics { feed, .. } => feed.clone().into_any_element(),
-            Panel::Content(content) => self.content_panel(profile, content, cx).into_any_element(),
+            Panel::Content(content) => self
+                .content_panel(profile, content, cx)
+                .w_full()
+                .max_w(px(content_width))
+                .mx_auto()
+                .into_any_element(),
             Panel::Medals(medals) => self.medal_panel(medals, cx).into_any_element(),
             Panel::Account => div()
                 .w_full()
-                .max_w(px(ui::settings::READING_WIDTH * self.layout.scale))
+                .max_w(px(content_width))
                 .mx_auto()
                 .children(self.account.as_ref().map(|(view, _)| view.clone()))
                 .into_any_element(),
@@ -133,12 +143,14 @@ impl SpaceView {
         div()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(8.))
             .when(feed, |view| view.flex_1().min_h_0())
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
+                    .mb(px(4.))
                     .child(self.header(profile, Header::Space, window, cx))
                     .when(self.mode == Mode::User && !profile.description.trim().is_empty(), |page| {
                         page.child(self.muted(profile.description.clone()).mt_2())
@@ -152,8 +164,9 @@ impl SpaceView {
                     .flex_none()
                     .items_center()
                     .gap_x_2()
-                    .border_b_1()
-                    .border_color(self.palette.panel_border())
+                    .w_full()
+                    .max_w(px(content_width))
+                    .mx_auto()
                     .child(
                         underline_tabs("space-tabs")
                             .children(
@@ -256,31 +269,33 @@ impl SpaceView {
             .flex()
             .flex_col()
             .justify_end()
-            .min_h(px((144. * scale).clamp(130., 150.)))
+            .min_h(px(150.))
             .rounded(radius)
-            .overflow_hidden()
-            .bg(rgb(self.palette.surface))
+            .bg(rgb(self.palette.player().surface))
             .when_some(profile.banner.as_deref(), |card, banner| {
+                let mask = self.palette.wallpaper_mask_alpha().unwrap_or(0.24);
                 card.child(div().absolute().inset_0().child(ui::display_cover(
                     Some(banner),
                     ObjectFit::Cover,
                     radius,
                 )))
+                .when(mask > 0., |card| {
+                    card.child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
+                        180.,
+                        linear_color_stop(transparent_black(), 0.35),
+                        linear_color_stop(black().opacity(mask), 1.),
+                    )))
+                })
             })
-            .child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
-                180.,
-                linear_color_stop(black().opacity(0.20), 0.),
-                linear_color_stop(black().opacity(0.85), if narrow { 0.22 } else { 0.76 }),
-            )))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px(px(HEADER_PADDING * scale))
-                    .pb(px(if narrow { 8. } else { 12. } * scale))
                     .text_color(white())
-                    .when(narrow, |row| row.flex_col().items_stretch().pt(px(16.)))
+                    .px(px(HEADER_PADDING * scale))
+                    .py(px(12.))
+                    .when(narrow, |row| row.flex_col().items_stretch())
                     .child(identity)
                     .child(metrics),
             )
@@ -356,15 +371,14 @@ impl SpaceView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let scale = self.layout.scale;
-        let row = self.flow().gap_1().flex_none();
+        let row = self.flow().gap_1().flex_none().max_w_full();
         if let Some(relations) = &self.relations {
             let view = &relations.view;
-            row.children(view.read(cx).profile_metrics(view, window, scale, cx))
+            row.children(view.read(cx).profile_metrics(view, window, cx))
         } else {
             let metric = |id, label, count| match header {
                 Header::Media => ui::page::profile_metric(id, label, count, self.palette),
-                Header::Space => banner_metric(id, label, count, scale, cx),
+                Header::Space => banner_metric(id, label, count, cx),
             };
             row.child(metric("mine-dynamics", "动态", self.dynamic_count).on_click(cx.listener(
                 |_, _, _, cx| {
@@ -396,6 +410,7 @@ impl SpaceView {
             .items_center()
             .min_w_0()
             .group("space-uid")
+            .text_color(white())
             .child(ui::feedback::copy_button(
                 format!("copy-space-uid-{uid}"),
                 format!("UID {uid}"),
@@ -408,6 +423,7 @@ impl SpaceView {
                         .max_w_full()
                         .cursor_pointer()
                         .font_family(font)
+                        .text_xs()
                         .tooltip(format!("复制 UID {uid}"))
                 },
             ))
@@ -433,13 +449,13 @@ impl SpaceView {
         let name = div()
             .min_w_0()
             .truncate()
-            .text_lg()
+            .when_else(compact, |name| name.text_lg(), |name| name.text_size(px(18.)))
             .font_weight(FontWeight::SEMIBOLD)
             .child(profile.name.clone());
         let name = if let Some(accounts) = accounts {
             let trigger = Button::new("mine-account")
                 .ghost()
-                .when(header == Header::Space, |button| button.custom(banner_button_colors(cx)))
+                .when(!compact, |button| button.custom(banner_button_colors(cx)))
                 .px_1()
                 .max_w_full()
                 .accessibility_label(format!("切换账号 · {}", profile.name))
@@ -457,6 +473,24 @@ impl SpaceView {
         } else {
             name
         };
+        let palette = if compact {
+            self.palette
+        } else {
+            self.palette.player()
+        };
+        let badge = |label: String, color| {
+            div()
+                .flex_none()
+                .rounded_sm()
+                .px_1()
+                .bg(rgb(color).opacity(0.12))
+                .when(!compact, |badge| badge.bg(black().opacity(0.46)))
+                .text_color(rgb(color))
+                .text_size(px(11.))
+                .line_height(px(17.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label)
+        };
         let details = self.flow().gap_y_0().when(accounts.is_some(), |row| {
             let coins = summary
                 .and_then(|s| s.coin_balance)
@@ -469,7 +503,8 @@ impl SpaceView {
                     .child(format!("硬币 {coins}"));
             }
             row.pl_1()
-                .text_sm()
+                .text_xs()
+                .text_color(white())
                 .child(format!("硬币 {coins}"))
                 .when_some(bcoin, |row, value| row.child(format!("· B币 {value}")))
                 .child("·")
@@ -482,8 +517,8 @@ impl SpaceView {
             .items_center()
             .child(ui_account::avatar(
                 profile.avatar.as_ref(),
-                px(if compact { 36. } else { AVATAR_SIZE } * scale),
-                self.palette,
+                px(if compact { 36. * scale } else { AVATAR_SIZE }),
+                palette,
             ))
             .child(
                 div()
@@ -501,28 +536,16 @@ impl SpaceView {
                             .items_center()
                             .gap_2()
                             .child(name)
-                            .children(profile.level.map(|level| {
-                                div()
-                                    .flex_none()
-                                    .rounded_full()
-                                    .px_2()
-                                    .py_0p5()
-                                    .bg(rgb(self.palette.info.tint))
-                                    .text_color(rgb(self.palette.info.ink))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("LV{level}"))
-                            }))
+                            .children(
+                                profile
+                                    .level
+                                    .map(|level| badge(format!("LV{level}"), palette.warning.ink)),
+                            )
                             .children(ui_account::membership_label(summary).map(|_| {
-                                div()
-                                    .flex_none()
-                                    .rounded_full()
-                                    .px_2()
-                                    .py_0p5()
-                                    .bg(rgb(self.palette.info.tint))
-                                    .text_color(rgb(self.palette.info.ink))
-                                    .text_xs()
-                                    .child("大会员")
+                                badge(
+                                    "大会员".to_owned(),
+                                    if palette.is_dark() { 0xff91b6 } else { 0xb62860 },
+                                )
                             }))
                             .children(
                                 profile
@@ -619,13 +642,18 @@ impl SpaceView {
             .flex_col()
             .gap_1()
             .child(rail.heading(tabs, div(), all))
-            .child(rail.row().children(items.iter().enumerate().map(|(index, item)| {
+            .child(rail.items(cx, move |view, index, width, cx| {
+                let Load::Ready(profile) = &view.profile else {
+                    return None;
+                };
+                let (_, items) = profile.previews.iter().find(|(key, _)| *key == kind)?;
+                let item = items.get(index)?;
                 let metadata = item.video_metadata.as_ref();
                 let cover = thumbnail(
                     ui::cover(item.image.as_ref(), ObjectFit::Cover),
                     metadata.and_then(|video| video.duration),
                     None,
-                    self.palette,
+                    view.palette,
                 );
                 let creator = metadata.and_then(|video| video.creator.clone()).unwrap_or_default();
                 let card = ui::page::media_card(
@@ -633,16 +661,16 @@ impl SpaceView {
                     &item.title,
                     creator,
                     cover,
-                    rail.width(),
-                    self.palette,
+                    width,
+                    view.palette,
                 );
                 let ItemTarget::Link(link) = &item.target else {
-                    return card.into_any_element();
+                    return Some(card.into_any_element());
                 };
                 let video = VideoCardMenu::from_link(link, &item.title, item.image.as_deref(), None);
                 let target = link.clone();
-                let palette = self.palette;
-                VideoCardMenu::bind(
+                let palette = view.palette;
+                Some(VideoCardMenu::bind(
                     card.role(gpui_kit::accesskit::Role::Link)
                         .aria_label(item.title.clone())
                         .focusable()
@@ -654,8 +682,8 @@ impl SpaceView {
                             cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Content(target.clone()))),
                         ),
                     video,
-                )
-            })));
+                ))
+            }));
         (header, Some(div().child(section)))
     }
 
@@ -784,6 +812,34 @@ impl SpaceView {
         ))
     }
 
+    fn space_search(&self, kind: ContentKind, cx: &Context<Self>) -> Option<AnyElement> {
+        let label = search_label(kind, self.viewer == Some(self.link.uid))?;
+        if !self.search_open {
+            return Some(
+                icon_button("space-search", IconName::Search, label)
+                    .track_focus(&self.search_trigger)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.search_open = true;
+                        view.input.update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .max_w_full()
+                .on_action(cx.listener(|view, _: &gpui_kit::base::input::Escape, window, cx| {
+                    view.input.update(cx, |input, cx| input.clean(window, cx));
+                    view.search_open = false;
+                    view.search_trigger.focus(window, cx);
+                    cx.notify();
+                }))
+                .child(Styled::h(library_search(&self.input, cx), CONTROL_HEIGHT))
+                .into_any_element(),
+        )
+    }
+
     fn dynamic_controls(
         &self,
         feed: &gpui_kit::Entity<ui_dynamics::DynamicsView>,
@@ -811,7 +867,7 @@ impl SpaceView {
         self.flow()
             .justify_end()
             .child(filter)
-            .child(Styled::h(library_search(&self.input, cx), CONTROL_HEIGHT))
+            .children(self.space_search(ContentKind::Dynamics, cx))
     }
 
     fn content_controls(&self, profile: &Profile, content: &Content, cx: &Context<Self>) -> Div {
@@ -874,15 +930,12 @@ impl SpaceView {
             });
 
             let own = self.viewer == Some(self.link.uid);
-            let searchable = search_label(kind, own).is_some();
             return self
                 .flow()
                 .justify_end()
                 .children(filter)
                 .children(playlist)
-                .when(searchable, |row| {
-                    row.child(Styled::h(library_search(&self.input, cx), CONTROL_HEIGHT))
-                })
+                .children(self.space_search(kind, cx))
                 .when(own, |row| {
                     row.child(
                         Button::new("space-submit")
@@ -993,7 +1046,12 @@ impl SpaceView {
             Read::Ready(emotes) => Some(emotes),
             _ => None,
         };
-        let grid = self.layout.grid;
+        let grid = if self.mode == Mode::Mine && tab != SpaceTab::Home {
+            let settings = &cx.global::<ui_core::services::CurrentSettings>().0;
+            ui::grid::CardGrid::library(self.layout.content_width(), settings)
+        } else {
+            self.layout.grid
+        };
         let width = grid.width;
         let recent = self.mode == Mode::Mine
             && matches!(kind, ContentKind::RecentCoins | ContentKind::RecentLikes);

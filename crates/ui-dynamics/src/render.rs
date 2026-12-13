@@ -115,6 +115,7 @@ impl Render for DynamicsView {
         let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
         let feed = panel.is_none() && matches!(self.body, Body::Feed(_));
         let detail = panel.is_none() && matches!(self.body, Body::Post(..));
+        let inset = !feed && !detail && (self.space.is_none() || panel.is_some());
         let max_width = px(self.reading_width());
         let virtualized = panel.is_none()
             && (self.body.listing().is_some()
@@ -135,6 +136,7 @@ impl Render for DynamicsView {
             .children(
                 palette
                     .reading_surface()
+                    .filter(|_| self.space.is_none() || panel.is_some() || self.body.listing().is_none())
                     .map(|fill| div().absolute().inset_0().w_full().max_w(max_width).mx_auto().bg(fill)),
             )
             .children((header.is_some() || self.notice.is_some()).then(|| {
@@ -185,7 +187,7 @@ impl Render for DynamicsView {
                     .w_full()
                     .when(!virtualized || detail, |column| column.max_w(max_width).mx_auto())
                     .when(!detail, |column| column.pb_3())
-                    .when(!feed && !detail, |column| column.pt_3())
+                    .when(inset, |column| column.pt_3())
                     .when(virtualized, |column| column.flex_1())
                     .child(content);
                 if virtualized {
@@ -195,7 +197,7 @@ impl Render for DynamicsView {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .when(!feed && !detail, |viewport| viewport.px(ui::rem(INSET)))
+                        .when(inset, |viewport| viewport.px(ui::rem(INSET)))
                         .child(column)
                 } else {
                     ui::scroll_area(
@@ -207,7 +209,7 @@ impl Render for DynamicsView {
                                 "dynamic-feed-scroll"
                             })
                             .w_full()
-                            .when(!feed && !detail, |viewport| viewport.px(ui::rem(INSET)))
+                            .when(inset, |viewport| viewport.px(ui::rem(INSET)))
                             .child(column.min_h_full()),
                     )
                 }
@@ -236,10 +238,11 @@ impl DynamicsView {
         }
     }
 
-    fn reading_width(&self) -> f32 {
+    pub fn reading_width(&self) -> f32 {
         let (reference, inset) = match (&self.panel, &self.body) {
             (None, Body::Feed(_)) => (ReadingPage::DynamicsFeed.default_width(self.scale), 0.),
             (None, Body::Post(..)) => (ReadingPage::DynamicDetail.default_width(self.scale), 0.),
+            (None, Body::User(..)) if self.space.is_some() => (self.width, 0.),
             (None, Body::Topics { .. }) => (920. * self.scale, INSET),
             _ => (ReadingPage::DynamicDetail.default_width(self.scale), INSET),
         };

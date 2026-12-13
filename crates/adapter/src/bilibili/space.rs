@@ -248,6 +248,10 @@ impl SpaceSession for SpaceClient {
         Self::mine_profile(self)
     }
 
+    fn mine_banner(&self) -> Result<Option<String>, RequestError> {
+        Self::mine_banner(self)
+    }
+
     fn mine_dynamic_count(&self) -> Result<u64, RequestError> {
         Self::mine_dynamic_count(self)
     }

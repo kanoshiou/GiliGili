@@ -23,7 +23,11 @@ impl SpaceClient {
 
     pub fn mine_profile(&self) -> Result<Profile, RequestError> {
         let uid = self.auth()?.account().mid;
-        self.profile(uid)
+        Ok(self.profile_data(uid)?.into_profile(uid, None))
+    }
+
+    pub fn mine_banner(&self) -> Result<Option<String>, RequestError> {
+        self.profile_banner(self.auth()?.account().mid)
     }
 
     pub fn mine_dynamic_count(&self) -> Result<u64, RequestError> {
