@@ -80,7 +80,7 @@ impl LiveView {
         if self.dismiss_control_menu(window, cx) {
             return true;
         }
-        if self.dismiss_chat_pane(window, cx) {
+        if self.dismiss_player_chat(window, cx) || self.dismiss_chat_pane(window, cx) {
             return true;
         }
         if self.dismiss_chat_message(window, cx) || self.close_expanded_chat(window, cx) {
@@ -163,12 +163,13 @@ impl LiveView {
     }
 
     fn open_keyboard_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_control_panel();
-        if self.expanded(window) {
-            self.open_expanded_chat(window, cx);
+        if self.audio_only {
+            self.close_control_panel();
+            self.focus_chat_composer(window, cx);
+            cx.notify();
+        } else {
+            self.focus_player_chat(window, cx);
         }
-        self.focus_chat_composer(window, cx);
-        cx.notify();
     }
 
     pub(super) fn return_from_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {

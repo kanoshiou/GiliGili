@@ -17,10 +17,7 @@ use gpui_kit::{
     px, rgb, uniform_list, white,
 };
 
-use super::{
-    DanmakuPreferences, Fetch, Id, SegmentRequest,
-    compose::{FLOATING_GAP, FLOATING_HEIGHT},
-};
+use super::{DanmakuPreferences, Fetch, Id, SegmentRequest};
 use ui_core::snapshot::Load;
 use crate::{
     DetailView, Phase, Playback, Progress,
@@ -32,8 +29,10 @@ use ui_core::shortcuts::{Shortcut, SidebarCommand};
 use ui_kit::ui::{
     self, ConfirmAction,
     player::{
-        self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, danmaku::HOVER_HEIGHT, sidebar_tool_button,
-        sidebar_toolbar,
+        self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT,
+        danmaku::HOVER_HEIGHT,
+        sidebar_tool_button, sidebar_toolbar,
+        compose::{FLOATING_GAP, FLOATING_HEIGHT, ToolbarEditor},
     },
     scroll_latch::ScrollFrame,
 };
@@ -158,36 +157,29 @@ impl DetailView {
         let editor = match layout {
             ControlLayout::Wide => self
                 .danmaku_editor(width, window, cx)
-                .map(IntoElement::into_any_element),
+                .map(|editor| ToolbarEditor::Inline(editor.into_any_element())),
             ControlLayout::Medium => self.danmaku_compose_button(cx).map(|trigger| {
-                self.floating_danmaku_editor(trigger, width, window, cx)
-                    .into_any_element()
+                let popup = self.floating_danmaku_editor(trigger, width, window, cx);
+                ToolbarEditor::Trigger(popup.into_any_element())
             }),
             ControlLayout::Compact => None,
         };
-        player::danmaku_toolbar()
-            .when(layout == ControlLayout::Wide && editor.is_some(), |toolbar| {
-                toolbar.flex_1().max_w(px(440.))
-            })
-            .child(toggle)
-            .child(
-                self.danmaku_settings_popover(
-                    self.control_icon("danmaku-settings", "sliders-horizontal", "弹幕设置", None, cx)
-                        .track_focus(&settings_focus)
-                        .capture_any_mouse_down(move |event, window, cx| {
-                            if event.button == MouseButton::Left {
-                                window.focus(&settings_focus, cx);
-                            }
-                        })
-                        .when(!enabled && settings.is_none(), |button| button.opacity(INACTIVE_OPACITY)),
-                    settings,
-                    cx,
-                ),
-            )
-            .when(editor.is_some(), |toolbar| {
-                toolbar.child(div().w(px(1.)).h(px(14.)).flex_none().bg(white().opacity(0.08)))
-            })
-            .children(editor)
+        player::danmaku_toolbar(
+            toggle,
+            self.danmaku_settings_popover(
+                self.control_icon("danmaku-settings", "sliders-horizontal", "弹幕设置", None, cx)
+                    .track_focus(&settings_focus)
+                    .capture_any_mouse_down(move |event, window, cx| {
+                        if event.button == MouseButton::Left {
+                            window.focus(&settings_focus, cx);
+                        }
+                    })
+                    .when(!enabled && settings.is_none(), |button| button.opacity(INACTIVE_OPACITY)),
+                settings,
+                cx,
+            ),
+            editor,
+        )
     }
 
     pub(crate) fn danmaku_list_button(&self, cx: &Context<Self>) -> Button {

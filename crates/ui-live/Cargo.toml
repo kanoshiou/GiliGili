@@ -22,3 +22,6 @@ url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 platform.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

@@ -468,7 +468,7 @@ impl LiveView {
     ) -> Div {
         let fullscreen = self.is_player_fullscreen(window);
         let theater = self.is_theater(window);
-        let compact = available[0] < 440.;
+        let compact = available[0] < 480.;
         let active = self.active();
         let playing = active.is_some_and(|active| !active.paused);
         let danmaku = self.prefs.live_display.danmaku;
@@ -574,28 +574,28 @@ impl LiveView {
                         row.children(self.stream_popover(available, palette, compact, cx))
                     })
                     .when(!self.audio_only, |row| {
-                        row.child(
-                            player::danmaku_toolbar()
-                                .child(player::danmaku_toggle(
-                                    live_icon(
-                                        "live-toggle-danmaku",
-                                        if danmaku { "chat-lines" } else { "chat-lines-off" },
-                                        if danmaku { "关闭弹幕" } else { "开启弹幕" },
-                                        Some(Shortcut::Danmaku),
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, event, window, cx| {
-                                            focus_after_pointer(event, &view.focus, window, cx);
-                                            view.toggle_danmaku(cx);
-                                        },
-                                    )),
-                                    danmaku,
-                                    palette,
+                        row.child(player::danmaku_toolbar(
+                            player::danmaku_toggle(
+                                live_icon(
+                                    "live-toggle-danmaku",
+                                    if danmaku { "chat-lines" } else { "chat-lines-off" },
+                                    if danmaku { "关闭弹幕" } else { "开启弹幕" },
+                                    Some(Shortcut::Danmaku),
                                     cx,
-                                ))
-                                .child(self.danmaku_popover(available, palette, cx)),
-                        )
+                                )
+                                .on_click(cx.listener(
+                                    |view, event, window, cx| {
+                                        focus_after_pointer(event, &view.focus, window, cx);
+                                        view.toggle_danmaku(cx);
+                                    },
+                                )),
+                                danmaku,
+                                palette,
+                                cx,
+                            ),
+                            self.danmaku_popover(available, palette, cx),
+                            Some(self.player_chat_editor(available[0], window, cx)),
+                        ))
                     })
                     .child(trailing.when(compact, |group| group.gap_0())),
             )

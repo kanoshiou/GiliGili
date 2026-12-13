@@ -22,10 +22,13 @@ use gpui_kit::{
 };
 
 use ui_core::actions::OpenSpace;
+use ui_core::shortcuts::Shortcut;
+use ui_kit::ui::player::compose;
+use crate::presentation::live_icon;
 use ui_core::preferences::media::ChatMedals;
 use ui_kit::ui::{self, Palette, feedback::copy_button, player::input::focus_after_pointer};
 
-use super::{LIKE_CONFIRMATION_DURATION, LiveView, Load, Pane, Selection};
+use super::{ChatPost, LIKE_CONFIRMATION_DURATION, LiveView, Load, Pane, Selection};
 
 impl LiveView {
     pub(crate) fn chat_panel(&self, cx: &Context<Self>) -> Div {
@@ -132,6 +135,44 @@ impl LiveView {
                     .map(|selection| self.chat_selection(selection, cx)),
             )
             .child(self.chat_composer(cx))
+    }
+
+    pub(crate) fn player_chat_editor(
+        &self,
+        width: f32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> compose::ToolbarEditor {
+        let palette = self.palette.player();
+        let editor = || {
+            let unavailable = self.chat.session.main_client(true).err();
+            compose::Editor {
+                input: &self.chat.player_input,
+                input_id: "live-player-chat-input",
+                focus: &self.chat.player_focus.scope,
+                unavailable: unavailable.as_deref(),
+                busy: self.chat.session.send.is_some(),
+                prefix: None,
+                preview: None,
+                palette,
+            }
+            .render(Self::send_player_chat, window, cx)
+        };
+        if width >= 600. {
+            return compose::ToolbarEditor::Inline(editor().into_any_element());
+        }
+        let trigger =
+            live_icon("live-edit-danmaku", "pencil", "编辑弹幕", Some(Shortcut::ComposeDanmaku), cx)
+                .track_focus(&self.chat.player_focus.trigger)
+                .on_click(cx.listener(|view, _, window, cx| view.focus_player_chat(window, cx)));
+        let popup = compose::popup(
+            trigger,
+            self.editing_player_chat(window, cx).then(editor),
+            (width - 24.).max(1.),
+            px(0.),
+            palette,
+        );
+        compose::ToolbarEditor::Trigger(popup.into_any_element())
     }
 
     fn chat_composer(&self, cx: &Context<Self>) -> Div {
@@ -243,7 +284,7 @@ impl LiveView {
                                 "发送"
                             })
                             .on_click(
-                                cx.listener(|view, _, window, cx| view.send_chat(None, window, cx)),
+                                cx.listener(|view, _, window, cx| view.send_sidebar_chat(window, cx)),
                             ),
                     ),
             )
@@ -567,7 +608,7 @@ impl LiveView {
                             EmoteAction::Locked(reason) => button.disabled(true).tooltip(reason),
                             EmoteAction::Send(unique) => {
                                 button.on_click(cx.listener(move |view, _, window, cx| {
-                                    view.send_chat(Some(unique.clone()), window, cx)
+                                    view.send_chat(ChatPost::Emote(unique.clone()), window, cx)
                                 }))
                             }
                             EmoteAction::Insert => {

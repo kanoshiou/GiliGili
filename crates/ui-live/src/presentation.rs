@@ -398,6 +398,7 @@ impl LiveView {
                     || self.overlay.header_hovered
                     || !self.expanded(window) && self.overlay.stage_hovered)
             || self.control_menu.active().is_some()
+            || self.editing_player_chat(window, cx)
             || self.controls_focus.contains_focused(window, cx)
             || window.last_input_was_keyboard()
                 && self.focus.contains_focused(window, cx)

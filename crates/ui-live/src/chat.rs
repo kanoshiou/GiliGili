@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 
 use media_core::playback::Phase;
+use ui_kit::ui::player::compose::EditorFocus;
 
 use super::{LiveView, State};
 
@@ -30,6 +31,8 @@ const SEND_CONFIRMATION_DURATION: Duration = Duration::from_millis(1600);
 
 pub(super) struct Chat {
     composer: Entity<InputState>,
+    player_input: Entity<InputState>,
+    player_focus: EditorFocus,
     keyboard_focus: gpui_kit::FocusHandle,
     pane_focus: gpui_kit::FocusHandle,
     medals_focus: gpui_kit::FocusHandle,
@@ -37,7 +40,25 @@ pub(super) struct Chat {
     shield_input: Entity<InputState>,
     scroll: ScrollHandle,
     session: RoomSession,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
+}
+
+enum ChatPost {
+    Sidebar { draft: String, reply: Option<ReplyTo> },
+    Player(String),
+    Emote(String),
+}
+
+impl ChatPost {
+    fn outgoing(&self) -> OutgoingDanmaku<'_> {
+        match self {
+            Self::Sidebar { draft, reply } => {
+                OutgoingDanmaku::Text { message: draft.trim(), reply: reply.as_ref() }
+            }
+            Self::Player(draft) => OutgoingDanmaku::Text { message: draft.trim(), reply: None },
+            Self::Emote(unique) => OutgoingDanmaku::Emote(unique),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -150,13 +171,39 @@ struct MedalList {
     next_page: Option<u32>,
 }
 
+impl RoomSession {
+    fn main_client(&self, authenticated: bool) -> Result<(&LiveClient, NonZeroU64), String> {
+        let Some(room) = self.room else {
+            return Err("直播间尚未就绪".into());
+        };
+        let Some(clients) = &self.clients else {
+            return Err("正在读取直播账号…".into());
+        };
+        match &clients.main {
+            Ok(client) if !authenticated || client.uid().is_some() => Ok((client, room)),
+            Ok(_) => Err("请先登录主账号。".into()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+
 impl Chat {
     pub(super) fn new(window: &mut Window, cx: &mut Context<LiveView>) -> Self {
         let composer = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
+        let player_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
+        let player_events =
+            cx.subscribe_in(&player_input, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => view.send_player_chat(window, cx),
+                InputEvent::Focus => {
+                    view.close_control_panel();
+                    cx.notify();
+                }
+                InputEvent::Blur | InputEvent::Change => cx.notify(),
+            });
         let shield_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词或用户 UID"));
         let compose_events = cx.subscribe_in(&composer, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                view.send_chat(None, window, cx);
+                view.send_sidebar_chat(window, cx);
             }
         });
         let shield_events =
@@ -171,6 +218,8 @@ impl Chat {
             });
         Self {
             composer,
+            player_input,
+            player_focus: EditorFocus::new(cx),
             keyboard_focus: cx.focus_handle().tab_stop(true),
             pane_focus: cx.focus_handle(),
             medals_focus: cx.focus_handle().tab_stop(true),
@@ -178,7 +227,7 @@ impl Chat {
             shield_input,
             scroll: ScrollHandle::new(),
             session: RoomSession::default(),
-            _subscriptions: [compose_events, shield_events],
+            _subscriptions: [compose_events, player_events, shield_events],
         }
     }
 
@@ -187,6 +236,8 @@ impl Chat {
         self.scroll = ScrollHandle::new();
         if let Some(window) = window {
             self.composer.update(cx, |input, cx| input.set_value("", window, cx));
+            self.player_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
             self.shield_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -288,22 +339,37 @@ impl LiveView {
     }
 
     fn main_client(&mut self, authenticated: bool) -> Option<(LiveClient, NonZeroU64)> {
-        let room = self.chat.session.room?;
-        let Some(clients) = self.chat.session.clients.as_ref() else {
-            self.chat.session.feedback = Some("正在读取直播账号…".into());
-            return None;
-        };
-        match &clients.main {
-            Ok(client) if !authenticated || client.uid().is_some() => Some((client.clone(), room)),
-            Ok(_) => {
-                self.chat.session.feedback = Some("请先登录主账号。".into());
-                None
-            }
-            Err(error) => {
-                self.chat.session.feedback = Some(error.to_string());
+        match self.chat.session.main_client(authenticated) {
+            Ok((client, room)) => Some((client.clone(), room)),
+            Err(message) => {
+                self.chat.session.feedback = Some(message);
                 None
             }
         }
+    }
+
+    pub(super) fn editing_player_chat(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.chat.player_focus.editing(&self.chat.player_input, window, cx)
+    }
+
+    pub(super) fn focus_player_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_control_panel();
+        if self.chat.session.main_client(true).is_ok() {
+            self.chat.player_input.update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            window.focus(&self.chat.player_focus.scope, cx);
+        }
+        self.show_controls(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn dismiss_player_chat(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editing_player_chat(window, cx) {
+            return false;
+        }
+        self.chat.player_focus.restore(&self.focus, window, cx);
+        cx.notify();
+        true
     }
 
     pub(super) fn chat_region(&self) -> &gpui_kit::FocusHandle {
@@ -344,59 +410,83 @@ impl LiveView {
         true
     }
 
-    fn send_chat(&mut self, emote: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.session.send.is_some() {
-            return;
+    fn send_player_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.chat.player_input.read(cx);
+        if !input.is_composing() {
+            self.send_chat(ChatPost::Player(input.value().to_string()), window, cx);
         }
+    }
+
+    fn send_sidebar_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.chat.composer.read(cx).value().to_string();
-        if emote.is_none() && draft.trim().is_empty() {
+        let reply = self.chat.session.reply.as_ref().map(|(_, reply)| reply.clone());
+        self.send_chat(ChatPost::Sidebar { draft, reply }, window, cx);
+    }
+
+    fn send_chat(&mut self, post: ChatPost, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.session.send.is_some()
+            || matches!(post.outgoing(), OutgoingDanmaku::Text { message: "", .. })
+        {
             return;
         }
         let Some((client, room)) = self.main_client(true) else {
             cx.notify();
             return;
         };
-        let reply = self.chat.session.reply.as_ref().map(|(_, reply)| reply.clone());
-        let as_text = emote.is_none();
-        let submitted = draft.clone();
-        self.chat.session.feedback = None;
-        self.chat.session.send_confirmation = None;
+        let player = matches!(post, ChatPost::Player(_));
+        if !player {
+            self.chat.session.feedback = None;
+            self.chat.session.send_confirmation = None;
+        }
         self.chat.session.send = Some(Self::chat_request(
             window,
             cx,
             move || {
-                let outgoing = match emote.as_deref() {
-                    Some(unique) => OutgoingDanmaku::Emote(unique),
-                    None => OutgoingDanmaku::Text { message: submitted.trim(), reply: reply.as_ref() },
-                };
-                client.send(room, outgoing)
+                client.send(room, post.outgoing())?;
+                Ok(post)
             },
             move |view, result, window, cx| {
                 view.chat.session.send.take();
                 match result {
-                    Ok(()) => {
-                        if as_text && view.chat.composer.read(cx).value().as_ref() == draft {
-                            view.chat
-                                .composer
-                                .update(cx, |input, cx| input.set_value("", window, cx));
-                            view.chat.session.reply = None;
-                            if view.chat_composer_focused(window, cx) {
-                                view.return_from_chat(window, cx);
-                            }
-                        }
-                        view.chat.session.send_confirmation = Some(cx.spawn(async |view, cx| {
-                            cx.background_executor().timer(SEND_CONFIRMATION_DURATION).await;
-                            let _ = view.update(cx, |view, cx| {
-                                view.chat.session.send_confirmation = None;
-                                cx.notify();
-                            });
-                        }));
-                    }
+                    Ok(post) => view.chat_sent(post, window, cx),
+                    Err(error) if player => view.player_hint(error.to_string(), window, cx),
                     Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
             },
         ));
         cx.notify();
+    }
+
+    fn chat_sent(&mut self, post: ChatPost, window: &mut Window, cx: &mut Context<Self>) {
+        match post {
+            ChatPost::Player(draft) => {
+                if self.chat.player_input.read(cx).value().as_ref() == draft {
+                    self.chat
+                        .player_input
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    self.dismiss_player_chat(window, cx);
+                }
+                self.player_hint("已发送", window, cx);
+                return;
+            }
+            ChatPost::Sidebar { draft, .. } if self.chat.composer.read(cx).value().as_ref() == draft => {
+                self.chat
+                    .composer
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.chat.session.reply = None;
+                if self.chat_composer_focused(window, cx) {
+                    self.return_from_chat(window, cx);
+                }
+            }
+            _ => {}
+        }
+        self.chat.session.send_confirmation = Some(cx.spawn(async |view, cx| {
+            cx.background_executor().timer(SEND_CONFIRMATION_DURATION).await;
+            let _ = view.update(cx, |view, cx| {
+                view.chat.session.send_confirmation = None;
+                cx.notify();
+            });
+        }));
     }
 
     fn mention(&mut self, message: &LiveDanmaku, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,3 +655,6 @@ impl LiveView {
         }));
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,3 +1,4 @@
+pub mod compose;
 pub mod danmaku;
 pub mod frame;
 mod fullscreen;
@@ -96,7 +97,11 @@ pub mod vod {
 
 const DANMAKU_RADIUS: Pixels = px(6.);
 
-pub fn danmaku_toolbar() -> Div {
+pub fn danmaku_toolbar(
+    toggle: impl IntoElement,
+    settings: impl IntoElement,
+    editor: Option<compose::ToolbarEditor>,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -105,6 +110,16 @@ pub fn danmaku_toolbar() -> Div {
         .min_w_0()
         .rounded(DANMAKU_RADIUS)
         .bg(white().opacity(0.05))
+        .child(toggle)
+        .child(settings)
+        .when_some(editor, |toolbar, editor| {
+            let toolbar =
+                toolbar.child(div().w(px(1.)).h(px(14.)).flex_none().bg(white().opacity(0.08)));
+            match editor {
+                compose::ToolbarEditor::Inline(input) => toolbar.flex_1().max_w(px(440.)).child(input),
+                compose::ToolbarEditor::Trigger(trigger) => toolbar.child(trigger),
+            }
+        })
 }
 
 pub fn danmaku_toggle(button: Button, enabled: bool, palette: Palette, cx: &App) -> Div {

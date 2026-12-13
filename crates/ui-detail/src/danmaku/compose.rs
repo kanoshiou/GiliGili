@@ -8,37 +8,28 @@ use app_core::danmaku::{
     Danmaku, Draft, Mode, SendColor, SendMode, SendSize, SentDanmaku, UserHash, segment_index,
 };
 use gpui_kit::{
-    Anchor, Context, Div, Entity, FocusHandle, Focusable, IntoElement, Pixels, Stateful, Subscription,
-    Window,
+    Context, Div, Entity, FocusHandle, Focusable, IntoElement, Stateful, Subscription, Window,
     base::{
         Popup,
         input::{InputEvent, InputState},
     },
     component::{
-        Disableable, Sizable,
-        button::{Button, ButtonVariants},
+        Sizable,
+        button::Button,
         color_picker::{ColorPickerState, ColorSelect},
-        input::Input,
     },
     div,
     prelude::*,
-    px, rgb, white,
+    px, rgb,
 };
 
 use ui_core::snapshot::Load;
-use ui_core::services::CurrentSettings;
 use crate::DetailView;
 use crate::chrome::ControlPanel;
-use ui_core::shortcuts::{
-    DANMAKU_INPUT_CONTEXT, SEND_DANMAKU_SHORTCUT, SendDanmaku, ShowDanmakuStyle, display_key,
-};
-use ui_kit::ui::{player::vod, theme::player as color};
+use ui_core::shortcuts::ShowDanmakuStyle;
+use ui_kit::ui::player::{compose, vod};
 
 use super::{Account, Id, Phase, Playback};
-
-const FLOATING_WIDTH: Pixels = px(360.);
-pub(super) const FLOATING_HEIGHT: Pixels = px(34.);
-pub(super) const FLOATING_GAP: Pixels = px(8.);
 
 const DEFAULT_COLOR: u32 = 0xffffff;
 const COLORS: [(u32, &str); 8] = [
@@ -68,8 +59,7 @@ pub(crate) enum StyleChoice {
 
 pub(super) struct Composer {
     input: Entity<InputState>,
-    trigger_focus: FocusHandle,
-    editor_focus: FocusHandle,
+    focus: compose::EditorFocus,
     color: Entity<ColorPickerState>,
     vip_color: bool,
     mode: SendMode,
@@ -97,8 +87,7 @@ impl Composer {
         });
         Self {
             input,
-            trigger_focus: cx.focus_handle(),
-            editor_focus: cx.focus_handle(),
+            focus: compose::EditorFocus::new(cx),
             color,
             vip_color: false,
             mode: SendMode::Scroll,
@@ -108,9 +97,7 @@ impl Composer {
     }
 
     fn editing(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        self.input.focus_handle(cx).is_focused(window)
-            || self.editor_focus.is_focused(window)
-            || self.editor_focus.contains_focused(window, cx)
+        self.focus.editing(&self.input, window, cx)
     }
 
     pub(super) fn clear_vip_color(&mut self) {
@@ -151,22 +138,14 @@ impl DetailView {
         let composer = self.danmaku.composer.as_ref()?;
         let styles = (self.control_menu.active() == Some(ControlPanel::DanmakuStyle))
             .then(|| self.render_danmaku_styles(composer, cx));
-        let row = div()
-            .id("danmaku-editor")
-            .track_focus(&composer.editor_focus)
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .items_center()
-            .child(self.control_popover(
-                "danmaku-style-popover",
-                ControlPanel::DanmakuStyle,
-                self.control_icon("danmaku-compose", "a-large-small", "弹幕样式", None, cx),
-                width.min(280.),
-                styles,
-                cx,
-            ));
+        let style = self.control_popover(
+            "danmaku-style-popover",
+            ControlPanel::DanmakuStyle,
+            self.control_icon("danmaku-compose", "a-large-small", "弹幕样式", None, cx),
+            width.min(280.),
+            styles,
+            cx,
+        );
         let unavailable = self.danmaku_unavailable();
         let focused = unavailable.is_none() && composer.input.focus_handle(cx).is_focused(window);
         let preview = match &self.danmaku.index {
@@ -175,67 +154,29 @@ impl DetailView {
                 .and_then(|position| index.preview(composer.input.read(cx).value().trim(), position)),
             _ => None,
         };
-        let can_send = unavailable.is_none()
-            && !composer.input.read(cx).value().trim().is_empty()
-            && self.danmaku.write.is_none();
-        let ink = rgb(color::INK);
-        let input = if let Some(message) = unavailable {
-            div()
-                .px_1()
-                .text_size(px(12.))
-                .truncate()
-                .text_color(white().opacity(0.55))
-                .child(message.to_owned())
-                .into_any_element()
-        } else {
-            Input::new(&composer.input)
-                .accessibility_id("danmaku-input")
-                .appearance(false)
-                .small()
-                .size_full()
-                .text_color(ink)
-                .disabled(self.danmaku.write.is_some())
-                .into_any_element()
-        };
         Some(
-            row.pr_1()
-                .gap_1()
-                .child(
+            compose::Editor {
+                input: &composer.input,
+                input_id: "danmaku-input",
+                focus: &composer.focus.scope,
+                unavailable,
+                busy: self.danmaku.write.is_some(),
+                prefix: Some(style.into_any_element()),
+                preview: preview.map(|url| {
                     div()
-                        .key_context(DANMAKU_INPUT_CONTEXT)
-                        .on_action(cx.listener(|view, _: &SendDanmaku, window, cx| {
-                            if let Some(composer) = &view.danmaku.composer
-                                && !composer.input.read(cx).is_composing()
-                            {
-                                view.send_danmaku(window, cx);
-                            }
-                        }))
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(if focused {
-                            rgb(self.palette.player().accent).into()
-                        } else {
-                            white().opacity(0.)
-                        })
-                        .child(input)
-                        .children(preview.map(|url| {
-                            div()
-                                .flex_none()
-                                .size(px(22.))
-                                .child(ui_kit::ui::emote::image(url.as_str()))
-                        })),
-                )
-                .child(self.danmaku_send_button(can_send, cx)),
+                        .flex_none()
+                        .size(px(22.))
+                        .child(ui_kit::ui::emote::image(url.as_str()))
+                        .into_any_element()
+                }),
+                palette: self.palette.player(),
+            }
+            .render(Self::send_danmaku, window, cx),
         )
     }
 
     pub(crate) fn danmaku_compose_trigger(&self) -> Option<&FocusHandle> {
-        self.danmaku.composer.as_ref().map(|composer| &composer.trigger_focus)
+        self.danmaku.composer.as_ref().map(|composer| &composer.focus.trigger)
     }
 
     pub(super) fn danmaku_compose_button(&self, cx: &Context<Self>) -> Option<Button> {
@@ -260,31 +201,16 @@ impl DetailView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Popup {
-        let popup = Popup::new("danmaku-compose-popup", trigger)
-            .anchor(Anchor::BottomCenter)
-            .offset(px(vod::TIMELINE_HEIGHT) + FLOATING_GAP);
-        if let Some(composer) = &self.danmaku.composer
-            && (composer.editing(window, cx)
-                || self.control_menu.active() == Some(ControlPanel::DanmakuStyle))
-            && let Some(editor) = self.danmaku_editor(width, window, cx)
-        {
-            let palette = self.palette.player();
-            return popup.content(
-                div()
-                    .w(FLOATING_WIDTH.min(px(width)))
-                    .h(FLOATING_HEIGHT)
-                    .flex()
-                    .items_center()
-                    .p(px(2.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.popover))
-                    .shadow_md()
-                    .child(editor),
-            );
-        }
-        popup
+        let editor = self
+            .danmaku
+            .composer
+            .as_ref()
+            .filter(|composer| {
+                composer.editing(window, cx)
+                    || self.control_menu.active() == Some(ControlPanel::DanmakuStyle)
+            })
+            .and_then(|_| self.danmaku_editor(width, window, cx));
+        compose::popup(trigger, editor, width, px(vod::TIMELINE_HEIGHT), self.palette.player())
     }
 
     pub(crate) fn danmaku_toggle_label(&self) -> &'static str {
@@ -316,7 +242,7 @@ impl DetailView {
             if self.danmaku_unavailable().is_none() {
                 composer.input.update(cx, |input, cx| input.focus(window, cx));
             } else {
-                window.focus(&composer.editor_focus, cx);
+                window.focus(&composer.focus.scope, cx);
             }
             self.show_controls(window, cx);
             cx.notify();
@@ -332,12 +258,7 @@ impl DetailView {
         else {
             return false;
         };
-        let origin = if composer.trigger_focus.is_rendered(window) {
-            &composer.trigger_focus
-        } else {
-            &self.focus
-        };
-        window.focus(origin, cx);
+        composer.focus.restore(&self.focus, window, cx);
         cx.notify();
         true
     }
@@ -487,31 +408,6 @@ impl DetailView {
         } else {
             None
         }
-    }
-
-    fn danmaku_send_button(&self, can_send: bool, cx: &Context<Self>) -> Button {
-        let busy = self.danmaku.write.is_some();
-        let palette = self.palette.player();
-        let shortcut = cx
-            .global::<CurrentSettings>()
-            .0
-            .shortcuts
-            .fixed_keys(&SEND_DANMAKU_SHORTCUT)
-            .next()
-            .map(|key| display_key(key, cx.platform_info().os));
-        Button::new("send-danmaku")
-            .label(if busy { "发送中…" } else { "发送" })
-            .when_some(shortcut, |button, key| button.tooltip(format!("发送  [{key}]")))
-            .when_else(
-                can_send,
-                |button| button.primary(),
-                |button| button.ghost().bg(rgb(palette.hover)).text_color(rgb(palette.muted)),
-            )
-            .disabled(!can_send)
-            .small()
-            .h(px(22.))
-            .flex_none()
-            .on_click(cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)))
     }
 
     pub(super) fn render_danmaku_styles(&self, composer: &Composer, cx: &Context<Self>) -> Div {
