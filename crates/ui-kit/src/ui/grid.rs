@@ -165,6 +165,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn visible_covers_exclude_prefetch_rows_and_rows_showing_only_titles() {
+        let layout = [0., 140., 300., 440.].map(|y| GridRow { offset: px(y), height: px(130.) });
+        let mut rows = VisibleRows {
+            grid: CardGrid::fit(640., 16., 3),
+            count: 11,
+            layout: &layout,
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(640.), px(570.))),
+            viewport: Bounds::new(point(px(0.), px(90.)), size(px(640.), px(240.))),
+            rows: 0..4,
+        };
+        assert_eq!(rows.visible_cover_range(px(80.)), 3..9);
+        rows.viewport.origin.y = px(250.);
+        assert_eq!(rows.visible_cover_range(px(80.)), 6..11);
+        rows.viewport.size.height = px(20.);
+        assert!(rows.visible_cover_range(px(80.)).is_empty());
+    }
+
+    #[test]
     fn browse_columns_have_separate_grow_and_shrink_breakpoints() {
         let settings = Settings::default();
         let mut columns = BrowseColumns::default();
@@ -276,6 +294,24 @@ impl VisibleRows<'_> {
 
     pub fn cover_visible(&self, row: usize, height: Pixels) -> bool {
         Bounds::new(self.origin(row), size(self.bounds.size.width, height)).intersects(&self.viewport)
+    }
+
+    pub fn cover_viewport(&self, height: Pixels, scroll: &ScrollHandle) -> super::reveal::CoverViewport {
+        super::reveal::CoverViewport {
+            positions: self.visible_cover_range(height),
+            columns: usize::from(self.grid.columns),
+            offset: scroll.offset().y,
+        }
+    }
+
+    fn visible_cover_range(&self, height: Pixels) -> Range<usize> {
+        let mut rows = self.rows.clone().filter(|&row| self.cover_visible(row, height));
+        let Some(first) = rows.next() else {
+            return 0..0;
+        };
+        let last = rows.next_back().unwrap_or(first);
+        let columns = usize::from(self.grid.columns);
+        first * columns..((last + 1) * columns).min(self.count)
     }
 
     pub fn render(&self, mut card: impl FnMut(usize) -> AnyElement) -> Vec<AnyElement> {

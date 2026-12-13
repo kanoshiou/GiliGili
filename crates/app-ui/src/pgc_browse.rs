@@ -2,12 +2,9 @@ mod library;
 
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     num::{NonZeroU32, NonZeroU64},
-    ops::Range,
     rc::Rc,
-    sync::Arc,
-    time::Instant,
 };
 
 use app_core::{
@@ -21,8 +18,7 @@ use app_core::{
     snapshots::{self, SnapshotLookup, SnapshotStore},
 };
 use gpui_kit::{
-    Anchor, App, ClickEvent, Context, Div, ElementId, FontWeight, ObjectFit, Pixels, RenderImage, Task,
-    Window,
+    Anchor, App, ClickEvent, Context, Div, ElementId, FontWeight, Pixels, Task, Window,
     assets::IconName,
     base::Tabs,
     black,
@@ -53,7 +49,7 @@ use crate::{
             sort_select, sub_tab, sub_tab_bar,
         },
         page::section_more_link,
-        reveal::{CoverReveal, RevealFrame},
+        reveal::{CoverBatch, CoverReveal, CoverStyle, CoverTile, CoverVisual},
     },
 };
 
@@ -399,11 +395,15 @@ impl<'a> PgcRows<'a> {
         }
     }
 
+    fn card(&self, index: usize) -> &'a PgcCard {
+        match self {
+            Self::Cards(cards) | Self::Scheduled(cards, _) => &cards[index],
+            Self::Following(items) => &items[index].card,
+        }
+    }
+
     fn targets(&self) -> impl Iterator<Item = SeasonLink> {
-        (0..self.len()).map(|index| match self {
-            Self::Cards(cards) | Self::Scheduled(cards, _) => cards[index].target,
-            Self::Following(items) => items[index].card.target,
-        })
+        (0..self.len()).map(|index| self.card(index).target)
     }
 
     fn preview(&self, index: usize) -> PgcCardPreview<'a> {
@@ -421,6 +421,11 @@ impl<'a> PgcRows<'a> {
             }
         }
     }
+}
+
+enum PgcPoster<'a> {
+    Grid { batch: &'a CoverBatch, index: usize },
+    Rail { batch: Rc<OnceCell<CoverBatch>>, index: usize },
 }
 
 enum PgcCardPreview<'a> {
@@ -444,41 +449,6 @@ impl<'a> PgcCardPreview<'a> {
     }
 }
 
-#[derive(Clone)]
-struct RevealedPoster {
-    image: Option<Arc<RenderImage>>,
-    opacity: f32,
-}
-
-fn reveal_posters<'a>(
-    reveal: &mut RevealFrame<'_>,
-    size: app_core::CoverSize,
-    indices: Range<usize>,
-    urls: impl Iterator<Item = Option<&'a str>>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Vec<RevealedPoster>> {
-    if !indices.clone().any(|index| reveal.tracks(index)) {
-        return None;
-    }
-    let images: Vec<_> = urls
-        .map(|url| url.map(|url| ui::load_sized_cover(url, size, window, cx)))
-        .collect();
-    let indices: Vec<_> = indices.collect();
-    reveal.row(&indices, images.iter().map(|image| image.as_ref().map(Option::is_some)));
-    Some(
-        indices
-            .into_iter()
-            .zip(images)
-            .map(|(index, image)| {
-                let image = image.flatten();
-                let opacity = image.as_ref().map_or(0., |_| reveal.opacity(index));
-                RevealedPoster { image, opacity }
-            })
-            .collect(),
-    )
-}
-
 impl PgcCardStyle {
     fn new(kind: BrowseKind, grid: CardGrid, scale: f32, window: &Window) -> Self {
         let cover = grid.width * 4. / 3.;
@@ -491,30 +461,8 @@ impl PgcCardStyle {
         px(7. * self.scale)
     }
 
-    fn cover(self, url: Option<&String>, revealed: Option<RevealedPoster>, cx: &App) -> Div {
-        match revealed {
-            Some(RevealedPoster { image, opacity }) => {
-                ui::present_cover(image, opacity, ObjectFit::Cover, self.radius(), cx)
-            }
-            None => ui::sized_cover_with_radius(url, self.size, self.radius()),
-        }
-    }
-
-    fn outline_cover(self, cover: Div, palette: Palette) -> Div {
-        let radius = self.radius();
-        let border = if palette.is_dark() {
-            white().opacity(0.08)
-        } else {
-            black().opacity(0.06)
-        };
-        cover.relative().child(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(radius)
-                .border_1()
-                .border_color(border),
-        )
+    fn cover_style(self) -> CoverStyle {
+        CoverStyle::Sized { size: self.size, radius: self.radius() }
     }
 
     fn badge(self, label: &str, palette: Palette) -> Div {
@@ -1312,16 +1260,21 @@ impl MainView {
             return body;
         };
         let category = (list == CardList::Index).then(|| pgc.index_category(kind));
-        self.on_list_near_bottom(body, PaginationTrigger::AtBottom, cx, move |_, page, cx| {
-            let state = page.pgc().borrow();
-            let ready = state.mode == Mode::Cards(list)
-                && category.is_none_or(|category| category == state.index_category(kind))
-                && state.cards(list).status.available() == Some(next);
-            drop(state);
-            if ready {
-                Self::load_pgc_cards(page, kind, list, cx);
-            }
-        })
+        self.on_list_near_bottom(
+            body,
+            PaginationTrigger::OneViewportBeforeBottom,
+            cx,
+            move |_, page, cx| {
+                let state = page.pgc().borrow();
+                let ready = state.mode == Mode::Cards(list)
+                    && category.is_none_or(|category| category == state.index_category(kind))
+                    && state.cards(list).status.available() == Some(next);
+                drop(state);
+                if ready {
+                    Self::load_pgc_cards(page, kind, list, cx);
+                }
+            },
+        )
     }
 
     fn pgc_index_notice(
@@ -1593,117 +1546,94 @@ impl MainView {
                         .then(|| view.pgc_library.cover_revision(style.kind));
                     let mut covers = state.grid_reveal.borrow_mut();
                     covers.prepare(cards.len(), follow_revision);
-                    let mut reveal = covers.covers.frame(Instant::now(), !cx.reduce_motion());
-                    let columns = usize::from(grid.columns);
-                    let elements = rows.render_rows(|indices, _, row| {
-                        let mut revealed =
-                            if rows.cover_visible(indices.start / columns, style.layout.cover) {
-                                reveal_posters(
-                                    &mut reveal,
-                                    style.size,
-                                    indices.clone(),
-                                    indices
-                                        .clone()
-                                        .map(|index| cards.preview(index).card().cover.as_deref()),
-                                    window,
+                    let batch = covers.covers.prepare(
+                        rows.cover_viewport(style.layout.cover, &page.scroll),
+                        style.cover_style(),
+                        |index| (index, cards.card(index).cover.as_ref()),
+                        window,
+                        cx,
+                    );
+                    rows.render(|index| {
+                        let preview = cards.preview(index);
+                        let card = preview.card();
+                        let selected = keyboard.active() == Some(&card.target);
+                        let tile = div()
+                            .id(("pgc-card-menu", index))
+                            .relative()
+                            .child(
+                                Self::pgc_card(
+                                    &page,
+                                    ("pgc-card", index),
+                                    &preview,
+                                    PgcPoster::Grid { batch: &batch, index },
+                                    style,
+                                    palette,
                                     cx,
                                 )
-                                .unwrap_or_default()
-                                .into_iter()
-                            } else {
-                                Vec::new().into_iter()
+                                .track_focus(&keyboard.card_focus(&card.target, cx)),
+                            )
+                            .when(selected, |card| card.child(selection_outline(palette)));
+                        if let PgcCardPreview::Following(item, _) = preview {
+                            let visit = Rc::downgrade(&page);
+                            let id = item.id;
+                            let kind = style.kind;
+                            let menu = view.follow_menu(item, kind, cx);
+                            let control_size = px(26. * scale);
+                            let control_border = white().opacity(0.5);
+                            let control_colors = ButtonCustomVariant::new(cx)
+                                .color(control_border.into())
+                                .foreground(white().into())
+                                .hover(black().opacity(0.88).into())
+                                .active(black().opacity(0.94).into());
+                            let hover_button = |id, icon, label| {
+                                ui::page::icon_button(id, icon, label)
+                                    .custom(control_colors)
+                                    .outline()
+                                    .p_0()
+                                    .size(control_size)
+                                    .bg(black().opacity(0.76))
+                                    .border_color(control_border)
                             };
-                        row.children(indices.map(|index| {
-                            let preview = cards.preview(index);
-                            let card = preview.card();
-                            let cover = style.cover(card.cover.as_ref(), revealed.next(), cx);
-                            let selected = keyboard.active() == Some(&card.target);
-                            let tile = div()
-                                .id(("pgc-card-menu", index))
-                                .relative()
+                            tile.group("follow-card")
                                 .child(
-                                    Self::pgc_card(
-                                        &page,
-                                        ("pgc-card", index),
-                                        &preview,
-                                        cover,
-                                        style,
-                                        palette,
-                                        cx,
-                                    )
-                                    .track_focus(&keyboard.card_focus(&card.target, cx)),
-                                )
-                                .when(selected, |card| card.child(selection_outline(palette)));
-                            if let PgcCardPreview::Following(item, _) = preview {
-                                let visit = Rc::downgrade(&page);
-                                let id = item.id;
-                                let kind = style.kind;
-                                let menu = view.follow_menu(item, kind, cx);
-                                let control_size = px(26. * scale);
-                                let control_border = white().opacity(0.5);
-                                let control_colors = ButtonCustomVariant::new(cx)
-                                    .color(control_border.into())
-                                    .foreground(white().into())
-                                    .hover(black().opacity(0.88).into())
-                                    .active(black().opacity(0.94).into());
-                                let hover_button = |id, icon, label| {
-                                    ui::page::icon_button(id, icon, label)
-                                        .custom(control_colors)
-                                        .outline()
-                                        .p_0()
-                                        .size(control_size)
-                                        .bg(black().opacity(0.76))
-                                        .border_color(control_border)
-                                };
-                                tile.group("follow-card")
-                                    .child(
-                                        div()
-                                            .id("follow-card-actions")
-                                            .absolute()
-                                            .right_2()
-                                            .top(style.layout.cover - control_size - px(16. * scale))
-                                            .flex()
-                                            .gap_1()
-                                            .opacity(if selected { 1. } else { 0. })
-                                            .group_hover("follow-card", |controls| controls.opacity(1.))
-                                            .child(
-                                                hover_button("follow-play", IconName::Play, "继续观看")
-                                                    .on_click(cx.listener(
-                                                        move |view, _, window, cx| {
-                                                            if view.active_page(&visit).is_some() {
-                                                                view.activate_follow(
-                                                                    kind,
-                                                                    id,
-                                                                    FollowAction::Resume,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                hover_button(
-                                                    "follow-menu",
-                                                    IconName::Ellipsis,
-                                                    "管理追番",
-                                                )
+                                    div()
+                                        .id("follow-card-actions")
+                                        .absolute()
+                                        .right_2()
+                                        .top(style.layout.cover - control_size - px(16. * scale))
+                                        .flex()
+                                        .gap_1()
+                                        .opacity(if selected { 1. } else { 0. })
+                                        .group_hover("follow-card", |controls| controls.opacity(1.))
+                                        .child(
+                                            hover_button("follow-play", IconName::Play, "继续观看")
+                                                .on_click(cx.listener(move |view, _, window, cx| {
+                                                    if view.active_page(&visit).is_some() {
+                                                        view.activate_follow(
+                                                            kind,
+                                                            id,
+                                                            FollowAction::Resume,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })),
+                                        )
+                                        .child(
+                                            hover_button("follow-menu", IconName::Ellipsis, "管理追番")
                                                 .dropdown_menu_with_anchor(
                                                     Anchor::TopRight,
                                                     view.follow_menu(item, kind, cx),
                                                 ),
-                                            ),
-                                    )
-                                    .context_menu(menu)
-                                    .into_any_element()
-                            } else {
-                                tile.context_menu(copy_link_menu(card.target.address()))
-                                    .into_any_element()
-                            }
-                        }))
-                    });
-                    reveal.finish(window, cx);
-                    elements
+                                        ),
+                                )
+                                .context_menu(menu)
+                                .into_any_element()
+                        } else {
+                            tile.context_menu(copy_link_menu(card.target.address()))
+                                .into_any_element()
+                        }
+                    })
                 })
                 .unwrap_or_default()
             })
@@ -1725,7 +1655,7 @@ impl MainView {
         page: &Rc<PageState>,
         id: impl Into<ElementId>,
         preview: &PgcCardPreview<'_>,
-        cover: Div,
+        cover: PgcPoster<'_>,
         style: PgcCardStyle,
         palette: Palette,
         cx: &Context<Self>,
@@ -1750,13 +1680,9 @@ impl MainView {
             PgcCardPreview::Scheduled(_, true) => Some("已追番".into()),
             _ => None,
         };
-        let poster = div()
-            .relative()
-            .w_full()
-            .h(layout.cover)
-            .rounded(style.radius())
-            .overflow_hidden()
-            .child(style.outline_cover(cover, palette))
+        let overlays = div()
+            .absolute()
+            .inset_0()
             .children(
                 card.badge
                     .as_ref()
@@ -1784,6 +1710,47 @@ impl MainView {
                             .child(div().h_full().w(relative(progress)).bg(rgb(palette.accent)))
                     }),
             );
+        let title = card.title.clone();
+        let subtitle = details.clone();
+        let content = move |tile: CoverTile| {
+            let poster = div()
+                .relative()
+                .w_full()
+                .h(layout.cover)
+                .rounded(style.radius())
+                .overflow_hidden()
+                .child(tile.image)
+                .child(overlays.opacity(tile.visual.opacity))
+                .child(ui::CoverOutline(style.radius()));
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(poster)
+                .child(
+                    div()
+                        .w_full()
+                        .opacity(tile.visual.text)
+                        .mt(layout.gap)
+                        .h(layout.title)
+                        .text_size(px(14. * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .line_height(layout.title)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .opacity(tile.visual.text)
+                        .mt(layout.metadata_gap)
+                        .when(compact, |subtitle| subtitle.min_h(layout.metadata).w_full())
+                        .when(!compact, |subtitle| subtitle.h(layout.metadata).truncate())
+                        .text_size(px(12. * scale))
+                        .line_height(layout.metadata)
+                        .text_color(rgb(palette.muted))
+                        .child(subtitle),
+                )
+        };
         Button::new(id)
             .ghost()
             .p_0()
@@ -1803,34 +1770,27 @@ impl MainView {
                 };
                 button.tooltip(tooltip)
             })
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(poster)
-                    .child(
-                        div()
-                            .w_full()
-                            .mt(layout.gap)
-                            .h(layout.title)
-                            .text_size(px(14. * scale))
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .line_height(layout.title)
-                            .child(card.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .mt(layout.metadata_gap)
-                            .when(compact, |subtitle| subtitle.min_h(layout.metadata).w_full())
-                            .when(!compact, |subtitle| subtitle.h(layout.metadata).truncate())
-                            .text_size(px(12. * scale))
-                            .line_height(layout.metadata)
-                            .text_color(rgb(palette.muted))
-                            .child(details),
-                    ),
-            )
+            .child(match cover {
+                PgcPoster::Grid { batch, index } => {
+                    content(batch.render(index, card.cover.as_ref(), cx))
+                }
+                PgcPoster::Rail { batch, index } => {
+                    let url = card.cover.clone();
+                    div()
+                        .w_full()
+                        .h(layout.height())
+                        .child(ui::deferred_cover(move |_, _, cx| {
+                            let tile = match batch.get() {
+                                Some(batch) => batch.render(index, url.as_ref(), cx),
+                                None => CoverTile {
+                                    image: style.cover_style().fallback(url.as_ref()),
+                                    visual: CoverVisual::EMPTY,
+                                },
+                            };
+                            content(tile)
+                        }))
+                }
+            })
             .on_click(cx.listener(move |view, _, window: &mut Window, cx| {
                 if view.active_page(&visit).is_some() {
                     if let Some(id) = follow_id {

@@ -68,12 +68,19 @@ impl VideoTile {
         preview: Option<AnyElement>,
         duration: Option<Duration>,
     ) -> Div {
-        self.cover_content(ui::feed_cover(image), preview, duration)
+        self.cover_content(
+            ui::reveal::CoverTile {
+                image: ui::feed_cover(image),
+                visual: ui::reveal::CoverVisual::SHOWN,
+            },
+            preview,
+            duration,
+        )
     }
 
     pub fn cover_content(
         self,
-        cover: Div,
+        cover: ui::reveal::CoverTile,
         preview: Option<AnyElement>,
         duration: Option<Duration>,
     ) -> Div {
@@ -84,12 +91,13 @@ impl VideoTile {
             .h(self.cover_height)
             .rounded(ui::COVER_RADIUS)
             .overflow_hidden()
-            .child(cover)
+            .child(cover.image)
             .children(preview.map(|frame| div().absolute().inset_0().child(frame)))
             .child(ui::CoverOutline(ui::COVER_RADIUS))
             .children(duration.map(|time| {
                 div()
                     .absolute()
+                    .opacity(cover.visual.opacity)
                     .bottom(px(6. * scale))
                     .right(px(6. * scale))
                     .max_w_full()

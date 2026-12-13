@@ -56,10 +56,7 @@ pub mod theme;
 pub mod tick_slider;
 pub mod toolbar;
 pub use auth_gate::AuthGateEmptyState;
-pub use feed_cover::{
-    FeedCoverFrame, begin_feed_cover_frame, feed_cover, load_feed_cover, present_feed_cover,
-    release_home_covers,
-};
+pub use feed_cover::{FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers};
 use image_cache::{ImageCache, ImageKey, PageImage};
 pub use image_cache::{ImageClaimScope, begin_image_cache_frame, release_visit_images};
 pub use theme::Palette;
@@ -342,8 +339,11 @@ impl RenderOnce for CoverOutline {
             .absolute()
             .inset_0()
             .rounded(self.0)
-            .when(!cx.theme().is_dark(), |outline| {
-                outline.border_1().border_color(gpui_kit::black().opacity(0.06))
+            .border_1()
+            .border_color(if cx.theme().is_dark() {
+                gpui_kit::white().opacity(0.06)
+            } else {
+                gpui_kit::black().opacity(0.06)
             })
     }
 }
@@ -453,7 +453,7 @@ fn display_picture(
     .into_any_element()
 }
 
-pub fn load_sized_cover(
+fn load_sized_cover(
     url: &str,
     size: CoverSize,
     window: &mut Window,
@@ -472,17 +472,34 @@ pub fn load_contained_image(
     ImageCache::cover(&CoverVariant::Contained(size).source(url), window, cx)
 }
 
-pub fn present_cover(
+fn present_cover(
     image: Option<Arc<RenderImage>>,
-    opacity: f32,
-    fit: ObjectFit,
+    visual: reveal::CoverVisual,
     radius: Pixels,
     cx: &App,
 ) -> Div {
-    cover_surface(radius, cx).overflow_hidden().children(
-        image
-            .filter(|_| opacity > 0.)
-            .map(|image| cover_picture(ImageSource::Render(image), fit, radius).opacity(opacity)),
+    let surface = cover_surface(radius, cx);
+    let Some(image) = image.filter(|_| visual.opacity > 0.) else {
+        return surface;
+    };
+    surface.child(
+        div().size_full().opacity(visual.opacity).child(
+            canvas(
+                move |_, _, _| image,
+                move |bounds, image, window, _| {
+                    let inset = (1. - visual.scale) * 0.5;
+                    let origin = bounds.origin
+                        + gpui_kit::point(bounds.size.width * inset, bounds.size.height * inset);
+                    let scaled = Bounds::new(
+                        origin,
+                        size(bounds.size.width * visual.scale, bounds.size.height * visual.scale),
+                    );
+                    let image_bounds = ObjectFit::Cover.get_bounds(scaled, image.size(0));
+                    let _ = window.paint_image(scaled, image_bounds, radius.into(), image, 0, false);
+                },
+            )
+            .size_full(),
+        ),
     )
 }
 

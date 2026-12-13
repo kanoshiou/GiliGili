@@ -43,6 +43,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, DialogSize, Palette,
+        reveal::{CoverReveal, CoverStyle},
         browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
     },
 };
@@ -107,10 +108,33 @@ pub(crate) struct LiveBrowse {
 
 #[derive(Default)]
 struct RoomList {
+    covers: RefCell<CoverReveal>,
     keyboard: RefCell<GridSelection<NonZeroU64>>,
     rooms: Vec<LiveRoomCard>,
     load: AppendPage,
     refresh: Option<Task<()>>,
+}
+
+impl RoomList {
+    fn accept_rooms(&mut self, rooms: Vec<LiveRoomCard>, mode: LoadMode) {
+        let previous = (mode == LoadMode::Refresh).then(|| std::mem::take(&mut self.rooms));
+        let mut seen = self.rooms.iter().map(|room| room.room).collect::<HashSet<_>>();
+        self.rooms
+            .extend(rooms.into_iter().filter(|room| seen.insert(room.room)));
+        if let Some(previous) = previous {
+            self.covers.get_mut().retain_shown(self.rooms.iter().map(|room| {
+                previous
+                    .iter()
+                    .position(|prior| prior.room == room.room && room_cover(prior) == room_cover(room))
+            }));
+        } else {
+            self.covers.get_mut().resize(self.rooms.len());
+        }
+    }
+}
+
+fn room_cover(room: &LiveRoomCard) -> Option<&String> {
+    room.cover.as_ref().or(room.first_frame.as_ref())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -377,12 +401,7 @@ impl MainView {
                 }
                 list.load = match result {
                     Ok(Some(result)) => {
-                        if head {
-                            list.rooms.clear();
-                        }
-                        let mut seen = list.rooms.iter().map(|room| room.room).collect::<HashSet<_>>();
-                        list.rooms
-                            .extend(result.rooms.into_iter().filter(|room| seen.insert(room.room)));
+                        list.accept_rooms(result.rooms, mode);
                         AppendPage::after(page_number, result.has_next)
                     }
                     Ok(None) => AppendPage::LoginRequired,
@@ -681,6 +700,10 @@ impl MainView {
             .when(!empty, |body| {
                 let layout = BrowseCardLayout::new(grid.width * 9. / 16., scale, window);
                 let size = [grid.width, f32::from(layout.cover)];
+                let style = CoverStyle::Sized {
+                    size: ui::cover_size(px(grid.width), layout.cover, window.scale_factor()),
+                    radius: ui::COVER_RADIUS,
+                };
                 let preview = self.live_preview.as_ref().and_then(|preview| {
                     let index = list.rooms.iter().position(|room| room.room == preview.room)?;
                     Some((index / usize::from(grid.columns), preview.frame.entity_id()))
@@ -714,8 +737,16 @@ impl MainView {
                                 let state = page.live().borrow();
                                 let mut keyboard = state.list.keyboard.borrow_mut();
                                 keyboard.retain_visible_focus(rows.card_range(), window);
+                                let batch = state.list.covers.borrow_mut().prepare(
+                                    rows.cover_viewport(layout.cover, &page.scroll),
+                                    style,
+                                    |index| (index, room_cover(&state.list.rooms[index])),
+                                    window,
+                                    cx,
+                                );
                                 rows.render(|index| {
                                     let room = &state.list.rooms[index];
+                                    let cover = batch.render(index, room_cover(room), cx);
                                     div()
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
@@ -726,7 +757,7 @@ impl MainView {
                                             Self::live_room_card(
                                                 &page,
                                                 room,
-                                                view.live_card_cover(room, size, window),
+                                                view.live_card_cover(room, cover, size, window),
                                                 show_status,
                                                 layout,
                                                 scale,
@@ -755,26 +786,32 @@ impl MainView {
         let Some(next) = list.load.available() else {
             return body;
         };
-        self.on_list_near_bottom(body, PaginationTrigger::AtBottom, cx, move |_, page, cx| {
-            let state = page.live().borrow();
-            let ready = state.scope() == scope && state.list.load.available() == Some(next);
-            drop(state);
-            if ready {
-                Self::load_live_rooms(page, cx);
-            }
-        })
+        self.on_list_near_bottom(
+            body,
+            PaginationTrigger::HalfViewportBeforeBottom,
+            cx,
+            move |_, page, cx| {
+                let state = page.live().borrow();
+                let ready = state.scope() == scope && state.list.load.available() == Some(next);
+                drop(state);
+                if ready {
+                    Self::load_live_rooms(page, cx);
+                }
+            },
+        )
     }
 
     fn live_room_card(
         page: &Rc<PageState>,
         card: &LiveRoomCard,
-        cover: Div,
+        cover: ui::reveal::CoverTile,
         show_status: bool,
         layout: BrowseCardLayout,
         scale: f32,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Button {
+        let visual = cover.visual;
         let room = card.room;
         let details = card
             .streamer
@@ -802,26 +839,29 @@ impl MainView {
                     .gap(layout.gap)
                     .child(
                         cover
+                            .image
                             .when(show_status, |cover| {
-                                cover.child(div().absolute().top_2().left_2().child(ui::badge(
-                                    palette,
-                                    if card.live { "直播中" } else { "未开播" },
-                                    card.live.then_some(palette.danger),
-                                    false,
-                                )))
+                                cover.child(
+                                    div().absolute().opacity(visual.opacity).top_2().left_2().child(
+                                        ui::badge(
+                                            palette,
+                                            if card.live { "直播中" } else { "未开播" },
+                                            card.live.then_some(palette.danger),
+                                            false,
+                                        ),
+                                    ),
+                                )
                             })
                             .children(card.online.map(|online| {
-                                div().absolute().right_2().bottom_2().child(ui::badge(
-                                    Palette::DARK,
-                                    format!("{online} 人在线"),
-                                    None,
-                                    false,
-                                ))
+                                div().absolute().opacity(visual.opacity).right_2().bottom_2().child(
+                                    ui::badge(Palette::DARK, format!("{online} 人在线"), None, false),
+                                )
                             })),
                     )
                     .child(
                         div()
                             .w_full()
+                            .opacity(visual.text)
                             .h(layout.title)
                             .overflow_hidden()
                             .text_size(px(14. * scale))
@@ -833,6 +873,7 @@ impl MainView {
                     )
                     .child(
                         div()
+                            .opacity(visual.text)
                             .h(layout.metadata)
                             .truncate()
                             .text_size(px(12. * scale))
@@ -847,6 +888,31 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_covers_follow_rooms_through_append_reorder_and_snapshot_changes() {
+        let room = |room, snapshot: &str| LiveRoomCard {
+            room: NonZeroU64::new(room).unwrap(),
+            title: String::new(),
+            streamer: None,
+            area: None,
+            cover: None,
+            first_frame: Some(snapshot.into()),
+            live: true,
+            online: None,
+        };
+        let mut list = RoomList::default();
+        list.accept_rooms(vec![room(1, "a")], LoadMode::Open);
+        list.covers.get_mut().mark_shown(0);
+        list.accept_rooms(vec![room(1, "a"), room(2, "b")], LoadMode::Open);
+        assert_eq!(list.rooms.len(), 2);
+        assert!(!list.covers.get_mut().tracks(0));
+        assert!(list.covers.get_mut().tracks(1));
+        list.covers.get_mut().mark_shown(1);
+        list.accept_rooms(vec![room(2, "new"), room(1, "a")], LoadMode::Refresh);
+        assert!(list.covers.get_mut().tracks(0));
+        assert!(!list.covers.get_mut().tracks(1));
+    }
 
     #[test]
     fn stale_live_areas_are_selectable_before_validation_and_refresh_bypasses_cache() {

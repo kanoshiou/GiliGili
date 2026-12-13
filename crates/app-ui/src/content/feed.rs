@@ -282,6 +282,7 @@ impl FeedState {
         match operation {
             LoadKind::More(_) => {
                 self.cards.extend(page.cards.into_iter().filter(unique));
+                self.cover_reveal.get_mut().resize(self.cards.len());
                 false
             }
             LoadKind::Refresh(_) if let Some(columns) = retained_columns => {
@@ -316,7 +317,7 @@ impl FeedState {
                     );
                     self.retained = (fresh.len() > boundary).then_some(boundary..fresh.len());
                     self.cards = fresh;
-                    *self.cover_reveal.get_mut() = CoverReveal::new(boundary);
+                    *self.cover_reveal.get_mut() = CoverReveal::new(self.cards.len());
                 }
                 changed
             }
@@ -1316,11 +1317,7 @@ mod tests {
         let (cached, fetch) = LoadMode::Open.plan(|| classics.read(&stale));
         let mut state = ready_feed();
         assert!(fetch && state.replace_snapshot(cached.unwrap()));
-        state
-            .cover_reveal
-            .get_mut()
-            .frame(Instant::now(), true)
-            .row(&[0], [None].into_iter());
+        state.cover_reveal.get_mut().mark_shown(0);
         assert!(!state.replace_snapshot(page.clone()));
         assert!(!state.cover_reveal.get_mut().tracks(0));
 

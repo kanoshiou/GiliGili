@@ -35,7 +35,7 @@ use gpui_kit::{
     px, relative, rems, rgb, size,
 };
 
-use super::{BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle, reveal_posters};
+use super::{BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle};
 use ui_core::accounts::VideoIdentity;
 use ui_core::content_links::SeasonOpen;
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
@@ -995,7 +995,9 @@ impl MainView {
                             .w_full()
                             .h(style.layout.cover)
                             .rounded(style.radius())
-                            .bg(skeleton),
+                            .bg(skeleton)
+                            .relative()
+                            .child(ui::CoverOutline(style.radius())),
                     )
                     .child(
                         div()
@@ -1058,17 +1060,18 @@ impl MainView {
                     let state = page.pgc().borrow();
                     let mut rail = state.rail_reveal.borrow_mut();
                     rail.prepare(&posters);
-                    let mut reveal = rail.covers.frame(Instant::now(), !cx.reduce_motion());
-                    let images = reveal_posters(
-                        &mut reveal,
-                        style.size,
-                        indices.clone(),
-                        posters[indices.clone()].iter().map(|poster| poster.url.as_deref()),
+                    let batch = rail.covers.prepare(
+                        ui::reveal::CoverViewport {
+                            positions: indices,
+                            columns: count,
+                            offset: bounds.left(),
+                        },
+                        style.cover_style(),
+                        |index| (index, posters[index].url.as_ref()),
                         window,
                         cx,
                     );
-                    reveal.finish(window, cx);
-                    let _ = prepared.set((indices.start, images.unwrap_or_default()));
+                    let _ = prepared.set(batch);
                 }
             },
             |_, _, _, _| {},
@@ -1128,19 +1131,11 @@ impl MainView {
                             .track_scroll(rail)
                             .child(coordinate_row)
                             .children(recent.into_iter().enumerate().map(|(index, item)| {
-                                let url = item.card.cover.clone();
-                                let prepared = prepared.clone();
-                                let cover = ui::deferred_cover(move |_, _, cx| {
-                                    let revealed = prepared.get().and_then(|(first, covers)| {
-                                        covers.get(index.checked_sub(*first)?).cloned()
-                                    });
-                                    style.cover(url.as_ref(), revealed, cx)
-                                });
                                 div().flex_none().w(px(width)).child(Self::pgc_card(
                                     page,
                                     ("continue-following-card", item.id.get()),
                                     &PgcCardPreview::Following(item, FollowCardPresentation::Compact),
-                                    cover,
+                                    super::PgcPoster::Rail { batch: prepared.clone(), index },
                                     style,
                                     palette,
                                     cx,

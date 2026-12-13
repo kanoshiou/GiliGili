@@ -6,8 +6,8 @@ use app_core::{
     streams::{LiveQuality, LiveStream},
 };
 use gpui_kit::{
-    AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, ObjectFit, Stateful, Task, Window, div,
-    prelude::*, px,
+    AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task, Window, div, prelude::*,
+    px,
 };
 use media_core::{
     playback::{Mode, Phase, PictureFit, Player},
@@ -201,8 +201,13 @@ impl MainView {
         }
     }
 
-    pub(super) fn live_card_cover(&self, card: &LiveRoomCard, size: [f32; 2], window: &Window) -> Div {
-        let cover = card.cover.as_ref().or(card.first_frame.as_ref());
+    pub(super) fn live_card_cover(
+        &self,
+        card: &LiveRoomCard,
+        cover: ui::reveal::CoverTile,
+        size: [f32; 2],
+        window: &Window,
+    ) -> ui::reveal::CoverTile {
         let preview = self
             .live_preview
             .as_ref()
@@ -222,16 +227,17 @@ impl MainView {
                 .0,
             )
         });
-        div()
+        let image = div()
             .relative()
             .w_full()
             .h(px(size[1]))
             .rounded(ui::COVER_RADIUS)
             .overflow_hidden()
-            .child(ui::cover(cover, ObjectFit::Cover))
+            .child(cover.image)
             .children(snapshot.map(|url| div().absolute().inset_0().child(ui::cover_overlay(url))))
             .children(video.map(|frame| div().absolute().inset_0().child(frame)))
-            .child(ui::CoverOutline(ui::COVER_RADIUS))
+            .child(ui::CoverOutline(ui::COVER_RADIUS));
+        ui::reveal::CoverTile { image, visual: cover.visual }
     }
 }
 

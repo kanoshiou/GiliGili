@@ -1,6 +1,6 @@
 use std::{
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use app_core::{
@@ -29,6 +29,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, Palette,
+        reveal::CoverStyle,
         browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar},
     },
 };
@@ -42,7 +43,7 @@ struct FeedCard<'a> {
     visit: Weak<PageState>,
     focus: CardFocus,
     selected: bool,
-    cover: Div,
+    cover: ui::reveal::CoverTile,
     title_height: Pixels,
 }
 
@@ -336,40 +337,21 @@ impl MainView {
                                 return Vec::new();
                             };
                             let active_target = state.keyboard.borrow().active().cloned();
-                            let mut covers = state.cover_reveal.borrow_mut();
-                            let mut reveal = covers.frame(Instant::now(), !cx.reduce_motion());
-                            let elements = rows.render_rows(|positions, height, row| {
-                                let row_index = positions.start / columns;
-                                let indices = &indices[positions];
-                                let ordered = rows.cover_visible(row_index, card.cover_height)
-                                    && indices.iter().any(|&index| reveal.tracks(index));
-                                let images = ordered.then(|| {
-                                    let cover_size = gpui_kit::size(px(card.width), card.cover_height);
-                                    indices
-                                        .iter()
-                                        .map(|&index| {
-                                            state.cards[index].cover.as_deref().map(|url| {
-                                                ui::load_feed_cover(url, cover_size, window, cx)
-                                            })
-                                        })
-                                        .collect::<Vec<_>>()
-                                });
-                                if let Some(images) = &images {
-                                    reveal.row(
-                                        indices,
-                                        images.iter().map(|image| image.as_ref().map(Option::is_some)),
-                                    );
-                                }
-                                row.children(indices.iter().enumerate().map(|(column, &index)| {
+                            let covers = state.cover_reveal.borrow_mut().prepare(
+                                rows.cover_viewport(card.cover_height, &page.scroll),
+                                CoverStyle::Feed(gpui_kit::size(px(card.width), card.cover_height)),
+                                |position| {
+                                    let index = indices[position];
+                                    (index, state.cards[index].cover.as_ref())
+                                },
+                                window,
+                                cx,
+                            );
+                            rows.render_rows(|positions, height, row| {
+                                row.children(positions.map(|position| {
+                                    let index = indices[position];
                                     let item = &state.cards[index];
-                                    let cover = if let Some(images) = &images {
-                                        let image = images[column].as_ref().and_then(Clone::clone);
-                                        let opacity =
-                                            image.as_ref().map_or(0., |_| reveal.opacity(index));
-                                        ui::present_feed_cover(image, opacity, cx)
-                                    } else {
-                                        ui::feed_cover(item.cover.as_deref())
-                                    };
+                                    let cover = covers.render(position, item.cover.as_ref(), cx);
                                     let focus = home
                                         .focus
                                         .borrow_mut()
@@ -396,11 +378,7 @@ impl MainView {
                                         cx,
                                     )
                                 }))
-                            });
-                            if first == 0 {
-                                reveal.finish(window, cx);
-                            }
-                            elements
+                            })
                         })
                         .unwrap_or_default()
                     },
@@ -537,7 +515,12 @@ impl MainView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(placeholder(card_width, card_width * 9. / 16.))
+                        .child(
+                            placeholder(card_width, card_width * 9. / 16.)
+                                .relative()
+                                .rounded(ui::COVER_RADIUS)
+                                .child(ui::CoverOutline(ui::COVER_RADIUS)),
+                        )
                         .child(placeholder(card_width * 0.9, 14. * scale))
                         .child(placeholder(card_width * 0.66, 14. * scale))
                         .child(placeholder(card_width * 0.42, 12. * scale))
@@ -646,6 +629,7 @@ impl MainView {
             }
         }));
         let open_cover = open.clone();
+        let visual = cover.visual;
         let cover = layout
             .cover_content(
                 cover,
@@ -655,6 +639,7 @@ impl MainView {
             .children(cover_badge.map(|label| {
                 div()
                     .absolute()
+                    .opacity(visual.opacity)
                     .top(px(6. * scale))
                     .left(px(6. * scale))
                     .child(ui::badge(palette, label.to_owned(), None, false))
@@ -703,6 +688,7 @@ impl MainView {
             .child(
                 layout
                     .title(title, title_height, palette)
+                    .opacity(visual.text)
                     .id("card-title")
                     .cursor_pointer()
                     .hover(move |title| title.text_color(rgb(palette.accent)))
@@ -711,6 +697,7 @@ impl MainView {
             .child(
                 layout
                     .metadata(palette)
+                    .opacity(visual.text)
                     .child(div().flex_1().min_w_0().truncate().child(creator))
                     .children(card.followed.then(|| ui::badge(palette, "已关注", None, false)))
                     .children(

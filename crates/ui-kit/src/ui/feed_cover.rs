@@ -730,20 +730,6 @@ pub fn load_feed_cover(
     )
 }
 
-pub fn present_feed_cover(image: Option<Arc<RenderImage>>, opacity: f32, cx: &App) -> Div {
-    let cover = cover_placeholder(cx);
-    if let Some(image) = image.filter(|_| opacity > 0.) {
-        cover.child(
-            div()
-                .size_full()
-                .opacity(opacity)
-                .child(canvas(move |_, _, _| image, paint_cover).size_full()),
-        )
-    } else {
-        cover
-    }
-}
-
 fn cover_placeholder(cx: &App) -> Div {
     div().size_full().rounded(super::COVER_RADIUS).bg(cx.theme().skeleton)
 }
