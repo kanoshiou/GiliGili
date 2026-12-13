@@ -280,13 +280,16 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.link = accent;
     colors.link_hover = accent;
     colors.link_active = accent;
-    colors.sidebar_accent_foreground = accent;
+    colors.sidebar_accent_foreground = rgb(palette.chrome_accent()).into();
     colors.tab_active_foreground = accent;
-    colors.list_active_border = accent;
+    colors.list_active_border = rgb(palette.focus_ring()).into();
     colors.list_highlight_foreground = accent;
-    colors.ring = accent;
+    colors.ring = rgb(palette.focus_ring()).into();
     colors.caret = accent;
-    colors.primary = accent;
+    colors.primary = rgb(palette.primary_fill()).into();
+    if palette.follows_wallpaper() {
+        colors.switch_thumb = rgb(palette.on_accent()).into();
+    }
     colors.primary_hover = rgb(palette.primary_hover).into();
     colors.primary_active = rgb(palette.primary_active).into();
     colors.primary_foreground = rgb(palette.on_accent()).into();
@@ -295,7 +298,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.button_primary_active = colors.primary_active;
     colors.button_primary_foreground = colors.primary_foreground;
     colors.progress_bar = colors.primary;
-    colors.slider_thumb = accent;
+    colors.slider_thumb = colors.primary;
     colors.sidebar_primary = colors.primary;
     colors.sidebar_primary_foreground = colors.primary_foreground;
 

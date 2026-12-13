@@ -87,7 +87,9 @@ pub fn settings_switch(
     Switch::new(id)
         .accessibility_label(label)
         .small()
-        .color(theme.background.blend(theme.ring.alpha(0.62)))
+        .when(!Palette::wallpaper(cx).is_some_and(|p| p.follows_wallpaper()), |toggle| {
+            toggle.color(theme.background.blend(theme.ring.alpha(0.62)))
+        })
         .checked(checked)
 }
 
@@ -443,6 +445,7 @@ pub fn segmented_control_with_clicks(
     let theme = cx.theme();
     let palette = Palette::wallpaper(cx);
     let thumb = palette.and_then(Palette::segment_fill);
+    let selected_ink = palette.map_or(theme.ring, |p| gpui_kit::rgb(p.panel_accent()).into());
     let (foreground, muted, raised, hover, ring) = (
         theme.foreground,
         palette.map_or(theme.muted_foreground, |p| gpui_kit::rgb(p.panel_muted()).into()),
@@ -492,7 +495,7 @@ pub fn segmented_control_with_clicks(
                             } else {
                                 gpui_kit::component::tab::light_segment_thumb(tab)
                             };
-                            tab.text_color(if thumb.is_some() { ring } else { foreground })
+                            tab.text_color(if thumb.is_some() { selected_ink } else { foreground })
                                 .font_weight(theme.selected_tab_weight.unwrap_or(FontWeight::MEDIUM))
                         })
                         .disabled(|tab| tab.opacity(0.55))

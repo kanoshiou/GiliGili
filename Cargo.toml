@@ -52,6 +52,7 @@ libmpv2 = "7.0.1"
 libmpv2-sys = "4.0.1"
 libwebp-sys = "0.14.5"
 markup5ever_rcdom = "0.3"
+material-colors = { version = "0.5.0", features = ["quantize"] }
 md-5 = "0.10.6"
 media-core = { path = "crates/media-core" }
 media-mpv = { path = "crates/media-mpv" }
@@ -163,6 +164,8 @@ debug = "line-tables-only"
 [profile.dev.package]
 fast_image_resize = { opt-level = 3 }
 jpeg-decoder = { opt-level = 2 }
+material-colors = { opt-level = 3 }
+zune-jpeg = { opt-level = 2 }
 gpui = { opt-level = 2 }
 taffy = { opt-level = 2 }
 

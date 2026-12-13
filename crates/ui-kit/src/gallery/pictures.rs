@@ -69,7 +69,7 @@ impl ThumbnailTarget {
                 let (w, h, crop) = thumbnail_layout(single, Some(dimensions));
                 let size = cover_size(px(w), px(h), 1.);
                 let image = GIF_LIMITS.decode(decoder, |image| raster::resize(image, size, crop))?;
-                return Some(Preview { image, dimensions, gif: true });
+                return Some(Preview { image, dimensions, gif: true, has_alpha: true });
             }
         }
         let mut preview = raster::decode(bytes, |raw| match self {

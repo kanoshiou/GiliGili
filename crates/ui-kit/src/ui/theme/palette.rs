@@ -1,4 +1,5 @@
 use gpui_kit::{App, FontWeight, Rgba, Window, component::ThemeMode, rgb};
+use material_colors::scheme::Scheme;
 use ui_core::{
     preferences::{
         DarkTheme, LightTheme, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments,
@@ -40,7 +41,19 @@ struct WallpaperPanel {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+struct WallpaperColors {
+    primary: u32,
+    on_primary: u32,
+    on_selection: u32,
+    panel_accent: u32,
+    panel_selection: u32,
+    chrome_accent: u32,
+    focus_ring: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
+    colors: Option<WallpaperColors>,
     mode: ThemeMode,
     panel: Option<WallpaperPanel>,
     pub background: u32,
@@ -282,6 +295,7 @@ impl Palette {
         Self {
             mode,
             panel: None,
+            colors: None,
             family,
             background: base.background,
             chrome: base.chrome,
@@ -306,6 +320,39 @@ impl Palette {
         }
     }
 
+    pub(in crate::ui) fn with_scheme(mut self, scheme: &Scheme) -> Self {
+        self.background = scheme.surface.as_u32();
+        self.chrome = scheme.surface_container.as_u32();
+        self.surface = scheme.surface_container_low.as_u32();
+        self.popover = if self.is_dark() {
+            scheme.surface_container_high.as_u32()
+        } else {
+            scheme.surface_container_lowest.as_u32()
+        };
+        self.ink = scheme.on_surface.as_u32();
+        self.muted = scheme.on_surface_variant.as_u32();
+        self.meta = shade(self.muted, self.background, 15);
+        self.border = scheme.outline_variant.as_u32();
+        self.input = scheme.outline.as_u32();
+        self.scrollbar_hover = self.muted;
+        self.hover = shade(self.background, self.ink, 8);
+        self.pressed = shade(self.background, self.ink, 13);
+        self.accent = scheme.primary.as_u32();
+        self.primary_hover = shade(self.accent, self.ink, 10);
+        self.primary_active = shade(self.accent, self.ink, 18);
+        self.selection = scheme.primary_container.as_u32();
+        self.colors = Some(WallpaperColors {
+            primary: self.accent,
+            on_primary: scheme.on_primary.as_u32(),
+            on_selection: scheme.on_primary_container.as_u32(),
+            panel_accent: self.accent,
+            panel_selection: scheme.on_primary_container.as_u32(),
+            chrome_accent: self.accent,
+            focus_ring: self.accent,
+        });
+        self
+    }
+
     pub(in crate::ui) fn with_wallpaper(
         mut self,
         adjustments: WallpaperAdjustments,
@@ -316,8 +363,9 @@ impl Palette {
         let surface = rgb(self.surface).opacity(f32::from(opacity) / 100.);
         let paper = luminance(u32::from(backdrop) >> 8);
         let panel = luminance(u32::from(backdrop.blend(surface)) >> 8);
+        let strength = if self.follows_wallpaper() { 100 } else { 75 };
         let readable = |color, background: f32, ratio: f32| {
-            let limit = shade(color, if dark { 0xffffff } else { 0 }, 75);
+            let limit = shade(color, if dark { 0xffffff } else { 0 }, strength);
             if dark {
                 let min = (background + 0.05) * ratio - 0.05;
                 adjust(color, limit, |l| l >= min)
@@ -334,7 +382,49 @@ impl Palette {
         self.ink = readable(self.ink, paper, 6.);
         self.muted = readable(self.muted, paper, 4.8);
         self.meta = readable(self.meta, paper, 4.5);
+        if let Some(mut colors) = self.colors {
+            let chrome = backdrop.blend(self.chrome_fill());
+            let selection = self.selection_fill();
+            let selected = luminance(u32::from(backdrop.blend(selection)) >> 8);
+            let selected_chrome = luminance(u32::from(chrome.blend(selection)) >> 8);
+            let selected_panel = luminance(u32::from(backdrop.blend(surface).blend(selection)) >> 8);
+            colors.panel_selection = readable(colors.panel_selection, selected_panel, 4.5);
+            colors.on_selection = readable(colors.on_selection, selected, 4.5);
+            colors.chrome_accent = readable(colors.primary, selected_chrome, 4.5);
+            colors.panel_accent = readable(colors.primary, panel, 4.5);
+            colors.focus_ring = readable(colors.primary, paper, 3.);
+            self.accent = readable(colors.primary, paper, 4.5);
+            self.colors = Some(colors);
+        }
         self
+    }
+
+    pub fn follows_wallpaper(self) -> bool {
+        self.colors.is_some()
+    }
+
+    pub fn primary_fill(self) -> u32 {
+        self.colors.map_or(self.accent, |colors| colors.primary)
+    }
+
+    pub fn selection_ink(self) -> u32 {
+        self.colors.map_or(self.accent, |colors| colors.on_selection)
+    }
+
+    pub fn chrome_accent(self) -> u32 {
+        self.colors.map_or(self.accent, |colors| colors.chrome_accent)
+    }
+
+    pub fn panel_accent(self) -> u32 {
+        self.colors.map_or(self.accent, |colors| colors.panel_accent)
+    }
+
+    pub fn panel_selection(self) -> u32 {
+        self.colors.map_or(self.accent, |colors| colors.panel_selection)
+    }
+
+    pub fn focus_ring(self) -> u32 {
+        self.colors.map_or(self.accent, |colors| colors.focus_ring)
     }
 
     pub fn title_weight(self) -> FontWeight {
@@ -398,7 +488,9 @@ impl Palette {
     }
 
     pub fn selection_fill(self) -> Rgba {
-        if self.has_wallpaper() {
+        if self.follows_wallpaper() {
+            rgb(self.selection).opacity(self.interface_alpha())
+        } else if self.has_wallpaper() {
             rgb(shade(self.selection, self.accent, 18)).opacity(self.interface_alpha() * 0.62)
         } else {
             rgb(self.selection)
@@ -418,7 +510,15 @@ impl Palette {
     }
 
     pub fn accent_fill(self, opacity: f32) -> Rgba {
-        rgb(self.accent).opacity(opacity * self.interface_alpha())
+        rgb(self.primary_fill()).opacity(opacity * self.interface_alpha())
+    }
+
+    pub fn soft_fill(self, opacity: f32) -> Rgba {
+        if self.follows_wallpaper() {
+            self.selection_fill()
+        } else {
+            self.accent_fill(opacity)
+        }
     }
 
     pub fn field_fill(self) -> Rgba {
@@ -443,7 +543,11 @@ impl Palette {
     pub fn card_colors(self) -> Option<(Rgba, Rgba)> {
         let opacity = self.panel?.opacity;
         let hover = (opacity + if self.is_dark() { 20 } else { 25 }).min(100);
-        let color = rgb(self.popover);
+        let color = rgb(if self.follows_wallpaper() {
+            self.surface
+        } else {
+            self.popover
+        });
         Some((color.opacity(self.interface_alpha()), color.opacity(f32::from(hover) / 100.)))
     }
 
@@ -469,7 +573,13 @@ impl Palette {
     }
 
     pub fn on_accent(self) -> u32 {
-        if self.is_dark() { 0x102735 } else { 0xffffff }
+        if let Some(colors) = self.colors {
+            colors.on_primary
+        } else if self.is_dark() {
+            0x102735
+        } else {
+            0xffffff
+        }
     }
 
     pub(super) fn danger_hover(self) -> u32 {
@@ -655,6 +765,46 @@ mod tests {
         let b = luminance(background);
         let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
         assert!(contrast >= 4.5, "#{foreground:06x} on #{background:06x}: {contrast:.2}");
+    }
+
+    #[test]
+    fn wallpaper_scheme_preserves_button_pairs_and_adapts_to_each_surface() {
+        use material_colors::{color::Rgb, theme::ThemeBuilder};
+        for seed in [0x7da5c2, 0x32bc77, 0x9933ff, 0xff8822, 0xe21a37] {
+            let schemes = ThemeBuilder::with_source(Rgb::from_u32(seed)).build().schemes;
+            for (base, scheme, backdrop) in [
+                (Palette::LIGHT, schemes.light, 0x80919f),
+                (Palette::DARK, schemes.dark, 0x555960),
+            ] {
+                for opacity in [0, 42, 100] {
+                    let prefs = WallpaperAdjustments {
+                        follow_colors: true,
+                        interface_opacity: Some(opacity),
+                        ..Default::default()
+                    };
+                    let p = base.with_scheme(&scheme).with_wallpaper(prefs, rgb(backdrop));
+                    for fill in [p.primary_fill(), p.primary_hover, p.primary_active] {
+                        check_text(p.on_accent(), fill);
+                    }
+                    let over = |fill| u32::from(rgb(backdrop).blend(fill)) >> 8;
+                    check_text(p.accent, backdrop);
+                    check_text(p.panel_accent(), over(p.surface_fill()));
+                    check_text(p.selection_ink(), over(p.soft_fill(0.14)));
+                    check_text(
+                        p.panel_selection(),
+                        u32::from(rgb(backdrop).blend(p.surface_fill()).blend(p.soft_fill(0.14))) >> 8,
+                    );
+                    check_text(
+                        p.chrome_accent(),
+                        u32::from(rgb(backdrop).blend(p.chrome_fill()).blend(p.selection_fill())) >> 8,
+                    );
+                    assert_eq!(p.selection_fill().a, p.interface_alpha());
+                    assert_eq!(p.primary_fill(), scheme.primary.as_u32());
+                    assert!(p.danger == base.danger && p.success == base.success);
+                    assert!(p.gallery() == base.gallery());
+                }
+            }
+        }
     }
 
     #[test]

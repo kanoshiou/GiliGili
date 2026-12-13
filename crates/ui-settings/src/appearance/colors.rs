@@ -290,6 +290,9 @@ impl SettingsView {
     }
 
     pub fn theme_preview(&self, window: &Window, cx: &App) -> Option<Palette> {
+        if self.wallpaper.following() {
+            return None;
+        }
         let editor = self.theme_editor.as_ref()?;
         let theme = &self.settings.theme;
         let effective = theme.effective_mode(window.appearance());
@@ -318,6 +321,10 @@ impl SettingsView {
     }
 
     pub(crate) fn sync_theme_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.wallpaper.following() {
+            self.theme_editor = None;
+            return;
+        }
         let Some(editor) = &self.theme_editor else { return };
         let theme = &self.settings.theme;
         let mode = if theme.mode() == AppearanceMode::System {

@@ -20,6 +20,7 @@ gpui-kit.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
 libwebp-sys.workspace = true
+material-colors.workspace = true
 media-core.workspace = true
 memory-allocator.workspace = true
 platform.workspace = true

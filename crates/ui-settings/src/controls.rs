@@ -73,7 +73,8 @@ pub(super) fn toggle_chip(
         .when(selected, |button| {
             button
                 .icon(IconName::Check)
-                .bg(rgb(palette.accent).opacity(0.14 * palette.interface_alpha()))
+                .bg(palette.soft_fill(0.14))
+                .text_color(rgb(palette.panel_selection()))
                 .border_color(transparent_black())
         })
 }

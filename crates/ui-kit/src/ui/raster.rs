@@ -22,6 +22,7 @@ pub(crate) struct Decoded {
     pub image: Arc<RenderImage>,
     pub dimensions: (u32, u32),
     pub gif: bool,
+    pub has_alpha: bool,
 }
 
 pub(crate) struct AnimationLimits {
@@ -123,7 +124,12 @@ pub(crate) fn decode(
         && orientation == Orientation::NoTransforms
         && let Some(pixels) = webp_bgra(bytes, region)
     {
-        return Some(Decoded { image: render_bgra(pixels), dimensions, gif: false });
+        return Some(Decoded {
+            image: render_bgra(pixels),
+            dimensions,
+            gif: false,
+            has_alpha: true,
+        });
     }
     let reduced = if format == ImageFormat::Jpeg {
         scaled_jpeg(bytes, (w, h), region)
@@ -135,8 +141,14 @@ pub(crate) fn decode(
         None => DynamicImage::from_decoder(decoder).ok()?,
     };
     picture.apply_orientation(orientation);
+    let has_alpha = picture.color().has_alpha();
     let image = render_cover(resize(picture, size, fit));
-    Some(Decoded { image, dimensions, gif: format == ImageFormat::Gif })
+    Some(Decoded {
+        image,
+        dimensions,
+        gif: format == ImageFormat::Gif,
+        has_alpha,
+    })
 }
 
 fn scaled_jpeg(bytes: &[u8], (w, h): (u32, u32), region: Region) -> Option<DynamicImage> {
@@ -218,20 +230,36 @@ pub(crate) fn resize(image: DynamicImage, size: CoverSize, fit: Fit) -> DynamicI
 }
 
 pub(super) fn reduce_bgra(bytes: &[u8], width: u32, height: u32, w: u32, h: u32) -> Option<RgbaImage> {
+    resize_bgra(bytes, (width, height), (w, h), FilterType::Box, true)
+}
+
+pub(super) fn resize_bgra(
+    bytes: &[u8],
+    (width, height): (u32, u32),
+    (w, h): (u32, u32),
+    filter: FilterType,
+    has_alpha: bool,
+) -> Option<RgbaImage> {
     use fast_image_resize::{PixelType, images::ImageRef};
     let source = ImageRef::new(width, height, bytes, PixelType::U8x4).ok()?;
     let mut output = RgbaImage::new(w, h);
-    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Box));
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(filter))
+        .use_alpha(has_alpha);
     Resizer::new().resize(&source, &mut output, &options).ok()?;
     Some(output)
 }
 
 pub fn render_cover(picture: DynamicImage) -> Arc<RenderImage> {
     let pixels = match picture {
-        DynamicImage::ImageRgb8(rgb) => RgbaImage::from_fn(rgb.width(), rgb.height(), |x, y| {
-            let [r, g, b] = rgb.get_pixel(x, y).0;
-            image::Rgba([b, g, r, 255])
-        }),
+        DynamicImage::ImageRgb8(rgb) => {
+            let mut pixels = RgbaImage::new(rgb.width(), rgb.height());
+            for (dst, &[r, g, b]) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(rgb.as_chunks::<3>().0)
+            {
+                *dst = [b, g, r, 255];
+            }
+            pixels
+        }
         other => {
             let mut pixels = other.into_rgba8();
             for pixel in pixels.pixels_mut() {
@@ -300,6 +328,19 @@ mod tests {
     }
 
     #[test]
+    fn rgb_conversion_and_opaque_resizing_preserve_bgra_pixels() {
+        let pixels = image::RgbImage::from_fn(31, 17, |x, y| image::Rgb([x as u8, y as u8, 231]));
+        let bytes = encoded(&pixels.into(), ImageFormat::Png);
+        let decoded = decode(&bytes, |_| (cover_size(px(31.), px(17.), 1.), Fit::Inside)).unwrap();
+        assert!(!decoded.has_alpha);
+        let bytes = decoded.image.as_bytes(0).unwrap();
+        assert_eq!(bytes.len(), 31 * 17 * 4);
+        assert_eq!(&bytes[bytes.len() - 4..], &[231, 16, 30, 255]);
+        let resize = |alpha| resize_bgra(bytes, (31, 17), (11, 6), FilterType::Box, alpha).unwrap();
+        assert_eq!(resize(true), resize(false));
+    }
+
+    #[test]
     fn transparent_rgb_does_not_bleed_into_visible_edges() {
         let pixels = RgbaImage::from_fn(64, 64, |x, _| {
             if x % 2 == 0 {
@@ -309,6 +350,8 @@ mod tests {
             }
         });
         let size = cover_size(px(16.), px(16.), 1.);
+        let bytes = encoded(&pixels.clone().into(), ImageFormat::Png);
+        assert!(decode(&bytes, |_| (size, Fit::Inside)).unwrap().has_alpha);
         let resized = resize(pixels.into(), size, Fit::Inside);
         let pixel = resized.get_pixel(8, 8).0;
         assert!(pixel[0] >= 250 && pixel[1] <= 1 && (120..=135).contains(&pixel[3]));

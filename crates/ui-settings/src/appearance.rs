@@ -69,6 +69,8 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
         MODE_LABEL => light() || dark() || AppearanceMode::ALL.iter().any(|(_, label)| matches(label)),
         THEME_LABEL => light() || dark(),
         wallpaper::LABEL => [
+            wallpaper::FOLLOW,
+            "自动取色",
             wallpaper::BLUR,
             wallpaper::MASK,
             wallpaper::OPACITY,
@@ -112,7 +114,7 @@ impl<T> ThemeOption<T> {
             .border_1()
             .border_color(rgb(self.palette.border))
             .bg(rgb(self.palette.background))
-            .child(div().w(rems(7. / 14.)).h_full().bg(rgb(self.palette.accent)))
+            .child(div().w(rems(7. / 14.)).h_full().bg(rgb(self.palette.primary_fill())))
             .child(div().w(rems(9. / 14.)).h_full().bg(rgb(self.palette.chrome)));
         div()
             .flex()
@@ -173,7 +175,15 @@ impl SettingsView {
             AppearanceMode::Dark => DARK_LABEL,
             AppearanceMode::System => THEME_LABEL,
         };
-        if matches(card, theme) {
+        if matches(card, theme) && self.wallpaper.following() {
+            let label = if self.wallpaper.colors_ready() && !palette.follows_wallpaper() {
+                "未提取到合适颜色，沿用主题配色"
+            } else {
+                "跟随壁纸"
+            };
+            let summary = ThemeOption { preset: (), label, palette }.content();
+            push(theme, SettingRow::new(theme, summary).render(cx));
+        } else if matches(card, theme) {
             let prefs = &self.settings.theme;
             let changed = (mode != AppearanceMode::Dark
                 && prefs.colors(ThemePreset::Light(prefs.light())) != ThemeColors::default())
@@ -181,7 +191,7 @@ impl SettingsView {
                     && prefs.colors(ThemePreset::Dark(prefs.dark())) != ThemeColors::default());
             let customize = disclosure_button("custom-theme", "自定义", self.theme_editor.is_some())
                 .accessibility_label("自定义主题配色")
-                .when(changed, |b| b.text_color(rgb(palette.accent)))
+                .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
                 .on_click(cx.listener(|view, _, window, cx| {
                     if view.theme_editor.take().is_none() {
                         view.edit_theme(
@@ -207,7 +217,8 @@ impl SettingsView {
         }
         if matches(card, wallpaper::LABEL) {
             push(wallpaper::LABEL, self.wallpaper.controls(palette, cx));
-            if let Some([blur, mask, opacity]) = self.wallpaper.sliders(palette, cx) {
+            if let Some([follow, blur, mask, opacity]) = self.wallpaper.adjustment_rows(palette, cx) {
+                push(wallpaper::FOLLOW, follow);
                 push(wallpaper::BLUR, blur);
                 push(wallpaper::MASK, mask);
                 push(wallpaper::OPACITY, opacity);
@@ -288,7 +299,7 @@ impl SettingsView {
                 "浏览 {} px · 搜索 {} px",
                 self.settings.home_card_width, self.settings.list_card_width
             ))
-            .when(density.is_none(), |button| button.text_color(rgb(palette.accent)))
+            .when(density.is_none(), |button| button.text_color(rgb(palette.panel_accent())))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.custom_density = !view.custom_density;
                 cx.notify();

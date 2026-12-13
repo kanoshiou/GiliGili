@@ -710,6 +710,7 @@ pub struct Wallpaper {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WallpaperAdjustments {
+    pub follow_colors: bool,
     pub blur: u8,
     pub mask: u8,
     #[serde(rename = "card_opacity", skip_serializing_if = "Option::is_none")]
@@ -718,7 +719,12 @@ pub struct WallpaperAdjustments {
 
 impl Default for WallpaperAdjustments {
     fn default() -> Self {
-        Self { blur: 24, mask: 65, interface_opacity: None }
+        Self {
+            follow_colors: false,
+            blur: 24,
+            mask: 65,
+            interface_opacity: None,
+        }
     }
 }
 
@@ -735,6 +741,7 @@ impl WallpaperAdjustments {
 
     pub fn normalized(self) -> Self {
         Self {
+            follow_colors: self.follow_colors,
             blur: self.blur.clamp(*Self::BLUR.start(), *Self::BLUR.end()),
             mask: self.mask.clamp(*Self::MASK.start(), *Self::MASK.end()),
             interface_opacity: self
@@ -1284,15 +1291,33 @@ mod tests {
         let wallpaper = settings.wallpaper.as_mut().unwrap();
         assert_eq!(
             wallpaper.adjustments,
-            WallpaperAdjustments { blur: 24, mask: 65, interface_opacity: None }
+            WallpaperAdjustments {
+                follow_colors: false,
+                blur: 24,
+                mask: 65,
+                interface_opacity: None
+            }
         );
         assert_eq!(wallpaper.adjustments.opacity(true), 0.8);
-        wallpaper.adjustments = WallpaperAdjustments { blur: 200, mask: 0, interface_opacity: Some(0) };
+        wallpaper.adjustments = WallpaperAdjustments {
+            follow_colors: true,
+            blur: 200,
+            mask: 0,
+            interface_opacity: Some(0),
+        };
         settings.normalize();
         let saved = serde_json::to_value(&settings).unwrap();
         let restored: Settings = serde_json::from_value(saved).unwrap();
         let prefs = restored.wallpaper.unwrap().adjustments;
-        assert_eq!(prefs, WallpaperAdjustments { blur: 60, mask: 0, interface_opacity: Some(0) });
+        assert_eq!(
+            prefs,
+            WallpaperAdjustments {
+                follow_colors: true,
+                blur: 60,
+                mask: 0,
+                interface_opacity: Some(0)
+            }
+        );
         assert_eq!(prefs.opacity(false), 0.);
         assert_eq!(prefs.opacity(true), 0.15);
         assert_eq!(WallpaperAdjustments { mask: 100, ..prefs }.opacity(false), 0.9);

@@ -2077,7 +2077,8 @@ impl Render for MainView {
         let palette = preview.unwrap_or_else(|| self.palette(window));
         let (palette, background) = if let Some((image, adjustments)) = wallpaper {
             let playback = matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. });
-            let (palette, layer) = ui::wallpaper::layer(image, adjustments, palette, playback);
+            let (palette, layer) =
+                ui::wallpaper::layer(image, adjustments, palette, playback, window.viewport_size());
             (palette, Some(layer))
         } else {
             (palette, None)
