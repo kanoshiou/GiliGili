@@ -161,6 +161,7 @@ pub struct LibraryView {
     account: Option<LibraryAccount>,
     account_revision: u64,
     history_watermark: u64,
+    hovered: Option<usize>,
     contents: Read<Contents>,
     actions: actions::Actions,
     selection: Option<BTreeSet<ListKey>>,
@@ -201,6 +202,7 @@ impl LibraryView {
         let mut view = Self {
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
+            hovered: None,
             list,
             search,
             _search_events,

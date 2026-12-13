@@ -117,6 +117,34 @@ pub struct LibraryToolbar {
     pub more: Option<AnyElement>,
 }
 
+impl LibraryToolbar {
+    pub fn without_title(self, palette: Palette, batch: Option<BatchBar>) -> Div {
+        let controls = toolbar()
+            .min_w_0()
+            .ml_auto()
+            .justify_end()
+            .children(self.search.map(|input| Styled::h(input, CONTROL_HEIGHT)))
+            .children(self.primary)
+            .children(self.view)
+            .children(self.batch)
+            .children(self.more);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                toolbar()
+                    .min_h_11()
+                    .pb_2()
+                    .when(batch.is_none(), |row| row.border_b_1().border_color(palette.panel_border()))
+                    .children(self.filters)
+                    .child(controls),
+            )
+            .children(batch)
+    }
+}
+
 impl PageHeader {
     pub fn new(title: impl IntoElement, palette: Palette) -> Self {
         Self {
@@ -357,6 +385,12 @@ fn toolbar() -> Div {
     div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
 }
 
+pub fn library_search(input: &Entity<InputState>, cx: &App) -> Input {
+    search_input(input, cx)
+        .bg(super::settings::input_surface(cx))
+        .w(rems(12.))
+}
+
 pub fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
     Input::new(input)
         .small()
@@ -438,6 +472,15 @@ impl MediaLayout {
     }
 
     pub fn row_grid(self, width: f32, settings: &Settings) -> (CardGrid, Pixels) {
+        self.row_grid_with_metadata(width, settings, true)
+    }
+
+    pub fn row_grid_with_metadata(
+        self,
+        width: f32,
+        settings: &Settings,
+        separate_metadata: bool,
+    ) -> (CardGrid, Pixels) {
         let scale = settings.scale();
         match self {
             Self::List => {
@@ -448,8 +491,8 @@ impl MediaLayout {
                 let padding = 16. * scale + 2.;
                 let cover = (grid.width - padding).max(0.) * 9. / 16.;
                 let title = 44. * scale;
-                let metadata = 18. * scale * 2.;
-                let gaps = 16. * scale;
+                let metadata = if separate_metadata { 36. } else { 18. } * scale;
+                let gaps = if separate_metadata { 16. } else { 12. } * scale;
                 (grid, px((cover + padding + title + metadata + gaps).ceil()))
             }
         }
@@ -459,8 +502,8 @@ impl MediaLayout {
 const SOFT_ACCENT_RESTING_OPACITY: f32 = 0.14;
 
 pub fn soft_accent_colors(palette: Palette, cx: &App) -> ButtonCustomVariant {
-    let accent = rgb(palette.accent);
-    soft_accent_variant(accent, 0., cx).color(palette.accent_fill(SOFT_ACCENT_RESTING_OPACITY).into())
+    let accent = rgb(palette.selection_ink());
+    soft_accent_variant(accent, 0., cx).color(palette.soft_fill(SOFT_ACCENT_RESTING_OPACITY).into())
 }
 
 fn soft_accent_variant(accent: Rgba, surface_opacity: f32, cx: &App) -> ButtonCustomVariant {
@@ -515,9 +558,9 @@ pub fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
 }
 
 fn soft_accent_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
-    let accent = rgb(palette.accent);
+    let accent = rgb(palette.selection_ink());
     CapsuleStyle {
-        fill: palette.accent_fill(SOFT_ACCENT_RESTING_OPACITY),
+        fill: palette.soft_fill(SOFT_ACCENT_RESTING_OPACITY),
         border: Some(accent_border(palette)),
         divider: palette.accent_fill(0.25),
         colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY * palette.interface_alpha(), cx),
@@ -759,11 +802,22 @@ pub struct RowActions {
     group: &'static str,
     children: Vec<AnyElement>,
     surface: Option<Rgba>,
+    hovered: Option<bool>,
 }
 
 impl RowActions {
+    pub fn fade_on_hover(mut self, hovered: bool) -> Self {
+        self.hovered = Some(hovered);
+        self
+    }
+
     pub fn in_group(group: &'static str) -> Self {
-        Self { group, children: Vec::new(), surface: None }
+        Self {
+            group,
+            children: Vec::new(),
+            surface: None,
+            hovered: None,
+        }
     }
 }
 
@@ -783,6 +837,7 @@ impl RenderOnce for RowActions {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window.use_keyed_state("row-actions-focus", cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx);
+        let focused = focus.contains_focused(window, cx);
         div()
             .id("row-actions")
             .track_focus(focus)
@@ -791,17 +846,100 @@ impl RenderOnce for RowActions {
             .items_center()
             .gap_1()
             .when_some(self.surface, |actions, surface| actions.rounded_md().bg(surface))
-            .opacity(if focus.contains_focused(window, cx) {
-                1.
-            } else {
-                0.
+            .map(|actions| {
+                let opacity = if let Some(hovered) = self.hovered.filter(|_| !focused) {
+                    use gpui_kit::base::motion::{Presence, Transition};
+                    Presence::new("row-actions-fade", hovered)
+                        .transition(Transition::new(if hovered {
+                            Duration::from_millis(100)
+                        } else {
+                            Duration::ZERO
+                        }))
+                        .sample(window, cx)
+                        .progress
+                } else {
+                    1.
+                };
+                actions
+                    .opacity(if focused { 1. } else { 0. })
+                    .group_hover(self.group, move |actions| actions.opacity(opacity))
             })
-            .group_hover(self.group, |actions| actions.opacity(1.))
             .children(self.children)
     }
 }
 
+pub fn progress_label(progress: Option<Progress>) -> Option<String> {
+    match progress {
+        Some(Progress::Completed) => Some("已看完".to_owned()),
+        Some(Progress::Elapsed(elapsed)) if !elapsed.is_zero() => {
+            Some(format!("已观看 {}", duration_label(elapsed)))
+        }
+        _ => None,
+    }
+}
+
 pub fn thumbnail(
+    image: impl IntoElement,
+    duration: Option<Duration>,
+    progress: Option<Progress>,
+    palette: Palette,
+) -> Div {
+    let badge = duration
+        .filter(|time| !time.is_zero())
+        .map(|time| cover_badge(duration_label(time)));
+    thumbnail_surface(image, duration, progress, palette).children(badge)
+}
+
+pub fn history_thumbnail(
+    image: impl IntoElement,
+    duration: Option<Duration>,
+    progress: Option<Progress>,
+    palette: Palette,
+    viewed: Option<String>,
+) -> Div {
+    let badge = |label: String| {
+        div()
+            .min_w_0()
+            .truncate()
+            .px_1()
+            .rounded_sm()
+            .text_xs()
+            .font_features(super::tabular_numbers())
+            .bg(black().opacity(0.72))
+            .text_color(white())
+            .child(label)
+    };
+    thumbnail_surface(image, duration, progress, palette)
+        .when(progress == Some(Progress::Completed), |cover| {
+            cover.child(div().absolute().top_1().right_1().child(badge("已看完".into())))
+        })
+        .child(
+            div()
+                .absolute()
+                .left_1()
+                .right_1()
+                .bottom(px(5.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(viewed.map(badge))
+                .children(
+                    history_duration(duration, progress).map(|text| badge(text).flex_none().ml_auto()),
+                ),
+        )
+}
+
+fn history_duration(duration: Option<Duration>, progress: Option<Progress>) -> Option<String> {
+    let total = duration.filter(|time| !time.is_zero())?;
+    let elapsed = match progress {
+        Some(Progress::Completed) => total,
+        Some(Progress::Elapsed(elapsed)) => elapsed.min(total),
+        None => return Some(duration_label(total)),
+    };
+    Some(format!("{}/{}", duration_label(elapsed), duration_label(total)))
+}
+
+fn thumbnail_surface(
     image: impl IntoElement,
     duration: Option<Duration>,
     progress: Option<Progress>,
@@ -821,11 +959,6 @@ pub fn thumbnail(
         .overflow_hidden()
         .child(image)
         .child(super::CoverOutline(super::COVER_RADIUS))
-        .children(
-            duration
-                .filter(|time| !time.is_zero())
-                .map(|time| cover_badge(duration_label(time))),
-        )
         .children(played.filter(|&played| played > 0.).map(|played| {
             div()
                 .absolute()
@@ -834,7 +967,14 @@ pub fn thumbnail(
                 .bottom_0()
                 .h(px(2.))
                 .bg(black().opacity(0.45))
-                .child(div().h_full().w(relative(played)).bg(rgb(palette.accent)))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(played))
+                        .min_w(px(3.))
+                        .max_w_full()
+                        .bg(rgb(palette.primary_fill())),
+                )
         }))
 }
 
@@ -916,6 +1056,32 @@ mod tests {
     use super::*;
     use gpui_kit::{ListAlignment, ListState, TestAppContext, TestDispatcher, list, point, size};
     use std::cell::Cell;
+
+    #[test]
+    fn progress_labels_match_across_library_lists() {
+        assert_eq!(progress_label(None), None);
+        assert_eq!(progress_label(Some(Progress::Elapsed(Duration::ZERO))), None);
+        assert_eq!(
+            progress_label(Some(Progress::Elapsed(Duration::from_secs(70)))).as_deref(),
+            Some("已观看 01:10")
+        );
+        assert_eq!(progress_label(Some(Progress::Completed)).as_deref(), Some("已看完"));
+    }
+
+    #[test]
+    fn history_duration_handles_completed_unknown_and_partial_playback() {
+        let total = Some(Duration::from_secs(775));
+        assert_eq!(
+            history_duration(total, Some(Progress::Elapsed(Duration::from_secs(61)))).as_deref(),
+            Some("01:01/12:55")
+        );
+        assert_eq!(
+            history_duration(total, Some(Progress::Completed)).as_deref(),
+            Some("12:55/12:55")
+        );
+        assert_eq!(history_duration(Some(Duration::ZERO), Some(Progress::Completed)), None);
+        assert_eq!(history_duration(None, None), None);
+    }
 
     #[test]
     fn virtual_list_prefetches_at_half_a_viewport() {

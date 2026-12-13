@@ -50,6 +50,7 @@ pub struct VideoRow {
     metrics: MediaRow,
     palette: Palette,
     metadata: String,
+    compact: bool,
     selection: Option<RowSelection>,
     actions: Option<RowActions>,
 }
@@ -67,6 +68,7 @@ impl VideoRow {
             metrics,
             palette,
             metadata: String::new(),
+            compact: false,
             selection: None,
             actions: None,
         }
@@ -84,7 +86,10 @@ impl VideoRow {
             MediaLayout::List => content.items_center().gap_3(),
             MediaLayout::Grid => content.flex_col().gap_2(),
         };
-        let accent = rgb(self.palette.accent);
+        let accent = rgb(match self.layout {
+            MediaLayout::Grid => self.palette.panel_accent(),
+            MediaLayout::List => self.palette.accent,
+        });
         content
             .children(cover.map(|cover| {
                 match self.layout {
@@ -125,6 +130,11 @@ impl VideoRow {
                         )
                     }),
             )
+    }
+
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     pub fn metadata(mut self, labels: impl IntoIterator<Item = String>) -> Self {
@@ -198,7 +208,8 @@ impl VideoRow {
                         .left_0()
                         .right_0()
                         .h(px(1.))
-                        .bg(self.palette.panel_border()),
+                        .bg(self.palette.panel_border())
+                        .when(self.compact, |line| line.opacity(0.5)),
                 )
             })
             .when_some(click, |row, click| {
@@ -209,7 +220,17 @@ impl VideoRow {
         if grid {
             let actions = self.actions.map(|mut actions| {
                 actions.surface = Some(rgb(self.palette.popover));
-                div().absolute().top_2().right_2().child(actions)
+                div()
+                    .absolute()
+                    .top_2()
+                    .map(|slot| {
+                        if self.compact {
+                            slot.left_2()
+                        } else {
+                            slot.right_2()
+                        }
+                    })
+                    .child(actions)
             });
             row.flex_col()
                 .gap_1()
@@ -225,6 +246,7 @@ impl VideoRow {
                     .max_w(rems(17.))
                     .flex()
                     .flex_col()
+                    .when(self.compact, |details| details.flex_col_reverse().justify_center().gap_1())
                     .items_end()
                     .child(div().flex_none().h(CONTROL_HEIGHT).children(self.actions))
                     .children(metadata.map(|metadata| metadata.text_right()))

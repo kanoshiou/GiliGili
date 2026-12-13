@@ -80,7 +80,6 @@ enum CacheRow {
         shown: CacheGroup,
         first: usize,
     },
-    Singles,
     Media(Vec<CacheItem>),
 }
 
@@ -111,8 +110,9 @@ impl CacheIndex {
                 rows.push(CacheRow::Download(index));
             }
         }
-        let mut singles = false;
-        for mut episodes in groups.into_values() {
+        let (singles, series): (Vec<_>, Vec<_>) =
+            groups.into_values().partition(|episodes| episodes.len() == 1);
+        for mut episodes in singles.into_iter().chain(series) {
             episodes.sort_by_key(|&index| episode_order(&entries[index]));
             let shown = episodes
                 .iter()
@@ -120,22 +120,15 @@ impl CacheIndex {
                 .filter(|&i| matches_query(&entries[i], query))
                 .collect::<Vec<_>>();
             let Some(&first) = shown.first() else { continue };
-            let entry = &entries[first];
-            let title = group_title(entry);
             let playlist: Rc<[Key]> = episodes.iter().map(|&i| entries[i].key()).collect();
-            let group =
-                episodes.len() > 1 || entry.episode.group.is_some() || title != episode_title(entry);
-            if group {
+            if episodes.len() > 1 {
                 rows.push(CacheRow::Heading {
-                    title: title.to_owned(),
+                    title: group_title(&entries[first]).to_owned(),
                     first,
                     total: episodes.len(),
                     shown: CacheGroup::new(shown.iter().map(|&i| entries[i].key()).collect()),
                 });
-            } else if !singles {
-                rows.push(CacheRow::Singles);
             }
-            singles = !group;
             for index in shown {
                 visible.insert(entries[index].key());
                 let item = CacheItem { index, playlist: playlist.clone() };
@@ -298,10 +291,9 @@ impl MainView {
         };
         let mut cache = cache.borrow_mut();
         let mut toolbar = page::LibraryToolbar {
-            search: Some(page::search_input(&cache.query, cx)),
+            search: Some(page::library_search(&cache.query, cx)),
             ..page::LibraryToolbar::default()
         };
-        let header = page::PageHeader::new(Library::Offline.label(), palette);
         let content = div().id("offline-items").flex().flex_col().gap_3();
         let entity = downloads::global(cx);
         let queue = entity.read(cx);
@@ -313,7 +305,7 @@ impl MainView {
             Err(error) => {
                 return page::PageLayout::library(
                     scroll,
-                    header.library_toolbar(toolbar),
+                    toolbar.without_title(palette, None),
                     content.child(page::empty_state(
                         IconName::TriangleAlert,
                         "无法打开离线缓存",
@@ -348,15 +340,17 @@ impl MainView {
                 format!("下载任务 · {}", entries.len() - cached),
             ),
         ];
-        let mut header = header.filter(page::underline_tabs("offline-tabs").children(
-            tabs.into_iter().map(|(id, target, label)| {
-                page::underline_tab(id, label, tab == target, palette).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
-                    },
-                ))
-            }),
-        ));
+        toolbar.filters = Some(
+            page::underline_tabs("offline-tabs")
+                .children(tabs.into_iter().map(|(id, target, label)| {
+                    page::underline_tab(id, label, tab == target, palette).on_click(cx.listener(
+                        move |view, _, window, cx| {
+                            view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
+                        },
+                    ))
+                }))
+                .into_any_element(),
+        );
         if tab == OfflineTab::Cached {
             toolbar.view = Some(
                 cache
@@ -412,18 +406,10 @@ impl MainView {
                     .into_any_element(),
             );
         }
-        header = header.library_toolbar(toolbar);
-
-        if let Some(selection) = &cache.selection {
-            header = header.batch(Self::cache_batch_actions(
-                &index.visible,
-                selection,
-                tab,
-                queue.refreshing(),
-                palette,
-                cx,
-            ));
-        }
+        let batch = cache.selection.as_ref().map(|selection| {
+            Self::cache_batch_actions(&index.visible, selection, tab, queue.refreshing(), palette, cx)
+        });
+        let header = toolbar.without_title(palette, batch);
 
         let notices = [queue.notice.as_deref(), queue.cache_refresh_notice()];
         let header = div().flex().flex_none().flex_col().gap_2().child(header).children(
@@ -463,18 +449,13 @@ impl MainView {
                     palette,
                     cx,
                 )),
-                CacheRow::Singles => row
-                    .px_2()
-                    .py_1()
-                    .when(position > 0, |row| row.pt_4())
-                    .child(heading("单集缓存".into())),
                 CacheRow::Heading { title, total, first, shown } => {
                     let first = entries.get(*first)?;
                     row.when(position > 0, |row| row.pt_3()).child(
                         ui::settings::action_flow()
                             .px_2()
                             .py_1()
-                            .children(cache.selection.as_ref().filter(|_| *total > 1).map(|selection| {
+                            .children(cache.selection.as_ref().map(|selection| {
                                 Self::cache_group_checkbox(
                                     format!(
                                         "select-cache-group-{}-{}-{:?}",
@@ -621,10 +602,17 @@ impl MainView {
             Some(MediaAvailability::ReadError(_)) => (Some("无法读取缓存文件"), None),
             None => (Some("正在检查文件…"), None),
         };
+        let duration = Duration::from_millis(entry.episode.duration_ms);
+        let position = Duration::from_millis(entry.position_ms);
+        let progress = if !duration.is_zero() && position >= duration {
+            Some(Progress::Completed)
+        } else {
+            Some(Progress::Elapsed(position))
+        };
         let subtitle = [
             (key.kind == Kind::Audio).then_some("音频".to_owned()),
             status.map(str::to_owned),
-            (entry.position_ms > 0).then(|| format!("已播 {}", time(entry.position_ms))),
+            page::progress_label(progress),
         ]
         .into_iter()
         .flatten()
@@ -632,8 +620,8 @@ impl MainView {
         .join(" · ");
         let cover = page::thumbnail(
             cache_cover(app.offline().cover(entry), ObjectFit::Cover),
-            Some(Duration::from_millis(entry.episode.duration_ms)),
-            Some(Progress::Elapsed(Duration::from_millis(entry.position_ms))),
+            Some(duration),
+            progress,
             palette,
         );
         let row = page::VideoRow::new(
@@ -641,7 +629,8 @@ impl MainView {
             layout,
             metrics,
             palette,
-        );
+        )
+        .compact(layout == MediaLayout::List);
         let content = row.content(title, &subtitle, Some(cover));
         let selecting = cache.selection.is_some();
         let actions = (!selecting).then(|| {
@@ -696,7 +685,9 @@ impl MainView {
                     .focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .focus_visible(move |row| row.bg(palette.hover_fill()).text_color(rgb(palette.accent)))
+                    .focus_visible(move |row| {
+                        row.bg(palette.hover_fill()).text_color(rgb(palette.accent))
+                    })
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_cached(key.clone(), playlist.to_vec(), window, cx)
                     }))
@@ -800,7 +791,7 @@ impl MainView {
                                         div()
                                             .h_full()
                                             .w(relative(fraction))
-                                            .bg(rgb(palette.accent))
+                                            .bg(rgb(palette.primary_fill()))
                                             .rounded_full(),
                                     )
                             })),
@@ -1049,6 +1040,8 @@ mod tests {
             })
             .collect::<Vec<_>>();
         entries[0].state = State::Downloading;
+        let single = CacheIndex::build(&entries[1..2], OfflineTab::Cached, "", 3);
+        assert!(matches!(single.rows.as_slice(), [CacheRow::Media(row)] if row.len() == 1));
         let all = CacheIndex::build(&entries, OfflineTab::Cached, "", 3);
         assert_eq!(all.rows.len(), 3);
         let CacheRow::Media(first) = &all.rows[1] else {

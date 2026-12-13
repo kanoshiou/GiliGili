@@ -380,6 +380,25 @@ pub fn video_cover(url: Option<&String>) -> Div {
     outline_cover(cover(url, ObjectFit::Cover))
 }
 
+pub fn collection_cover(url: Option<&String>, palette: Palette) -> Div {
+    let url = url.cloned();
+    deferred_cover(move |bounds, window, cx| {
+        let image = url.as_deref().and_then(|url| {
+            let size = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
+            load_sized_cover(url, size, window, cx)
+        });
+        let cover = match image {
+            Some(image) => present_cover(Some(image), reveal::CoverVisual::SHOWN, COVER_RADIUS, cx),
+            None => cover_surface(COVER_RADIUS, cx)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Tv).size(rems(2.5)).text_color(rgb(palette.muted).opacity(0.6))),
+        };
+        outline_cover(cover)
+    })
+}
+
 pub fn cover_overlay(url: &str) -> impl IntoElement {
     display_picture(url.into(), ObjectFit::Cover, COVER_RADIUS, None)
 }
@@ -649,8 +668,8 @@ pub fn chip(
         .when(!label.is_empty(), |button| button.label(label))
         .selected(selected)
         .when(selected, |chip| {
-            chip.bg(palette.accent_fill(0.15))
-                .text_color(rgb(palette.accent))
+            chip.bg(palette.soft_fill(0.15))
+                .text_color(rgb(palette.selection_ink()))
                 .when(palette.has_wallpaper(), |chip| chip.font_weight(FontWeight::SEMIBOLD))
         })
 }

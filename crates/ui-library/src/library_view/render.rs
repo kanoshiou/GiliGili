@@ -1,5 +1,5 @@
 use app_core::list::{
-    AddedOrder, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterFilter, WatchLaterTransfer,
+    AddedOrder, ListItem, ListKey, WatchLaterCleanup, WatchLaterFilter, WatchLaterTransfer,
 };
 use chrono::Local;
 use gpui_kit::{
@@ -21,7 +21,7 @@ use ui_core::services::CurrentSettings;
 use ui_core::watch_sync::{self, Status};
 
 use ui_kit::{
-    gallery::{VideoCardMenu, VideoCreator},
+    gallery::{VideoCardAction, VideoCardMenu, VideoCardWrite, VideoCreator},
     ui::{
         self, AuthGateEmptyState,
         browse::{CONTROL_HEIGHT, FilterBar},
@@ -126,7 +126,12 @@ impl LibraryView {
             .iter()
             .position(|category| *category == self.history_category)
             .unwrap_or(0);
-        if categories.len() <= 4 {
+        let available = self.width / cx.global::<CurrentSettings>().0.scale();
+        let filter_width: f32 = labels
+            .iter()
+            .map(|label| 24. + 14. * label.chars().count() as f32)
+            .sum();
+        if available >= 420. + filter_width {
             segmented_filter("history-filter")
                 .h(CONTROL_HEIGHT)
                 .children(labels)
@@ -254,6 +259,13 @@ impl LibraryView {
             .items_center()
             .gap_1()
             .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(self.palette.muted))
+                    .child("同步进度"),
+            )
+            .child(
                 settings_switch(
                     "library-watch-sync",
                     format!("同步进度：{label}"),
@@ -265,13 +277,6 @@ impl LibraryView {
                 .on_change(cx.listener(|_, enabled, _, cx| {
                     cx.emit(LibraryEvent::WatchSync(*enabled));
                 })),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(self.palette.muted))
-                    .child("同步进度"),
             )
     }
 
@@ -391,21 +396,22 @@ impl LibraryView {
                 let settings = &cx.global::<CurrentSettings>().0;
                 let scale = settings.scale();
                 let metrics = ui::MediaRow::new(width / scale, scale);
-                let (grid, height) = self.layout.row_grid(width, settings);
-                if matches!(self.list, LibraryList::WatchLater) {
+                let later = matches!(self.list, LibraryList::WatchLater);
+                let (grid, height) = self.layout.row_grid_with_metadata(width, settings, later);
+                if later {
                     return div().child(grid.items(
                         entries.items.len(),
                         height,
                         cx,
                         move |view, index, cx| {
                             let item = view.entries()?.items.get(index)?;
-                            Some(view.entry(index, item, metrics, false, cx).into_any_element())
+                            Some(view.entry(index, item, metrics, None, cx).into_any_element())
                         },
                     ));
                 }
                 let history = &entries.history;
                 let labels = ["今天", "昨天", "更早", "未注明日期"];
-                div().flex().flex_col().gap_3().children(
+                div().flex().flex_col().gap_5().children(
                     history
                         .groups
                         .iter()
@@ -418,7 +424,8 @@ impl LibraryView {
                                 .child(
                                     div()
                                         .px_2()
-                                        .py_1()
+                                        .pt_2()
+                                        .pb_1()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(self.palette.muted))
@@ -433,7 +440,7 @@ impl LibraryView {
                                         let index = *entries.history.groups[group].get(position)?;
                                         let item = entries.items.get(index)?;
                                         Some(
-                                            view.entry(index, item, metrics, group < 2, cx)
+                                            view.entry(index, item, metrics, Some(group), cx)
                                                 .into_any_element(),
                                         )
                                     },
@@ -449,24 +456,37 @@ impl LibraryView {
         index: usize,
         item: &ListItem,
         metrics: ui::MediaRow,
-        time_only: bool,
+        group: Option<usize>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let progress = match item.progress {
-            Some(Progress::Completed) => Some("已看完".to_owned()),
-            Some(Progress::Elapsed(elapsed)) if !elapsed.is_zero() => {
-                Some(format!("已观看 {}", duration_label(elapsed)))
-            }
-            _ => None,
+        let progress = progress_label(item.progress);
+        let grid = self.layout == MediaLayout::Grid;
+        let history = group.is_some();
+        let viewed = item.viewed_at.map(|date| {
+            let format = match (group, grid) {
+                (Some(0), true) => "今天 %H:%M",
+                (Some(1), true) => "昨天 %H:%M",
+                (Some(0 | 1), false) => "%H:%M",
+                _ => "%Y-%m-%d %H:%M",
+            };
+            date.with_timezone(&Local).format(format).to_string()
+        });
+        let image = ui::cover(item.cover.as_ref(), ObjectFit::Cover);
+        let cover = if history && grid {
+            history_thumbnail(image, item.duration, item.progress, self.palette, viewed.clone())
+        } else {
+            thumbnail(image, item.duration, item.progress, self.palette)
         };
-        let cover = thumbnail(
-            ui::cover(item.cover.as_ref(), ObjectFit::Cover),
-            item.duration,
-            item.progress,
-            self.palette,
-        );
-        let row = VideoRow::new(("library-entry", index), self.layout, metrics, self.palette);
-        let content = row.content(&item.title, &item.subtitle, Some(cover));
+        let row = VideoRow::new(("library-entry", index), self.layout, metrics, self.palette)
+            .compact(history || !grid);
+        let mut subtitle = item.subtitle.clone();
+        if !grid && let Some(progress) = &progress {
+            if !subtitle.is_empty() {
+                subtitle.push_str(" · ");
+            }
+            subtitle.push_str(progress);
+        }
+        let content = row.content(&item.title, &subtitle, Some(cover));
         let content = if self.selection.is_some() {
             content.into_any_element()
         } else {
@@ -480,20 +500,26 @@ impl LibraryView {
                 cx.listener(move |view, &checked: &bool, _, cx| view.set_selected(&key, checked, cx)),
             )
         });
-        row.metadata(
-            [
-                item.viewed_at.map(|date| {
-                    let format = if time_only { "%H:%M" } else { "%Y-%m-%d %H:%M" };
-                    date.with_timezone(&Local).format(format).to_string()
-                }),
-                progress,
-            ]
-            .into_iter()
-            .flatten(),
-        )
-        .selection(selection)
-        .actions(self.entry_actions(item, cx))
-        .render(content)
+        let metadata = if history && grid { None } else { viewed };
+        let actions = self.entry_actions(item, cx).map(|actions| {
+            if !grid {
+                actions.fade_on_hover(self.hovered == Some(index))
+            } else {
+                actions
+            }
+        });
+        row.metadata(metadata.into_iter().chain(progress.filter(|_| !history && grid)))
+            .selection(selection)
+            .actions(actions)
+            .render(content)
+            .when(!grid, |row| {
+                row.on_hover(cx.listener(move |view, &hovered, _, cx| {
+                    if hovered || view.hovered == Some(index) {
+                        view.hovered = hovered.then_some(index);
+                        cx.notify();
+                    }
+                }))
+            })
     }
 
     fn entry_link(&self, content: Stateful<Div>, item: &ListItem, cx: &Context<Self>) -> AnyElement {
@@ -570,8 +596,27 @@ impl LibraryView {
             ListKey::WatchLater(aid) => ("从稍后再看移除", Change::RemoveLater(vec![aid])),
             ListKey::History(key) => ("删除此条观看记录", Change::RemoveHistory(vec![key])),
         };
+        let mut actions = RowActions::default();
+        if matches!(self.list, LibraryList::History)
+            && self.layout == MediaLayout::List
+            && let Some(
+                app_core::links::LinkTarget::Video(link)
+                | app_core::links::LinkTarget::VideoComment(link, _),
+            ) = &item.target
+        {
+            let action = VideoCardAction::Write(
+                VideoCardWrite::WatchLater(link.id.clone()),
+                ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main),
+                None,
+            );
+            actions = actions.child(
+                icon_button("history-add-later", IconName::Clock, "加入稍后再看")
+                    .disabled(self.actions.working())
+                    .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx)),
+            );
+        }
         Some(
-            RowActions::default().child(
+            actions.child(
                 icon_button("delete-library-entry", IconName::Trash, label)
                     .disabled(self.actions.working())
                     .on_click(
@@ -661,15 +706,8 @@ impl Render for LibraryView {
         if !history && matches!(self.contents, Read::Ready(Contents::Guest)) {
             return body;
         }
-        let title = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(self.list.label())
-            .when(history, |title| title.child(self.watch_sync_control(cx)));
         let mut toolbar = LibraryToolbar {
-            search: Some(search_input(&self.search, cx).disabled(busy)),
+            search: Some(library_search(&self.search, cx).disabled(busy)),
             ..LibraryToolbar::default()
         };
         if self.account.is_some() {
@@ -679,6 +717,7 @@ impl Render for LibraryView {
                     .switch("library-view", self.palette, cx, |view, layout, cx| {
                         if view.layout != layout {
                             view.layout = layout;
+                            view.hovered = None;
                             view.scroll.set_offset(Default::default());
                             cx.notify();
                         }
@@ -708,10 +747,11 @@ impl Render for LibraryView {
             );
             toolbar.more = Some(self.menu(cx).into_any_element());
         }
-        let mut header = PageHeader::new(title, self.palette).library_toolbar(toolbar);
-        if let Some(selection) = self.selection_bar(cx) {
-            header = header.batch(selection);
+        if history {
+            toolbar.primary.extend(toolbar.view.take());
+            toolbar.primary.push(self.watch_sync_control(cx).into_any_element());
         }
+        let header = toolbar.without_title(self.palette, self.selection_bar(cx));
         let can_append = !busy
             && self
                 .entries()
