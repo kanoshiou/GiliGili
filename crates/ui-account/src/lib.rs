@@ -180,25 +180,63 @@ pub fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
     summary.map_or(Membership::Unknown, |profile| profile.membership.at(chrono::Utc::now()))
 }
 
-pub fn membership_label(membership: Membership) -> String {
-    match membership {
-        Membership::Unknown => "会员状态未知".into(),
-        Membership::Inactive => "非大会员".into(),
-        Membership::Expired => "大会员已过期".into(),
-        Membership::Active { tier, expires_at } => {
-            let tier = match tier {
-                MembershipTier::Monthly => "月度大会员",
-                MembershipTier::Annual => "年度大会员",
-                MembershipTier::Other => "大会员",
-            };
-            expires_at.map_or_else(
-                || tier.to_owned(),
-                |date| {
-                    format!("{tier} · {} 到期", date.with_timezone(&chrono::Local).format("%Y-%m-%d"))
-                },
-            )
-        }
+pub fn membership_label(summary: Option<&ProfileSummary>) -> Option<String> {
+    let Membership::Active { tier, expires_at } = membership_status(summary) else {
+        return None;
+    };
+    let label = match tier {
+        MembershipTier::Monthly => "月度大会员",
+        MembershipTier::Annual => "年度大会员",
+        MembershipTier::Other => "大会员",
+    };
+    Some(membership_with_expiry(label, expires_at))
+}
+
+fn membership_with_expiry(label: &str, expires_at: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    match expires_at {
+        Some(date) => format!("{label}（{} 到期）", date.with_timezone(&chrono::Local).format("%Y-%m-%d")),
+        None => label.to_owned(),
     }
+}
+
+fn account_details(uid: NonZeroU64, summary: Option<&ProfileSummary>) -> String {
+    let mut parts = Vec::with_capacity(3);
+    if let Some(level) = summary.and_then(|profile| profile.level) {
+        parts.push(format!("Lv.{level}"));
+    }
+    if let Membership::Active { expires_at, .. } = membership_status(summary) {
+        parts.push(membership_with_expiry("大会员", expires_at));
+    }
+    parts.push(format!("UID {uid}"));
+    parts.join(" · ")
+}
+
+fn account_identity(name: &str, details: String, main: bool, palette: Palette, cx: &App) -> Div {
+    let title = div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap_2()
+        .child(
+            div()
+                .debug_selector(|| "account-name".into())
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .child(name.to_owned()),
+        )
+        .children(main.then(|| {
+            ui::badge(palette, "主账号", Some(palette.info), true)
+                .debug_selector(|| "main-account-badge".into())
+        }));
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(title)
+        .child(hint(details, cx).debug_selector(|| "account-details".into()).truncate())
 }
 
 pub fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
@@ -756,11 +794,7 @@ impl AccountView {
         let identity = Identity::Saved(account.mid);
         let summary = self.summary(identity);
         let url = summary.and_then(|summary| summary.avatar.as_ref());
-        let membership = membership_label(membership_status(summary));
-        let level = summary
-            .and_then(|profile| profile.level)
-            .map_or_else(String::new, |level| format!(" · Lv.{level}"));
-        let details = format!("UID {}{level} · {membership}", account.mid);
+        let details = account_details(account.mid, summary);
         let busy = self.pending.is_some();
         let weak = cx.weak_entity();
         let more = Button::new("account-actions")
@@ -828,42 +862,9 @@ impl AccountView {
                     .justify_between()
                     .gap_3()
                     .min_h(px(40.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .child(avatar(url, px(36.), palette))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap_x_3()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(account.name.clone()),
-                                    )
-                                    .child(hint(details, cx).truncate()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_none()
-                            .children(
-                                (identity == main)
-                                    .then(|| ui::badge(palette, "主账号", Some(palette.info), true)),
-                            )
-                            .child(more),
-                    ),
+                    .child(avatar(url, px(36.), palette))
+                    .child(account_identity(&account.name, details, identity == main, palette, cx))
+                    .child(div().flex_none().child(more)),
             )
             .children(self.row_notice.as_ref().filter(|(uid, _, _)| *uid == account.mid).map(
                 |(_, text, error)| {
@@ -985,9 +986,7 @@ impl Render for AccountView {
                                 avatar_url: self
                                     .summary(identity)
                                     .and_then(|profile| profile.avatar.clone()),
-                                membership: Some(membership_label(membership_status(
-                                    self.summary(identity),
-                                ))),
+                                membership: membership_label(self.summary(identity)),
                                 palette,
                             }
                         })
@@ -1081,6 +1080,54 @@ mod tests {
         assert_eq!(saved.history_sync_hint().as_deref(), Some("同步至 UID 2"));
         saved.assignments[Purpose::History.index()] = Identity::Guest;
         assert_eq!(saved.history_sync_hint().as_deref(), Some("未选择观看记录账号"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn long_name_leaves_space_for_the_main_badge_and_details_below() {
+        use gpui_kit::{TestAppContext, TestDispatcher, component::Root};
+
+        struct IdentityRow;
+        impl Render for IdentityRow {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().flex().w(px(250.)).debug_selector(|| "row".into()).child(account_identity(
+                    &"长昵称".repeat(40),
+                    "Lv.2 · UID 3747581878340240".into(),
+                    true,
+                    Palette::DARK,
+                    cx,
+                ))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let row = cx.new(|_| IdentityRow);
+            Root::new(row, window, cx)
+        });
+        cx.run_until_parked();
+        let name = cx.debug_bounds("account-name").unwrap();
+        let badge = cx.debug_bounds("main-account-badge").unwrap();
+        let details = cx.debug_bounds("account-details").unwrap();
+        assert!(name.right() < badge.origin.x);
+        assert!(badge.right() <= cx.debug_bounds("row").unwrap().right());
+        assert_eq!(name.origin.x, details.origin.x);
+        assert!(name.bottom() <= details.origin.y && badge.bottom() <= details.origin.y);
+    }
+
+    #[test]
+    fn secondary_line_only_includes_active_membership() {
+        let uid = NonZeroU64::new(3747581878340240).unwrap();
+        let mut profile = summary();
+        assert_eq!(account_details(uid, None), "UID 3747581878340240");
+        for membership in [Membership::Expired, Membership::Inactive, Membership::Unknown] {
+            profile.membership = membership;
+            assert_eq!(account_details(uid, Some(&profile)), "Lv.5 · UID 3747581878340240");
+            assert_eq!(membership_label(Some(&profile)), None);
+        }
+        profile.membership = Membership::Active { tier: MembershipTier::Annual, expires_at: None };
+        assert_eq!(account_details(uid, Some(&profile)), "Lv.5 · 大会员 · UID 3747581878340240");
     }
 
     #[test]

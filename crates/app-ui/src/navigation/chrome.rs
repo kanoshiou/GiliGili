@@ -664,8 +664,7 @@ fn account_menu(
                 let selected = !is_split && identity == main;
                 let profile = accounts.summary(identity);
                 let avatar = profile.and_then(|profile| profile.avatar.as_ref());
-                let membership = matches!(identity, Identity::Saved(_))
-                    .then(|| account_view::membership_label(account_view::membership_status(profile)));
+                let membership = account_view::membership_label(profile);
                 button(id)
                     .accessibility_label(
                         if selected {
