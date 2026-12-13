@@ -43,8 +43,8 @@ use ui_core::{
     services::CurrentSettings,
     snapshot::{Load, Read},
     shortcuts::{
-        COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, SEND_COMMENT_SHORTCUT,
-        SendComment,
+        COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, FixedAction, MovePlayerPane,
+        SEND_COMMENT_SHORTCUT, SendComment,
     },
 };
 use ui_kit::ui::{
@@ -383,23 +383,34 @@ impl CommentsView {
         let controls = if show_main {
             flow()
                 .child(
-                    ui::page::segmented_filter("comments-sort")
-                        .last_empty_space(div())
-                        .child(Tab::from("热门").disabled(busy))
-                        .child(Tab::from("最新").disabled(busy))
-                        .when(self.sent.available(), |tabs| tabs.child(Tab::from("我的").disabled(busy)))
-                        .selected_index(if self.sent.active() {
-                            COMMENT_SORTS.len()
-                        } else {
-                            usize::from(self.sort == Sort::New)
-                        })
-                        .on_click(cx.listener(|view, &index: &usize, window, cx| {
-                            if let Some(&sort) = COMMENT_SORTS.get(index) {
-                                view.sort_page(sort, cx);
-                            } else {
-                                view.select_sent(window, cx);
-                            }
-                        })),
+                    div()
+                        .relative()
+                        .child(
+                            ui::page::segmented_filter("comments-sort")
+                                .last_empty_space(div())
+                                .child(Tab::from("热门").disabled(busy))
+                                .child(Tab::from("最新").disabled(busy))
+                                .when(self.sent.available(), |tabs| {
+                                    tabs.child(Tab::from("我的").disabled(busy))
+                                })
+                                .selected_index(if self.sent.active() {
+                                    COMMENT_SORTS.len()
+                                } else {
+                                    usize::from(self.sort == Sort::New)
+                                })
+                                .on_click(cx.listener(|view, &index: &usize, window, cx| {
+                                    if let Some(&sort) = COMMENT_SORTS.get(index) {
+                                        view.sort_page(sort, cx);
+                                    } else {
+                                        view.select_sent(window, cx);
+                                    }
+                                })),
+                        )
+                        .children(
+                            self.shortcut_hints
+                                .cap(FixedAction::Comment(CommentCommand::Sort), cx)
+                                .map(|cap| cap.absolute().right(px(-4.)).top(px(-6.))),
+                        ),
                 )
                 .when(!in_sidebar, |controls| {
                     controls.child(div().w(px(1.)).h(rem(14.)).bg(self.palette.panel_border()))
@@ -490,7 +501,16 @@ impl CommentsView {
         let header = if in_sidebar {
             controls.w_full().gap_x_1()
         } else {
-            flow().justify_between().children(heading).child(controls)
+            flow()
+                .justify_between()
+                .child(
+                    div().relative().children(heading).children(
+                        self.shortcut_hints
+                            .cap(FixedAction::Pane(MovePlayerPane::Down), cx)
+                            .map(|cap| cap.absolute().left_full().ml_2().top_1()),
+                    ),
+                )
+                .child(controls)
         };
         div()
             .id("comment-section")
@@ -778,6 +798,13 @@ impl CommentsView {
                 .text_color(rgb(self.palette.accent))
                 .font_features(ui::tabular_numbers())
                 .child(label)
+                .when(self.keyboard_row_focused(root, window), |button| {
+                    button.relative().children(
+                        self.shortcut_hints
+                            .cap(FixedAction::Comment(CommentCommand::ToggleReplies), cx)
+                            .map(|cap| cap.absolute().left_full().top_1()),
+                    )
+                })
                 .child(
                     Icon::new(if expanded {
                         IconName::ChevronUp
@@ -1006,6 +1033,14 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let id = row.id;
+        let focused = self.keyboard_row_focused(id, window);
+        let row_hint = |command| {
+            if focused {
+                self.shortcut_hints.cap(FixedAction::Comment(command), cx)
+            } else {
+                None
+            }
+        };
         let selected = self.selected == Some(id);
         let palette = self.palette;
         let author = row.author.id;
@@ -1048,7 +1083,7 @@ impl CommentsView {
             .id(("comment-card", id.get() as usize))
             .group(COMMENT_CARD)
             .relative()
-            .when(self.keyboard_row_focused(id, window), |card| {
+            .when(focused, |card| {
                 card.child(
                     div()
                         .absolute()
@@ -1132,66 +1167,88 @@ impl CommentsView {
                     .child(format!("· {}", format::timestamp_label(row.posted_at))),
             );
 
-        let content =
-            if platform_fold {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child("平台已折叠这条评论")
-                    .into_any_element()
-            } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .max_w(BODY_MAX_WIDTH)
-                    .gap_1()
-                    .when(!message.text().trim().is_empty(), |body| {
-                        let height = message.line_height();
-                        let inline = message.has_images();
-                        let message = message.into_interactive_text(
-                            Vec::new(),
-                            true,
-                            palette,
-                            self.seek_timestamp.clone(),
-                        );
-                        body.child(
-                            div()
-                                .text_base()
-                                .line_height(height)
-                                .when(clamped, |text| {
-                                    text.overflow_hidden()
-                                        .when(inline, |text| text.max_h(height * lines as f32))
-                                        .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
-                                })
-                                .child(message),
-                        )
-                    })
-                    .when(!row.pictures.is_empty(), |body| {
-                        let pictures: Arc<[_]> = row.pictures.clone().into();
-                        body.child(flow().children((0..pictures.len()).map(|index| {
-                            super::pictures::Thumbnail { pictures: pictures.clone(), index }
-                        })))
-                    })
-                    .into_any_element()
-            };
+        let content = if platform_fold {
+            div()
+                .text_sm()
+                .text_color(rgb(palette.muted))
+                .child("平台已折叠这条评论")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .max_w(BODY_MAX_WIDTH)
+                .gap_1()
+                .when(!message.text().trim().is_empty(), |body| {
+                    let height = message.line_height();
+                    let inline = message.has_images();
+                    let message = message.into_interactive_text(
+                        Vec::new(),
+                        true,
+                        palette,
+                        self.seek_timestamp.clone(),
+                    );
+                    body.child(
+                        div()
+                            .text_base()
+                            .line_height(height)
+                            .when(clamped, |text| {
+                                text.overflow_hidden()
+                                    .when(inline, |text| text.max_h(height * lines as f32))
+                                    .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
+                            })
+                            .child(message),
+                    )
+                })
+                .when(!row.pictures.is_empty(), |body| {
+                    let pictures: Arc<[_]> = row.pictures.clone().into();
+                    body.child(flow().children((0..pictures.len()).map(|index| {
+                        let thumbnail = super::pictures::Thumbnail { pictures: pictures.clone(), index };
+                        let hint = if index == 0 {
+                            row_hint(CommentCommand::OpenPicture)
+                        } else {
+                            None
+                        };
+                        match hint {
+                            Some(cap) => div()
+                                .relative()
+                                .child(thumbnail)
+                                .child(cap.absolute().top_1().left_1())
+                                .into_any_element(),
+                            None => thumbnail.into_any_element(),
+                        }
+                    })))
+                })
+                .into_any_element()
+        };
         let busy = self.work.is_some() || self.request.is_some() || self.thread_request.is_some();
         let vote = |target, label, key, icon| {
             let previous = row.vote;
             let active = previous == target;
-            self.action_icon(key, icon, label, active)
-                .when(target == Vote::Dislike, |button| button.w_6().px_0())
-                .when(target == Vote::Like, |button| {
-                    button.pl_0().child(
-                        div()
-                            .font_features(ui::tabular_numbers())
-                            .child(ui::grouped_count(row.likes)),
-                    )
-                })
-                .disabled(busy)
-                .on_click(
-                    cx.listener(move |view, _, window, cx| view.vote(id, previous, target, window, cx)),
+            self.action_with_hint(
+                key,
+                icon,
+                label,
+                active,
+                if target == Vote::Like {
+                    row_hint(CommentCommand::Like)
+                } else {
+                    None
+                },
+            )
+            .when(target == Vote::Dislike, |button| button.w_6().px_0())
+            .when(target == Vote::Like, |button| {
+                button.pl_0().child(
+                    div()
+                        .font_features(ui::tabular_numbers())
+                        .child(ui::grouped_count(row.likes)),
                 )
+            })
+            .disabled(busy)
+            .on_click(
+                cx.listener(move |view, _, window, cx| view.vote(id, previous, target, window, cx)),
+            )
         };
         let reply = row.clone();
         let mut operations = flow()
@@ -1217,10 +1274,16 @@ impl CommentsView {
                 "thumbs-down",
             ))
             .child(
-                self.action_icon("reply-to-comment", "chat-lines", "回复", false)
-                    .child("回复")
-                    .disabled(self.work.is_some())
-                    .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx))),
+                self.action_with_hint(
+                    "reply-to-comment",
+                    "chat-lines",
+                    "回复",
+                    false,
+                    row_hint(CommentCommand::Reply),
+                )
+                .child("回复")
+                .disabled(self.work.is_some())
+                .on_click(cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx))),
             )
             .when(long || row.folded, |bar| {
                 let (icon, label) = expansion_action(expanded);
@@ -1239,6 +1302,11 @@ impl CommentsView {
         if branch && let Panel::Thread(thread) = &self.panel {
             operations = operations.child(
                 self.row_button("expand-branch")
+                    .relative()
+                    .children(
+                        row_hint(CommentCommand::ToggleReplies)
+                            .map(|cap| cap.absolute().right_0().top(px(-6.))),
+                    )
                     .h_8()
                     .px_2p5()
                     .text_sm()
@@ -1449,13 +1517,29 @@ impl CommentsView {
     }
 
     fn action_icon(&self, id: &'static str, icon: &str, label: &str, active: bool) -> RowButton {
+        self.action_with_hint(id, icon, label, active, None)
+    }
+
+    fn action_with_hint(
+        &self,
+        id: &'static str,
+        icon: &str,
+        label: &str,
+        active: bool,
+        hint: Option<Div>,
+    ) -> RowButton {
         let label: gpui_kit::SharedString = label.to_owned().into();
         let accent = rgb(self.palette.selection_ink());
         self.row_button(id)
             .when(self.palette.has_wallpaper(), |button| button.font_weight(FontWeight::MEDIUM))
             .text_color(rgb(self.palette.muted))
             .when(active, |button| button.bg(self.palette.soft_fill(0.15)).text_color(accent))
-            .child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(15.)))
+            .map(|button| match hint {
+                Some(cap) => {
+                    button.child(div().size(rem(15.)).flex().items_center().justify_center().child(cap))
+                }
+                None => button.child(Icon::empty().path(format!("iconoir/{icon}.svg")).size(rem(15.))),
+            })
             .tooltip({
                 let label = label.clone();
                 move |window, cx| Tooltip::new(label.clone()).build(window, cx)
@@ -1545,7 +1629,14 @@ impl CommentsView {
                             view.send(destination, SendOrigin::Shortcut, window, cx);
                         }
                     }))
-                    .child(field),
+                    .child(field)
+                    .when(editor == Editor::Main && !focused, |field| {
+                        field.relative().children(
+                            self.shortcut_hints
+                                .cap(FixedAction::Comment(CommentCommand::Compose), cx)
+                                .map(|cap| cap.absolute().right_2().top_2()),
+                        )
+                    }),
             )
             .children(self.composers.for_editor(editor).map(|reply| {
                 flow()

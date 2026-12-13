@@ -35,7 +35,10 @@ pub fn hinted_icon_button(
     cx: &App,
 ) -> Button {
     match hint {
-        Some(key) => Button::new(id).ghost().tooltip(label).accessibility_label(label)
+        Some(key) => Button::new(id)
+            .ghost()
+            .tooltip(label)
+            .accessibility_label(label)
             .child(super::keycaps::hint_cap(key, 1., cx)),
         None => icon_button(id, icon, label, TOOLBAR_BUTTON),
     }

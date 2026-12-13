@@ -1,5 +1,5 @@
 mod hints;
-pub use hints::{HintMode, ShortcutHints, hint_cap};
+pub use hints::{FixedHints, HintMode, ShortcutHints, hint_cap};
 
 use gpui_kit::{App, Div, Font, Keystroke, OperatingSystem, component::ActiveTheme, div, prelude::*, rems};
 

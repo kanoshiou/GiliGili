@@ -319,6 +319,14 @@ pub fn sidebar_tool_button(
     icon: &'static str,
     label: impl Into<SharedString>,
 ) -> Button {
+    sidebar_tool_control(id, control_glyph(icon).size(px(14.)), label)
+}
+
+pub fn sidebar_tool_control(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+) -> Button {
     let label = label.into();
     Button::new(id)
         .ghost()
@@ -326,7 +334,7 @@ pub fn sidebar_tool_button(
         .px_0()
         .rounded(px(4.))
         .flex_none()
-        .child(control_glyph(icon).size(px(14.)))
+        .child(icon)
         .accessibility_label(label.clone())
         .tooltip(label)
 }

@@ -479,7 +479,8 @@ pub enum FixedScope {
     CommentReplies,
 }
 
-enum FixedAction {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FixedAction {
     None,
     SettingsSearch,
     Dismiss,
@@ -499,7 +500,7 @@ pub struct FixedShortcut {
     pub label: &'static str,
     pub keys: &'static [&'static str],
     pub scope: FixedScope,
-    action: FixedAction,
+    pub action: FixedAction,
 }
 
 impl FixedShortcut {
@@ -832,6 +833,13 @@ where
 }
 
 impl ShortcutBindings {
+    pub fn label(&self, action: Shortcut, os: OperatingSystem) -> Option<String> {
+        let (_, _, defaults) = player_shortcuts()
+            .chain(application_shortcuts())
+            .find(|(id, _, _)| *id == action)?;
+        self.keys(action, defaults).next().map(|key| display_key(key, os))
+    }
+
     pub fn keys<'a>(&'a self, action: Shortcut, defaults: &'a [&str]) -> impl Iterator<Item = &'a str> {
         let custom = self.0.get(&action);
         let defaults = if custom.is_some() { &[] } else { defaults };

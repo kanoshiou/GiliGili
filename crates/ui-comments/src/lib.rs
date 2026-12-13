@@ -277,6 +277,7 @@ impl Global for Integrations {}
 
 pub struct CommentsView {
     keyboard_focus: FocusHandle,
+    shortcut_hints: ui_kit::ui::keycaps::FixedHints,
     keyboard: KeyboardList,
     feed_layout: feed::FeedLayout,
     player_pane: bool,
@@ -417,6 +418,7 @@ impl CommentsView {
     ) -> Self {
         let keyboard_focus = cx.focus_handle().tab_stop(true);
         let mut view = Self {
+            shortcut_hints: Default::default(),
             keyboard: KeyboardList::new(&keyboard_focus, window, cx),
             feed_layout: feed::FeedLayout::default(),
             keyboard_focus,

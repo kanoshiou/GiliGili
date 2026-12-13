@@ -86,6 +86,51 @@ impl KeyboardList {
 }
 
 impl CommentsView {
+    pub fn set_shortcut_hints(
+        &mut self,
+        hints: ui_kit::ui::keycaps::FixedHints,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.shortcut_hints.is_empty() || !hints.is_empty() {
+            self.shortcut_hints = hints;
+            cx.notify();
+        }
+    }
+
+    pub fn command_available(&self, command: CommentCommand, window: &Window) -> bool {
+        if !self.keyboard_focus.is_focused(window) || matches!(self.panel, Panel::Blocked) {
+            return false;
+        }
+        let idle = self.work.is_none();
+        match command {
+            CommentCommand::Previous | CommentCommand::Next => self.keyboard.row().is_some(),
+            CommentCommand::Compose | CommentCommand::Sort => idle,
+            CommentCommand::Reply => idle && self.keyboard.row().is_some(),
+            CommentCommand::Like => {
+                idle && self.keyboard.row().is_some()
+                    && self.request.is_none()
+                    && self.thread_request.is_none()
+            }
+            CommentCommand::ToggleReplies => {
+                idle && ui_core::shortcuts::has_context(
+                    window,
+                    ui_core::shortcuts::COMMENT_REPLIES_CONTEXT,
+                )
+            }
+            CommentCommand::OpenPicture => {
+                idle && self.keyboard.row().is_some_and(|current| {
+                    self.keyboard_rows()
+                        .into_iter()
+                        .any(|(id, row)| id == current && self.can_open_picture(row.comment))
+                })
+            }
+        }
+    }
+
+    fn can_open_picture(&self, comment: &Comment) -> bool {
+        !comment.pictures.is_empty() && (!comment.folded || self.expanded.contains(&comment.id))
+    }
+
     pub fn focus_keyboard_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus.focus(window, cx);
         self.sync_keyboard(window);
@@ -233,9 +278,7 @@ impl CommentsView {
                 let comment = row.comment;
                 match command {
                     CommentCommand::OpenPicture
-                        if self.work.is_none()
-                            && !comment.pictures.is_empty()
-                            && (!comment.folded || self.expanded.contains(&comment.id)) =>
+                        if self.work.is_none() && self.can_open_picture(comment) =>
                     {
                         super::pictures::open(comment.pictures.clone().into(), 0, window, cx);
                     }
