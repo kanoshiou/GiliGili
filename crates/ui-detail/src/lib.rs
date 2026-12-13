@@ -2582,7 +2582,7 @@ impl DetailView {
                 stage.on_prepaint(self.scroll_mini_player.observe_stage(&self.scroll))
             })
             .when(
-                !fullscreen && window.last_input_was_keyboard() && self.focus.is_focused(window),
+                embedded && window.last_input_was_keyboard() && self.focus.is_focused(window),
                 |stage| stage.border_1().border_color(rgb(self.palette.accent).opacity(0.7)),
             )
             .on_mouse_down(
