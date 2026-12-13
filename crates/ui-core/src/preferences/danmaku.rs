@@ -61,17 +61,60 @@ pub struct Prefs {
     pub rules: Vec<Rule>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    font_size: u16,
+    fullscreen_font_size: u16,
+    font_weight: u16,
+    outline: u16,
+    line_height: u16,
+}
+
+impl Style {
+    const STANDARD: Self = Self {
+        font_size: 21,
+        fullscreen_font_size: 26,
+        font_weight: 600,
+        outline: 15,
+        line_height: 16,
+    };
+
+    pub const PRESETS: [(Self, &'static str); 3] = [
+        (
+            Self {
+                font_size: 18,
+                fullscreen_font_size: 22,
+                font_weight: 500,
+                outline: 10,
+                line_height: 15,
+            },
+            "精致",
+        ),
+        (Self::STANDARD, "标准"),
+        (
+            Self {
+                font_size: 25,
+                fullscreen_font_size: 32,
+                font_weight: 700,
+                outline: 20,
+                line_height: 17,
+            },
+            "醒目",
+        ),
+    ];
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             enabled: true,
             merge: false,
             avoid_subjects: false,
-            font_size: 21,
-            fullscreen_font_size: 26,
-            font_weight: 600,
-            outline: 15,
-            line_height: 16,
+            font_size: Style::STANDARD.font_size,
+            fullscreen_font_size: Style::STANDARD.fullscreen_font_size,
+            font_weight: Style::STANDARD.font_weight,
+            outline: Style::STANDARD.outline,
+            line_height: Style::STANDARD.line_height,
             opacity: 100,
             area: 50,
             scroll_duration: 70,
@@ -88,6 +131,24 @@ impl Default for Prefs {
 }
 
 impl Prefs {
+    pub fn style(&self) -> Style {
+        Style {
+            font_size: self.font_size,
+            fullscreen_font_size: self.fullscreen_font_size,
+            font_weight: self.font_weight,
+            outline: self.outline,
+            line_height: self.line_height,
+        }
+    }
+
+    pub fn set_style(&mut self, style: Style) {
+        self.font_size = style.font_size;
+        self.fullscreen_font_size = style.fullscreen_font_size;
+        self.font_weight = style.font_weight;
+        self.outline = style.outline;
+        self.line_height = style.line_height;
+    }
+
     pub fn has_keyword(&self, keyword: &str) -> bool {
         self.rules
             .iter()
@@ -185,7 +246,32 @@ fn cloud_level(value: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::Prefs;
+    use super::{Prefs, Rule, Style};
+
+    #[test]
+    fn styles_round_trip_and_only_change_typography() {
+        let mut prefs = Prefs {
+            opacity: 80,
+            scroll_duration: 82,
+            fixed_duration: 64,
+            fixed_speed: true,
+            rules: vec![Rule::Keyword("剧透".into())],
+            ..Prefs::default()
+        };
+        let original = prefs.clone();
+        assert_eq!(prefs.style(), Style::STANDARD);
+        for (style, _) in Style::PRESETS {
+            prefs.set_style(style);
+            prefs.normalize();
+            assert_eq!(prefs.style(), style);
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<Prefs>(&saved).unwrap(), prefs);
+        }
+        prefs.set_style(Style::STANDARD);
+        assert_eq!(prefs, original);
+        prefs.font_size += 1;
+        assert!(!Style::PRESETS.iter().any(|(style, _)| *style == prefs.style()));
+    }
 
     #[test]
     fn normalize_clamps_outliers_without_rounding_in_range_values() {
