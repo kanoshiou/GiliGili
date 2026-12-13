@@ -381,6 +381,8 @@ fn run(
     let mut collect = CollectAfterPlayback::default();
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_property("config", "no")?;
+        #[cfg(test)]
+        init.set_option("ao", "null")?;
         if audio_only {
             init.set_option("vid", "no")?;
         } else {
