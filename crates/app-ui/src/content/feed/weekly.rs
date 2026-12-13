@@ -27,8 +27,8 @@ use crate::{
     ListPlayback,
     ui::{
         Palette,
-        browse::sub_tab_row,
-        page::{CapsuleStyle, list_playback_button, subtle_capsule},
+        browse::{CONTROL_HEIGHT, ghost_colors, sub_tab_row},
+        page::list_playback_button,
         search_picker::{self, DismissOnConfirm},
         tabular_numbers,
     },
@@ -128,12 +128,10 @@ impl MainView {
         let state = page.feed().borrow();
         match &state.weekly.read {
             Read::Ready(weekly) if weekly.selected().is_some() => {
-                let capsule = subtle_capsule(palette, cx);
                 let step = |id, icon, label, index: Option<usize>| {
                     let target = index.and_then(|index| weekly.issues.get(index));
                     let number = target.map(|issue| issue.number);
-                    capsule
-                        .button(id)
+                    weekly_button(id, palette, cx)
                         .icon(icon)
                         .w(rems(1.75))
                         .tooltip(label)
@@ -144,25 +142,25 @@ impl MainView {
                             }
                         }))
                 };
-                capsule
-                    .container()
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(CONTROL_HEIGHT)
                     .child(step(
                         "older-weekly-issue",
                         IconName::ChevronLeft,
                         "上期",
                         Some(weekly.selected + 1),
                     ))
-                    .child(capsule.divider())
                     .child(WeeklyPicker {
                         issues: weekly.issues.clone(),
                         selected: weekly.selected,
                         compact,
                         palette,
-                        capsule,
                         view: cx.weak_entity(),
                         visit: Rc::downgrade(page),
                     })
-                    .child(capsule.divider())
                     .child(step(
                         "newer-weekly-issue",
                         IconName::ChevronRight,
@@ -180,13 +178,20 @@ impl MainView {
     }
 }
 
+fn weekly_button(id: &'static str, palette: Palette, cx: &App) -> Button {
+    Button::new(id)
+        .small()
+        .h_full()
+        .rounded_md()
+        .custom(ghost_colors(palette.ink, palette, cx))
+}
+
 #[derive(IntoElement)]
 struct WeeklyPicker {
     issues: Rc<[WeeklyIssue]>,
     selected: usize,
     compact: bool,
     palette: Palette,
-    capsule: CapsuleStyle,
     view: WeakEntity<MainView>,
     visit: Weak<PageState>,
 }
@@ -205,8 +210,7 @@ impl RenderOnce for WeeklyPicker {
             format!("切换每周必看期数 · {} · {}", issue.name, issue.subject)
         };
         let trigger =
-            self.capsule
-                .button("weekly-issue")
+            weekly_button("weekly-issue", palette, cx)
                 .dropdown_caret(true)
                 .track_focus(&focus)
                 .font_features(tabular_numbers())

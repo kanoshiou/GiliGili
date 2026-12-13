@@ -518,59 +518,6 @@ fn soft_accent_variant(accent: Rgba, surface_opacity: f32, cx: &App) -> ButtonCu
         .active(overlay(0.26).into())
 }
 
-#[derive(Clone, Copy)]
-pub struct CapsuleStyle {
-    fill: Rgba,
-    border: Option<Rgba>,
-    divider: Rgba,
-    colors: ButtonCustomVariant,
-}
-
-impl CapsuleStyle {
-    pub fn container(self) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(CONTROL_HEIGHT)
-            .rounded_md()
-            .overflow_hidden()
-            .bg(self.fill)
-            .when_some(self.border, |group, border| group.border_1().border_color(border))
-    }
-
-    pub fn button(self, id: impl Into<ElementId>) -> Button {
-        Button::new(id).small().h_full().rounded(px(0.)).custom(self.colors)
-    }
-
-    pub fn divider(self) -> Div {
-        div().flex_none().w(px(1.)).h(rems(1.)).bg(self.divider)
-    }
-}
-
-pub fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
-    let tint: Rgba = if cx.theme().is_dark() { white() } else { black() }.into();
-    CapsuleStyle {
-        fill: tint.opacity(0.05 * palette.interface_alpha()),
-        border: Some(tint.opacity(0.08 * palette.interface_alpha())),
-        divider: tint.opacity(0.10 * palette.interface_alpha()),
-        colors: ButtonCustomVariant::new(cx)
-            .foreground(rgb(palette.ink).into())
-            .hover(tint.opacity(0.09).into())
-            .active(tint.opacity(0.13).into()),
-    }
-}
-
-fn soft_accent_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
-    let accent = rgb(palette.selection_ink());
-    CapsuleStyle {
-        fill: palette.soft_fill(SOFT_ACCENT_RESTING_OPACITY),
-        border: Some(accent_border(palette)),
-        divider: palette.accent_fill(0.25),
-        colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY * palette.interface_alpha(), cx),
-    }
-}
-
 fn accent_border(palette: Palette) -> Rgba {
     palette.accent_fill(0.30)
 }
@@ -603,7 +550,7 @@ pub struct ListPlaybackButton {
     id: ElementId,
     enabled: bool,
     tooltip: &'static str,
-    capsule: CapsuleStyle,
+    palette: Palette,
     play: Rc<ListPlaybackHandler>,
 }
 
@@ -611,10 +558,15 @@ impl RenderOnce for ListPlaybackButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         const OPTIONS_LABEL: &str = "更多播放方式";
 
+        const GROUP: &str = "list-playback";
+        const FILL: f32 = 0.12;
+
+        let palette = self.palette;
+        let colors =
+            soft_accent_variant(rgb(palette.selection_ink()), FILL * palette.interface_alpha(), cx);
+        let button = |id: &'static str| Button::new(id).small().h_full().rounded(px(0.)).custom(colors);
         let play_all = self.play.clone();
-        let primary = self
-            .capsule
-            .button("play-all")
+        let primary = button("play-all")
             .icon(Icon::empty().path("iconoir/play-outline.svg"))
             .label("播放全部")
             .tooltip(self.tooltip)
@@ -622,18 +574,17 @@ impl RenderOnce for ListPlaybackButton {
             .on_click(move |_, window, cx| play_all(ListAction::All, window, cx));
         let focus =
             window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| cx.focus_handle());
-        let options = self
-            .capsule
-            .button("popup")
+        let options = button("popup")
             .dropdown_caret(true)
             .tooltip(OPTIONS_LABEL)
             .track_focus(focus.read(cx))
             .disabled(!self.enabled);
+        let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let expanded = self.enabled && *open.read(cx);
         let options = if self.enabled {
-            let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
             let play = self.play;
             options
-                .aria_expanded(*open.read(cx))
+                .aria_expanded(expanded)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                     [(ListAction::Continue, "继续播放"), (ListAction::Reverse, "倒序播放")]
                         .into_iter()
@@ -655,13 +606,30 @@ impl RenderOnce for ListPlaybackButton {
             options.aria_expanded(false).into_any_element()
         };
 
-        self.capsule
-            .container()
+        let divider = div()
+            .flex_none()
+            .w(px(1.))
+            .h(rems(1.))
+            .bg(palette.accent_fill(0.25))
+            .when(!expanded, |line| {
+                line.opacity(0.)
+                    .when(self.enabled, |line| line.group_hover(GROUP, |line| line.opacity(1.)))
+            });
+
+        div()
             .id(self.id)
+            .group(GROUP)
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(CONTROL_HEIGHT)
+            .rounded_md()
+            .overflow_hidden()
+            .bg(palette.soft_fill(FILL))
             .flex_row_dir(cx)
             .when(!self.enabled, |group| group.opacity(0.55))
             .child(primary)
-            .child(self.capsule.divider())
+            .child(divider)
             .child(options)
     }
 }
@@ -679,7 +647,7 @@ pub fn list_playback_button<V: 'static>(
         id: id.into(),
         enabled,
         tooltip,
-        capsule: soft_accent_capsule(palette, cx),
+        palette,
         play: Rc::new(move |action, window, cx| {
             let _ = view.update(cx, |view, cx| play(view, action, window, cx));
         }),
