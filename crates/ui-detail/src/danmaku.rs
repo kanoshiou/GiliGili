@@ -25,7 +25,7 @@ use ui_core::{
     snapshot::Load,
 };
 use ui_kit::ui::player::danmaku::{
-    Cue, HoverActions, Occurrence, Overlay, Style, Timeline, VideoMask, VideoOverlay,
+    Cue, Occurrence, Overlay, Style, Timeline, VideoInteraction, VideoMask, VideoOverlay,
 };
 
 use super::{DetailView, Phase, Playback, Progress, Status};
@@ -741,6 +741,35 @@ impl DetailView {
         cx.notify();
     }
 
+    fn danmaku_interaction(owner: WeakEntity<Self>, duration: f64) -> VideoInteraction {
+        let player = owner.clone();
+        VideoInteraction {
+            duration,
+            actions: Rc::new(move |id, cx| {
+                let owner = owner.upgrade()?;
+                Some(
+                    owner
+                        .read(cx)
+                        .danmaku_hover_actions(id, owner.downgrade(), cx)
+                        .into_any_element(),
+                )
+            }),
+            jump: Rc::new(move |id, seconds, window, cx| {
+                let _ = player.update(cx, |view, cx| {
+                    let target = seconds as f64;
+                    if !view.controls_locked(window)
+                        && view.hovered_danmaku(id, cx).is_some()
+                        && matches!(&view.playback, Playback::Active { status, .. } if target < status.duration)
+                    {
+                        view.pending_stage_click = None;
+                        view.seek_to(target);
+                        cx.notify();
+                    }
+                });
+            }),
+        }
+    }
+
     pub(super) fn danmaku_overlay(
         &self,
         status: &Status,
@@ -770,17 +799,8 @@ impl DetailView {
                 timeline: Timeline::Video {
                     picture,
                     seek_revision: status.seek_revision,
-                    interaction: interaction.map(|owner| {
-                        Rc::new(move |id, cx: &App| {
-                            let owner = owner.upgrade()?;
-                            Some(
-                                owner
-                                    .read(cx)
-                                    .danmaku_hover_actions(id, owner.downgrade(), cx)
-                                    .into_any_element(),
-                            )
-                        }) as HoverActions
-                    }),
+                    interaction: interaction
+                        .map(|owner| Self::danmaku_interaction(owner, status.duration)),
                     mask: state.avoid_subjects().then(|| VideoMask {
                         segments: state.mask.segments(),
                         rotation: self.video_options().rotation,

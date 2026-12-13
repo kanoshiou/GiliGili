@@ -79,6 +79,8 @@ impl Style {
         line_height: 16,
     };
 
+    pub const STANDARD_OUTLINE: f32 = Self::STANDARD.outline as f32 / 10.;
+
     pub const PRESETS: [(Self, &'static str); 3] = [
         (
             Self {
@@ -215,7 +217,7 @@ define_numeric_settings! {
     WindowSize => font_size, "普通字号", 8..=60, 1, pixels;
     FullscreenSize => fullscreen_font_size, "全屏字号", 8..=60, 1, pixels;
     Weight => font_weight, "字重", 100..=900, 100, |v| v.to_string();
-    Outline => outline, "描边", 0..=50, 5, |v| format!("{:.1} px", f32::from(v) / 10.);
+    Outline => outline, "描边强度", 0..=50, 5, |v| format!("{:.0}%", 100. * f32::from(v) / f32::from(Style::STANDARD.outline));
     LineHeight => line_height, "行高", 10..=30, 1, |v| format!("{:.1}×", f32::from(v) / 10.);
     Opacity => opacity, "不透明度", 0..=100, 5, percentage;
     Area => area, "显示区域", 10..=100, 10, percentage;
@@ -247,6 +249,14 @@ fn cloud_level(value: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Prefs, Rule, Style};
+
+    #[test]
+    fn outline_strength_is_relative_to_the_standard_preset() {
+        let setting = super::Numeric::Outline.setting();
+        assert_eq!((setting.format)(0), "0%");
+        assert_eq!((setting.format)(Prefs::default().outline), "100%");
+        assert_eq!((setting.format)(30), "200%");
+    }
 
     #[test]
     fn styles_round_trip_and_only_change_typography() {

@@ -1,18 +1,20 @@
 use std::{cell::RefCell, num::NonZeroU64, ops::Range, rc::Rc};
 
 use gpui_kit::{
-    App, AvailableSpace, Bounds, DispatchPhase, Hitbox, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled, Window, black,
-    canvas, div, fill, point, prelude::*, px, size,
+    App, AvailableSpace, Bounds, CursorStyle, DispatchPhase, Hitbox, HitboxBehavior, IntoElement,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled,
+    Window, black, canvas, div, fill, point, prelude::*, px, size,
 };
 
-use super::{HOVER_HEIGHT, HoverActions, State};
+use super::{HOVER_HEIGHT, HoverActions, JumpAction, State};
 
+const CLICK_SLOP: f64 = 4.;
 const HOVER_GAP: Pixels = px(6.);
 
 #[derive(Clone, Copy)]
 pub(super) struct Hover {
     pub(super) id: NonZeroU64,
+    target: Option<u64>,
     text: Bounds<Pixels>,
     anchor: Point<Pixels>,
 }
@@ -53,7 +55,30 @@ impl Hover {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Target {
+    id: NonZeroU64,
+    seconds: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Press {
+    target: Target,
+    start: Point<Pixels>,
+}
+
+impl Press {
+    fn contains(self, position: Point<Pixels>) -> bool {
+        (position - self.start).magnitude() <= CLICK_SLOP
+    }
+
+    fn released_on(self, event: &MouseUpEvent, target: Option<Target>) -> bool {
+        event.click_count == 1 && self.contains(event.position) && target == Some(self.target)
+    }
+}
+
 struct Drawn {
+    target: Option<u64>,
     id: Option<NonZeroU64>,
     bounds: Bounds<Pixels>,
     sprites: Range<usize>,
@@ -62,9 +87,10 @@ struct Drawn {
 impl Drawn {
     fn contains(&self, position: Point<Pixels>, sprites: &[Bounds<Pixels>], margin: Pixels) -> bool {
         self.bounds.dilate(margin).contains(&position)
-            && sprites[self.sprites.clone()]
-                .iter()
-                .any(|bounds| bounds.dilate(margin).contains(&position))
+            && (self.target.is_some()
+                || sprites[self.sprites.clone()]
+                    .iter()
+                    .any(|bounds| bounds.dilate(margin).contains(&position)))
     }
 }
 
@@ -76,6 +102,7 @@ pub(super) struct Interaction {
     drawn: Vec<Drawn>,
     sprites: Vec<Bounds<Pixels>>,
     pointer_down: bool,
+    pressed: Option<Press>,
 }
 
 impl Interaction {
@@ -85,6 +112,7 @@ impl Interaction {
         self.menu = None;
         self.hover = None;
         self.pointer_down = false;
+        self.pressed = None;
     }
 
     pub(super) fn prepaint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) -> Hitbox {
@@ -103,6 +131,7 @@ impl Interaction {
     pub(super) fn record(
         &mut self,
         id: Option<NonZeroU64>,
+        target: Option<u64>,
         window: &mut Window,
         paint: impl FnOnce(&mut Window),
     ) {
@@ -116,7 +145,7 @@ impl Interaction {
         window.with_sprite_bounds(&mut self.sprites, paint);
         let sprites = first..self.sprites.len();
         if let Some(bounds) = self.sprites[sprites.clone()].iter().copied().reduce(|a, b| a.union(&b)) {
-            self.drawn.push(Drawn { id, bounds, sprites });
+            self.drawn.push(Drawn { id, target, bounds, sprites });
         }
     }
 
@@ -126,7 +155,23 @@ impl Interaction {
             .iter()
             .rev()
             .find(|item| item.contains(position, &self.sprites, px(0.)))?;
-        Some(Hover { id: item.id?, text: item.bounds, anchor: position })
+        Some(Hover {
+            id: item.id?,
+            target: item.target,
+            text: item.bounds,
+            anchor: position,
+        })
+    }
+
+    fn jump_at(&self, position: Point<Pixels>, window: &Window) -> Option<Target> {
+        let hover = self.hover?;
+        if !hover.highlight().contains(&position)
+            || !self.hitbox.as_ref()?.is_hovered(window)
+            || self.menu.as_ref().is_some_and(|menu| menu.bounds.contains(&position))
+        {
+            return None;
+        }
+        Some(Target { id: hover.id, seconds: hover.target? })
     }
 
     pub(super) fn finish_frame(
@@ -146,15 +191,15 @@ impl Interaction {
             self.hover = self
                 .drawn
                 .last()
-                .filter(|item| {
-                    let hover = Hover { text: item.bounds, ..previous };
+                .filter(|item| held && item.id == Some(previous.id))
+                .map(|item| Hover { text: item.bounds, target: item.target, ..previous })
+                .filter(|hover| {
                     let stays = on_menu
                         || (hitbox.is_hovered_ignoring_last_input(window)
                             && (hover.highlight().contains(&position)
                                 || hover.moving_to_menu(position, menu)));
-                    held && item.id == Some(previous.id) && stays && window.is_window_hovered()
-                })
-                .map(|item| Hover { text: item.bounds, ..previous });
+                    stays && window.is_window_hovered()
+                });
         } else if !self.pointer_down
             && window.captured_hitbox().is_none()
             && window.is_window_hovered()
@@ -171,6 +216,9 @@ impl Interaction {
     fn move_to(&mut self, event: &MouseMoveEvent, window: &Window) -> bool {
         self.pointer_down = event.pressed_button.is_some();
         let position = event.position;
+        if self.pressed.is_some_and(|press| !press.contains(position)) {
+            self.pressed = None;
+        }
         let previous = self.hover;
         let on_menu = self.menu.as_ref().is_some_and(|menu| menu.is_hovered(window));
         let on_overlay = self.hitbox.as_ref().is_some_and(|hitbox| hitbox.is_hovered(window));
@@ -196,7 +244,16 @@ impl Interaction {
     }
 }
 
-pub(super) fn listen(state: Rc<RefCell<State>>, window: &mut Window) {
+pub(super) fn listen(state: Rc<RefCell<State>>, jump: JumpAction, window: &mut Window) {
+    {
+        let state = state.borrow();
+        let interaction = &state.interaction;
+        if interaction.jump_at(window.mouse_position(), window).is_some()
+            && let Some(hitbox) = &interaction.hitbox
+        {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        }
+    }
     let moving = state.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
         if phase == DispatchPhase::Capture && moving.borrow_mut().interaction.move_to(event, window) {
@@ -207,20 +264,41 @@ pub(super) fn listen(state: Rc<RefCell<State>>, window: &mut Window) {
     window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
         if phase == DispatchPhase::Capture {
             let mut state = exiting.borrow_mut();
+            state.interaction.pressed = None;
             if state.interaction.hover.take().is_some() {
                 window.refresh();
             }
         }
     });
     let pressing = state.clone();
-    window.on_mouse_event(move |_: &MouseDownEvent, phase, _, _| {
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture {
-            pressing.borrow_mut().interaction.pointer_down = true;
+            let interaction = &mut pressing.borrow_mut().interaction;
+            interaction.pointer_down = true;
+            if event.button == MouseButton::Left {
+                interaction.pressed = interaction
+                    .jump_at(event.position, window)
+                    .map(|target| Press { start: event.position, target });
+                if interaction.pressed.is_some() {
+                    cx.stop_propagation();
+                }
+            }
         }
     });
-    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, _| {
-        if phase == DispatchPhase::Capture {
-            state.borrow_mut().interaction.pointer_down = false;
+    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+        if phase != DispatchPhase::Capture {
+            return;
+        }
+        let mut frame = state.borrow_mut();
+        let interaction = &mut frame.interaction;
+        interaction.pointer_down = false;
+        if event.button == MouseButton::Left
+            && let Some(press) = interaction.pressed.take()
+            && press.released_on(event, interaction.jump_at(event.position, window))
+        {
+            drop(frame);
+            cx.stop_propagation();
+            jump(press.target.id, press.target.seconds, window, cx);
         }
     });
 }
@@ -270,4 +348,30 @@ pub(super) fn controls(state: Rc<RefCell<State>>, actions: HoverActions) -> impl
     .absolute()
     .inset_0()
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_single_click_on_the_same_danmaku_jumps() {
+        let target = Target { id: NonZeroU64::MIN, seconds: 155 };
+        let start = point(px(90.), px(30.));
+        let press = Press { target, start };
+        let mut up = MouseUpEvent {
+            position: start,
+            click_count: 1,
+            ..Default::default()
+        };
+        assert!(press.released_on(&up, Some(target)));
+        assert!(!press.released_on(&up, None));
+        assert!(!press.released_on(&up, Some(Target { id: NonZeroU64::MAX, ..target })));
+        assert!(!press.released_on(&up, Some(Target { seconds: 156, ..target })));
+        up.position.x += px(8.);
+        assert!(!press.released_on(&up, Some(target)));
+        up.position = start;
+        up.click_count = 2;
+        assert!(!press.released_on(&up, Some(target)));
+    }
 }

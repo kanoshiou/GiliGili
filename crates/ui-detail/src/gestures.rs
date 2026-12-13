@@ -53,8 +53,12 @@ impl DetailView {
         if !event.standard_click() || self.controls_locked(window) || self.speed_hold.applied() {
             return;
         }
+        let double_click = matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2);
+        if double_click && self.pending_stage_click.is_none() {
+            return;
+        }
         if let Some(pending) = self.pending_stage_click.take() {
-            if matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2) {
+            if double_click {
                 let seek_direction = direction.filter(|direction| {
                     Some(*direction) == pending.direction
                         && matches!(self.playback, Playback::Active { .. })

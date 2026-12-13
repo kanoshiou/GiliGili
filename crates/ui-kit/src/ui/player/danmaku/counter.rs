@@ -195,7 +195,7 @@ mod tests {
                 len: label.len(),
             })
         };
-        let mut text = Text::regular(&cue, 40., 2., layout);
+        let mut text = Text::regular(&cue, 40., 2., 0., layout);
         text.add_counter(&cue, 40., layout);
         text.counter.unwrap()
     }
@@ -228,7 +228,9 @@ mod tests {
     #[test]
     fn theme_changes_recolor_an_already_highlighted_count_without_restarting_it() {
         let mut counter = counter();
-        let light = rgb(Palette::LIGHT.player().accent);
+        let light = rgb(Palette::for_light(ui_core::preferences::LightTheme::Mint)
+            .player()
+            .accent);
         let dark = rgb(Palette::DARK.player().accent);
         assert_ne!(light, dark);
         assert!(!counter.update(11.5, false, light));

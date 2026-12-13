@@ -948,7 +948,7 @@ impl DetailView {
         cx.notify();
     }
 
-    fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {
+    pub(super) fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {
         if !matches!(&self.playback, Playback::Active { status, progress, .. }
             if status.phase != Phase::Ended && !matches!(progress, Progress::Seeking { .. }))
             || !self.danmaku.prefs.enabled

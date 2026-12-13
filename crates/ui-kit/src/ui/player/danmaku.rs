@@ -1,4 +1,5 @@
 mod advanced;
+mod color;
 mod counter;
 mod hover;
 
@@ -23,6 +24,7 @@ use media_core::danmaku::Clock;
 use smallvec::SmallVec;
 
 use advanced::AdvancedText;
+pub(crate) use color::ColoredLine;
 use counter::Counter;
 use hover::Interaction;
 use crate::ui::{Palette, emote};
@@ -31,6 +33,7 @@ const EMOTE_LEAD: f64 = 2.;
 
 pub const HOVER_HEIGHT: Pixels = px(30.);
 
+pub type JumpAction = Rc<dyn Fn(NonZeroU64, u64, &mut Window, &mut App)>;
 pub type HoverActions = Rc<dyn Fn(NonZeroU64, &App) -> Option<AnyElement>>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,11 +84,17 @@ struct State {
     interaction: Interaction,
 }
 
+pub struct VideoInteraction {
+    pub duration: f64,
+    pub actions: HoverActions,
+    pub jump: JumpAction,
+}
+
 pub enum Timeline {
     Video {
         picture: Size<Pixels>,
         seek_revision: u64,
-        interaction: Option<HoverActions>,
+        interaction: Option<VideoInteraction>,
         mask: Option<VideoMask>,
     },
     Live(Instant),
@@ -198,12 +207,15 @@ impl Overlay {
         timeline: Timeline,
     ) -> impl IntoElement + use<> {
         let state = self.state.clone();
-        let actions = match &timeline {
-            Timeline::Video { interaction, .. } => interaction.clone(),
+        let callbacks = match &timeline {
+            Timeline::Video { interaction, .. } => interaction.as_ref(),
             Timeline::Live(_) => None,
         };
-        let interactive = actions.is_some();
-        let controls = actions.map(|actions| hover::controls(self.state.clone(), actions));
+        let interactive = callbacks.is_some();
+        let duration = callbacks.map_or(0., |callbacks| callbacks.duration);
+        let jump = callbacks.map(|callbacks| callbacks.jump.clone());
+        let controls =
+            callbacks.map(|callbacks| hover::controls(self.state.clone(), callbacks.actions.clone()));
         let hitbox_state = state.clone();
         let content = canvas(
             move |bounds, window, _| {
@@ -261,9 +273,13 @@ impl Overlay {
                     ..window.text_style().font()
                 };
                 if layout.as_ref().is_none_or(|layout| {
-                    layout.size != regular_size || layout.style != layout_style || layout.font != font
+                    layout.size != regular_size
+                        || layout.style != layout_style
+                        || layout.font != font
+                        || layout.duration != duration
                 }) {
-                    *layout = Some(Layout::new(cues.clone(), layout_style, regular_size, font));
+                    *layout =
+                        Some(Layout::new(cues.clone(), layout_style, regular_size, font, duration));
                     interaction.clear();
                 }
                 let Some(layout) = layout.as_mut() else {
@@ -311,8 +327,8 @@ impl Overlay {
                     interaction.finish_frame(hover, held.is_some(), hitbox, window)
                 });
                 drop(frame);
-                if interactive {
-                    hover::listen(state, window);
+                if let Some(jump) = jump {
+                    hover::listen(state, jump, window);
                 }
                 if animate {
                     window.request_animation_frame_while_inactive();
@@ -334,6 +350,7 @@ struct Layout {
     size: Size<Pixels>,
     style: Style,
     font: Font,
+    duration: f64,
     position: f64,
     next: usize,
     warmed: usize,
@@ -343,12 +360,13 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(cues: Arc<Vec<Cue>>, style: Style, size: Size<Pixels>, font: Font) -> Self {
+    fn new(cues: Arc<Vec<Cue>>, style: Style, size: Size<Pixels>, font: Font, duration: f64) -> Self {
         Self {
             cues,
             size,
             style,
             font,
+            duration,
             position: f64::NEG_INFINITY,
             next: 0,
             warmed: 0,
@@ -451,9 +469,10 @@ impl Layout {
             };
             self.active.retain(|item| item.motion.expires() > cue.position);
             let font_size = cue_size(cue, self.style);
-            let mut text = Text::regular(cue, font_size, self.style.outline, |text, size| {
-                shape(text, size, &self.font, window)
-            });
+            let mut text =
+                Text::regular(cue, font_size, self.style.outline, self.duration, |text, size| {
+                    shape(text, size, &self.font, window)
+                });
             if cue.occurrences.len() > 1 {
                 let font = Font {
                     features: crate::ui::tabular_numbers(),
@@ -471,6 +490,16 @@ impl Layout {
                     self.active
                         .retain(|item| item.motion.time.paused() || !motion.overlaps(&item.motion));
                 }
+                if cue.colorful || text.outline > 0. {
+                    text.prepare_color(
+                        cue,
+                        &self.font,
+                        cue.parts.iter().map(|part| match part {
+                            Part::Text(label) => label.as_str(),
+                            Part::Emote { .. } => "",
+                        }),
+                    );
+                }
                 self.active.push(Item {
                     id: cue.occurrences.first().map(|entry| entry.id),
                     text,
@@ -486,7 +515,13 @@ impl Layout {
 
         self.animating_content = false;
         let mut counter_accent = None;
+        for entry in &mut self.advanced {
+            if let AdvancedText::Plain(text) = &mut entry.text {
+                text.update_color(window, cx);
+            }
+        }
         for item in &mut self.active {
+            item.text.update_color(window, cx);
             if item.motion.time.paused() {
                 continue;
             }
@@ -643,7 +678,11 @@ impl DrawCue<'_> {
             DrawText::Advanced(text) => text.paint(origin, opacity, window, cx),
         };
         if let Some(interaction) = interaction {
-            interaction.record(self.id, window, paint);
+            let target = match self.text {
+                DrawText::Regular { text, .. } => text.jump.as_ref().map(|jump| jump.seconds),
+                DrawText::Advanced(_) => None,
+            };
+            interaction.record(self.id, target, window, paint);
         } else {
             paint(window);
         }
@@ -770,7 +809,22 @@ fn choose_lane(motion: &mut Motion, active: &[Item], height: Pixels, style: Styl
     own || (style.massive && motion.velocity != 0.)
 }
 
+struct Jump {
+    seconds: u64,
+    underline: Bounds<Pixels>,
+    color: Hsla,
+}
+
+fn jump_time(text: &str, duration: f64) -> Option<(std::ops::Range<usize>, u64)> {
+    if duration <= 0. || !text.contains([':', '：']) {
+        return None;
+    }
+    let (range, seconds) = ui_core::content_links::danmaku_timecode(text)?;
+    ((seconds as f64) < duration).then_some((range, seconds))
+}
+
 struct Text {
+    jump: Option<Jump>,
     counter: Option<Box<Counter>>,
     parts: Vec<TextPart>,
     width: Pixels,
@@ -784,7 +838,9 @@ struct TextPart {
     line: Arc<LineLayout>,
     offset: Point<Pixels>,
     color: Hsla,
-    gradient: bool,
+    gradient_width: Option<Pixels>,
+    edge: color::Edge,
+    artwork: Option<Box<color::Artwork>>,
     emote: Option<Box<Emote>>,
 }
 
@@ -793,6 +849,15 @@ struct Emote {
     bounds: Bounds<Pixels>,
     image: Option<Arc<RenderImage>>,
     frame: usize,
+}
+
+impl TextPart {
+    fn has_emoji(&self) -> bool {
+        self.line
+            .runs
+            .iter()
+            .any(|run| run.glyphs.iter().any(|glyph| glyph.is_emoji))
+    }
 }
 
 impl Emote {
@@ -825,6 +890,7 @@ impl Text {
         cue: &Cue,
         font_size: f32,
         outline: f32,
+        duration: f64,
         mut layout: impl FnMut(String, f32) -> Arc<LineLayout>,
     ) -> Self {
         let color: Hsla = rgb(cue.color).into();
@@ -832,6 +898,7 @@ impl Text {
         let mut width = px(0.);
         let mut height = px(font_size);
         let mut parts = Vec::with_capacity(cue.parts.len());
+        let mut jump = None;
         for part in &cue.parts {
             let (text, url) = match part {
                 Part::Text(text) => (text.as_str(), None),
@@ -854,20 +921,45 @@ impl Text {
                 width += slot;
                 Some(Box::new(Emote { url: url.clone(), bounds, image: None, frame: 0 }))
             } else {
+                if let Some((range, seconds)) = jump_time(text, duration) {
+                    let start = line.x_for_index(range.start);
+                    let end = line.x_for_index(range.end);
+                    jump = Some(Jump {
+                        seconds,
+                        underline: Bounds::new(
+                            point(padding_x + width + start, px(0.)),
+                            size(end - start, px((font_size / 16.).max(1.))),
+                        ),
+                        color,
+                    });
+                }
                 width += line.width;
                 None
             };
             height = height.max(line.ascent + line.descent);
-            parts.push(TextPart { line, offset, color, gradient: cue.colorful, emote });
+            parts.push(TextPart {
+                edge: color::Edge::new(line.font_size.into(), outline, cue.color, cue.colorful),
+                line,
+                offset,
+                color,
+                gradient_width: None,
+                artwork: None,
+                emote,
+            });
         }
         let center = height / 2. + px(outline);
         for part in &mut parts {
+            part.gradient_width = cue.colorful.then_some(width);
             part.offset.y = center + (part.line.ascent - part.line.descent) / 2.;
             if let Some(emote) = &mut part.emote {
                 emote.bounds.origin.y = center - emote.bounds.size.height / 2.;
             }
         }
+        if let Some(jump) = &mut jump {
+            jump.underline.origin.y = center + px(font_size * 0.45);
+        }
         Self {
+            jump,
             counter: None,
             parts,
             width: width + padding_x * 2.,
@@ -896,6 +988,12 @@ impl Text {
                 gpui_kit::BorderStyle::Solid,
             ));
         }
+        if let Some(jump) = &self.jump {
+            window.paint_quad(gpui_kit::fill(
+                Bounds::new(origin + jump.underline.origin, jump.underline.size),
+                jump.color.opacity(opacity),
+            ));
+        }
         if stable_glyphs {
             window.with_glyph_translation(point(origin.x, px(0.)), |window| {
                 self.paint_text(point(px(0.), origin.y), origin.x, opacity, window);
@@ -921,6 +1019,11 @@ impl Text {
             if origin.y < mask.top() - line.font_size || origin.y > mask.bottom() + line.font_size {
                 continue;
             }
+            if let Some(artwork) = &part.artwork
+                && artwork.paint(origin + point(offset_x, px(0.)), window)
+            {
+                continue;
+            }
             let glyphs = || {
                 line.runs.iter().flat_map(|run| {
                     run.glyphs.iter().filter_map(move |glyph| {
@@ -932,8 +1035,8 @@ impl Text {
                 })
             };
             let glyph_color = |position: Pixels| {
-                let color = if part.gradient {
-                    vip_color(position / line.width.max(px(1.)))
+                let color = if let Some(span) = part.gradient_width {
+                    vip_color((part.offset.x + position + line.font_size * 0.5) / span.max(px(1.)))
                 } else {
                     part.color
                 };
@@ -941,14 +1044,41 @@ impl Text {
             };
             if self.outline > 0. {
                 for (font, glyph, at) in glyphs().filter(|(_, glyph, _)| !glyph.is_emoji) {
-                    let _ = window.paint_glyph_outline(
-                        at,
-                        font,
-                        glyph.id,
-                        line.font_size,
-                        px(self.outline),
-                        glyph_color(glyph.position.x),
-                    );
+                    let edge = part.edge;
+                    if !edge.halo {
+                        let _ = window.paint_glyph_outline(
+                            at,
+                            font,
+                            glyph.id,
+                            line.font_size,
+                            px(edge.width),
+                            glyph_color(glyph.position.x).opacity(edge.stroke_alpha),
+                        );
+                    }
+                    let (ink, dy) = if edge.halo { (0xffffff, 0.) } else { (0, 1.) };
+                    let shadow: Hsla = rgb(ink).into();
+                    let radius = px(edge.blur * 0.5);
+                    let sample_alpha = if edge.halo { 0.14 } else { 0.24 };
+                    for (x, y) in [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)] {
+                        if edge.halo {
+                            let offset = point(px(edge.width * x), px(edge.width * y));
+                            let _ = window.paint_glyph(
+                                at + offset,
+                                font,
+                                glyph.id,
+                                line.font_size,
+                                shadow.opacity(edge.stroke_alpha * 0.5 * opacity),
+                            );
+                        }
+                        let offset = point(radius * x, px(dy) + radius * y);
+                        let _ = window.paint_glyph(
+                            at + offset,
+                            font,
+                            glyph.id,
+                            line.font_size,
+                            shadow.opacity(sample_alpha * opacity),
+                        );
+                    }
                 }
             }
             for (font, glyph, at) in glyphs() {
@@ -978,9 +1108,14 @@ fn cue_size(cue: &Cue, style: Style) -> f32 {
 }
 
 fn vip_color(fraction: f32) -> Hsla {
-    let start = rgb(0xf2509e);
-    let end = rgb(0x308bcd);
-    let mix = |a: f32, b: f32| a + (b - a) * fraction.clamp(0., 1.);
+    let [pink, violet, blue] = color::VIP.map(rgb);
+    let (start, end, fraction) = if fraction < 0.5 {
+        (pink, violet, fraction * 2.)
+    } else {
+        (violet, blue, fraction * 2. - 1.)
+    };
+    let t = fraction.clamp(0., 1.);
+    let mix = |a: f32, b: f32| a * (1. - t) + b * t;
     Rgba {
         r: mix(start.r, end.r),
         g: mix(start.g, end.g),
@@ -1003,6 +1138,34 @@ mod tests {
     use super::*;
     use app_core::danmaku::{Coordinate, Layer, Trajectory};
 
+    #[test]
+    fn jumps_only_to_a_single_time_inside_the_video() {
+        for (text, label, expected) in [
+            ("前方高能，空降 02:35", "02:35", 155),
+            ("指路1：02：03！", "1：02：03", 3723),
+            ("00:00", "00:00", 0),
+            ("123:45", "123:45", 7425),
+        ] {
+            let (range, seconds) = jump_time(text, 7500.).unwrap();
+            assert_eq!((&text[range], seconds), (label, expected));
+        }
+        for text in [
+            "01:25 到 02:32",
+            "1:60",
+            "1:02:64",
+            "1：02：64",
+            "1：60：01",
+            "1234:56",
+            "空降 155",
+            "https://example.com/0:12",
+            "2:30",
+            "2:31",
+        ] {
+            assert_eq!(jump_time(text, 150.), None, "{text}");
+        }
+        assert_eq!(jump_time("0:00", 0.), None);
+    }
+
     fn layout() -> Layout {
         let style = Style {
             font_size: 20.,
@@ -1017,13 +1180,15 @@ mod tests {
             fixed_to_scroll: false,
             fixed_speed: false,
         };
-        let mut layout = Layout::new(Arc::default(), style, size(px(500.), px(200.)), Font::default());
+        let mut layout =
+            Layout::new(Arc::default(), style, size(px(500.), px(200.)), Font::default(), 0.);
         layout.position = 2.;
         layout
     }
 
     fn sample_text() -> Text {
         Text {
+            jump: None,
             counter: None,
             parts: Vec::new(),
             width: px(100.),
@@ -1098,7 +1263,7 @@ mod tests {
                 rotation: 0.,
                 horizontal_scale: 1.,
             }),
-            text: AdvancedText::Plain { text: sample_text(), shadow: None },
+            text: AdvancedText::Plain(sample_text()),
         });
         let stage = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(400.)));
         let positions: Vec<_> = layout.draw_cues(stage, true).map(|cue| cue.placement.origin).collect();
@@ -1155,7 +1320,7 @@ mod tests {
             shaped.push(label);
             Arc::new(line)
         };
-        let mut text = Text::regular(&cue, 20., 1., &mut layout);
+        let mut text = Text::regular(&cue, 20., 1., 0., &mut layout);
         let body_width = text.width;
         text.add_counter(&cue, 20., layout);
         assert_eq!(shaped, ["妈妈！", "喵", "×", "2"]);

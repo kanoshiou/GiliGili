@@ -212,7 +212,7 @@ impl LiveView {
                 style: Style {
                     font_size: f32::from(prefs.danmaku_size),
                     font_weight: 600,
-                    outline: 1.5,
+                    outline: ui_core::preferences::danmaku::Style::STANDARD_OUTLINE,
                     line_height: 1.5,
                     opacity: f32::from(prefs.danmaku_opacity) / 100.,
                     area: f32::from(prefs.danmaku_area) / 100.,

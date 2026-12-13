@@ -105,7 +105,6 @@ pub fn video_card_preview(
 
 const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";
 const PROSE_ADDRESS: &str = r"[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+";
-const TIMECODE: &str = r"[0-9]{1,3}:(?:[0-5][0-9]:)?[0-5][0-9]";
 
 #[expect(
     clippy::expect_used,
@@ -128,10 +127,32 @@ static PROSE_VIDEO_LINKS: LazyLock<Regex> = LazyLock::new(|| {
     clippy::expect_used,
     reason = "the description pattern is a fixed regular expression"
 )]
-static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"{LINK_START}[^\s<>"'，。！？；：、）】》]+|{TIMECODE}"#))
+fn description_parts(colon: &str) -> Regex {
+    let timecode = format!(r"[0-9]{{1,3}}{colon}(?:[0-5][0-9]{colon})?[0-5][0-9]");
+    Regex::new(&format!(r#"{LINK_START}[^\s<>"'，。！？；：、）】》]+|{timecode}"#))
         .expect("valid description link pattern")
-});
+}
+
+static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| description_parts(":"));
+
+pub fn danmaku_timecode(text: &str) -> Option<(Range<usize>, u64)> {
+    static PARTS: LazyLock<Regex> = LazyLock::new(|| description_parts("[:：]"));
+    let mut times = PARTS.find_iter(text).filter_map(|part| {
+        let range = part.range();
+        if text[..range.start]
+            .strip_suffix('：')
+            .is_some_and(|before| before.ends_with(|c: char| c.is_ascii_digit()))
+            || text[range.end..]
+                .strip_prefix('：')
+                .is_some_and(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+        {
+            return None;
+        }
+        Some((range, seek_seconds(text, part)?))
+    });
+    let time = times.next()?;
+    times.next().is_none().then_some(time)
+}
 
 pub fn timecodes(text: &str) -> impl Iterator<Item = (Range<usize>, u64)> {
     DESCRIPTION_PARTS
@@ -259,7 +280,7 @@ fn seek_seconds(text: &str, part: Match<'_>) -> Option<u64> {
         return None;
     }
     part.as_str()
-        .split(':')
+        .split([':', '：'])
         .try_fold(0_u64, |seconds, value| Some(seconds * 60 + value.parse::<u64>().ok()?))
 }
 
