@@ -62,13 +62,6 @@ impl Card {
         group.contains(query)
     }
 
-    pub(super) fn display_heading(self, can_uninstall: bool) -> &'static str {
-        if self == Self::Diagnostics && can_uninstall {
-            return "诊断与卸载";
-        }
-        self.heading()
-    }
-
     pub(super) fn heading(self) -> &'static str {
         match self {
             Self::Privacy => "隐私与消息入口",

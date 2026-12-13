@@ -90,17 +90,6 @@ const OPEN_WITH_TITLE: &str = "添加到视频文件的打开方式";
 const DEFAULT_APPS_TITLE: &str = "默认应用";
 const READING_WIDTH: f32 = 720.;
 
-fn can_uninstall() -> bool {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    {
-        platform::uninstall::Target::detect().is_some()
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    {
-        false
-    }
-}
-
 type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 
 impl SettingsView {
@@ -200,8 +189,6 @@ impl SettingsView {
         } else {
             selected == Section::Accounts
         };
-        let can_uninstall = (filtering || selected == Section::General) && can_uninstall();
-        let heading = |card: Card| card.display_heading(can_uninstall);
         let matches = |card: Card, title: &str| {
             if filtering {
                 #[cfg(windows)]
@@ -223,15 +210,8 @@ impl SettingsView {
                         return true;
                     }
                 }
-                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                if card == Card::Diagnostics
-                    && title == uninstall::TITLE
-                    && uninstall::BUTTON_LABEL.contains(query)
-                {
-                    return true;
-                }
                 title.to_lowercase().contains(query)
-                    || heading(card).to_lowercase().contains(query)
+                    || card.heading().to_lowercase().contains(query)
                     || card.matches_location(query)
                     || card == Card::Display && appearance::matches_display(title, query)
                     || title == messages::UNREAD_BADGES
@@ -562,15 +542,6 @@ impl SettingsView {
             log,
             cdn,
             environment,
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            (can_uninstall && matches(Card::Diagnostics, uninstall::TITLE)).then(|| {
-                (
-                    Card::Diagnostics,
-                    div()
-                        .id(uninstall::TITLE)
-                        .child(SettingsDetail::Uninstall.entry(hint("选择要移除的数据", cx), cx)),
-                )
-            }),
             ["检查更新", "当前版本", crate::APP_NAME]
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
@@ -596,6 +567,19 @@ impl SettingsView {
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
                 .then(|| (Card::AboutAndUpdates, about::repository_footer(cx).id("repository-footer"))),
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            {
+                let detail = SettingsDetail::Uninstall;
+                let card = detail.parent();
+                ([detail.title(), uninstall::BUTTON_LABEL]
+                    .into_iter()
+                    .any(|title| matches(card, title))
+                    && platform::uninstall::Target::detect().is_some())
+                .then(|| {
+                    let entry = detail.entry(hint("选择要移除的数据", cx), cx);
+                    (card, div().id(detail.title()).child(entry))
+                })
+            },
         ];
         let watching = WatchRows::new(visit, query, &matches, row_width).render(self, palette, cx);
         let appearance = if filtering || selected == Section::Appearance {
@@ -672,7 +656,7 @@ impl SettingsView {
             )
             .children(cards.into_iter().map(|(card, rows)| {
                 let note = card.note().map(|text| hint(text, cx).into_any_element());
-                section(heading(card), note, rows, cx).id(heading(card))
+                section(card.heading(), note, rows, cx).id(card.heading())
             }))
             .when(show_cloud, |column| column.child(self.cloud_settings(cx)))
     }

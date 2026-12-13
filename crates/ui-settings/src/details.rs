@@ -41,10 +41,10 @@ pub enum SettingsDetail {
 }
 
 impl SettingsDetail {
-    fn parent(self) -> Card {
+    pub(super) fn parent(self) -> Card {
         match self {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Self::Uninstall => Card::Diagnostics,
+            Self::Uninstall => Card::AboutAndUpdates,
             Self::ErrorLog | Self::Cdn => Card::Diagnostics,
             Self::Filter(_) => Card::Filters,
             Self::NetworkData(page) => page.card(),
@@ -101,11 +101,7 @@ impl SettingsDetail {
 
     fn breadcrumb(self) -> [&'static str; 3] {
         let parent = self.parent();
-        [
-            parent.section().category().label(),
-            parent.display_heading(parent == Card::Diagnostics && crate::can_uninstall()),
-            self.title(),
-        ]
+        [parent.section().category().label(), parent.heading(), self.title()]
     }
 
     fn canvas(
@@ -247,6 +243,12 @@ mod tests {
 
     #[test]
     fn breadcrumb_includes_the_card_between_category_and_setting() {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        assert_eq!(
+            SettingsDetail::Uninstall.breadcrumb(),
+            ["系统", "关于与更新", "卸载 GiliGili"]
+        );
+        assert_eq!(SettingsDetail::ErrorLog.breadcrumb(), ["系统", "诊断", "运行与错误日志"]);
         assert_eq!(
             SettingsDetail::Filter(Filter::Video).breadcrumb(),
             ["内容", "屏蔽与过滤", "视频过滤"]
