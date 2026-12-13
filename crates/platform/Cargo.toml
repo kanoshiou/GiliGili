@@ -22,6 +22,7 @@ media-core.workspace = true
 resvg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 tempfile.workspace = true
 url.workspace = true
 

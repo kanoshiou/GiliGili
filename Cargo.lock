@@ -6690,6 +6690,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tray-icon",
