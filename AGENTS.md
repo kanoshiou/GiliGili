@@ -38,8 +38,7 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 
 ## Verification
 
-* Check each requested outcome against observable behavior. Match tests to the failure mode and report what remains unverified.
-* Trace affected settings and account choices through persistence and application decisions to the actual request, playback operation, or rendered result. Check defaults and existing user overrides.
-* For visual or interaction changes, run the app when possible, inspect screenshots, and exercise the affected transitions. Check relevant edge cases such as long text, optional badges, empty states, and narrow windows.
-* Identify the bottleneck before optimizing. Compare measurements under equivalent conditions and separate observations from hypotheses.
-* For packaging or platform changes, exercise the affected artifact on the target platform and distinguish build success from runtime verification.
+* Trace affected settings and account options through persistence and application decisions to the actual request, playback operation, or rendered result. Check default values and any existing user overrides.
+* For **complex** visual or interaction changes, run the application where possible, and test the affected state transitions. Check relevant edge cases, such as long text, optional badges, empty states, and narrow windows.
+* Identify the bottleneck before optimizing. Compare measurements under the same conditions, and distinguish observations from assumptions.
+* For packaging or platform changes, test the affected artifacts on the target platform, and distinguish a successful build from runtime verification.
