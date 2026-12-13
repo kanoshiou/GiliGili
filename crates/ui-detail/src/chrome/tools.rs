@@ -429,7 +429,7 @@ impl DetailView {
                     "overflow-subtitles",
                     "字幕 (CC)",
                     "closed-captions-tag",
-                    None,
+                    self.captions_available().then_some(Shortcut::Captions),
                     ControlPanel::Subtitles,
                 ))
             })

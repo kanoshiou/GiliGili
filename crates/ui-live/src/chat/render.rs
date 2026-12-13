@@ -25,7 +25,6 @@ use gpui_kit::{
 use ui_core::actions::OpenSpace;
 use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::player::compose;
-
 use ui_core::preferences::media::ChatMedals;
 use ui_kit::ui::{self, Palette, feedback::copy_button, player::input::focus_after_pointer};
 
@@ -158,6 +157,7 @@ impl LiveView {
         let editor = || {
             let unavailable = self.chat.session.main_client(true).err();
             compose::Editor {
+                shortcut_hint: self.shortcut_hints.get(Shortcut::ComposeDanmaku),
                 input: &self.chat.player_input,
                 input_id: "live-player-chat-input",
                 focus: &self.chat.player_focus.scope,
@@ -172,10 +172,10 @@ impl LiveView {
         if width >= 600. {
             return compose::ToolbarEditor::Inline(editor().into_any_element());
         }
-        let trigger =
-            self.live_icon("live-edit-danmaku", "pencil", "编辑弹幕", Some(Shortcut::ComposeDanmaku), cx)
-                .track_focus(&self.chat.player_focus.trigger)
-                .on_click(cx.listener(|view, _, window, cx| view.focus_player_chat(window, cx)));
+        let trigger = self
+            .live_icon("live-edit-danmaku", "pencil", "编辑弹幕", Some(Shortcut::ComposeDanmaku), cx)
+            .track_focus(&self.chat.player_focus.trigger)
+            .on_click(cx.listener(|view, _, window, cx| view.focus_player_chat(window, cx)));
         let popup = compose::popup(
             trigger,
             self.editing_player_chat(window, cx).then(editor),

@@ -97,16 +97,22 @@ impl Render for DetailView {
             self.warm_finished_recommendations(cx);
             self.sync_online_viewers(window.visibility().is_visible(), cx);
         }
-        let root = self.detail_root(mode, cx);
+        let root = self.detail_root(mode, cx).relative();
         match mode {
             Some(ExpandedPlayerMode::Fullscreen) => {
                 let layout = self.expanded_layout(ExpandedPlayerMode::Fullscreen, window, cx);
-                self.fullscreen_content(root, layout, window, cx)
+                let guide = self.list_guide(layout.sidebar.map(|sidebar| sidebar.width), window, cx);
+                self.fullscreen_content(root.children(guide.map(gpui_kit::deferred)), layout, window, cx)
             }
             mode => {
                 let theater = mode.map(|mode| self.expanded_layout(mode, window, cx));
                 let layout = self.page_layout(theater, cx);
-                self.page_content(root, layout, window, cx)
+                let sidebar = theater
+                    .and_then(|layout| layout.sidebar)
+                    .map(|sidebar| sidebar.width)
+                    .or(layout.sidebar_width);
+                let guide = self.list_guide(sidebar, window, cx);
+                self.page_content(root.children(guide.map(gpui_kit::deferred)), layout, window, cx)
             }
         }
     }

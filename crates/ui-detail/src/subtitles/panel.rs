@@ -19,7 +19,14 @@ use super::{DetailView, Playback, Selection, TrackSource};
 
 impl DetailView {
     pub(crate) fn subtitle_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
-        let trigger = self.control_icon("subtitles", "closed-captions-tag", "字幕 (CC)", None, cx);
+        let trigger = self.control_icon(
+            "subtitles",
+            "closed-captions-tag",
+            "字幕 (CC)",
+            self.captions_available()
+                .then_some(ui_core::shortcuts::Shortcut::Captions),
+            cx,
+        );
         self.control_popover(
             "player-subtitle-popover",
             ControlPanel::Subtitles,

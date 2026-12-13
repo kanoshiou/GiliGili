@@ -156,6 +156,7 @@ impl DetailView {
         };
         Some(
             compose::Editor {
+                shortcut_hint: self.shortcut_hints.get(ui_core::shortcuts::Shortcut::ComposeDanmaku),
                 input: &composer.input,
                 input_id: "danmaku-input",
                 focus: &composer.focus.scope,

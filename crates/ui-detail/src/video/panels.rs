@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use ui_core::shortcuts::{FixedAction, MovePlayerPane, SidebarCommand, SidebarSection};
 use app_core::{
     Application, RequestError, VideoCard, VideoDetail,
     article::ArticleSource,
@@ -673,7 +674,22 @@ impl DetailView {
                 .flex_col()
                 .gap_2()
                 .min_w_0()
-                .child(Self::related_heading())
+                .child(
+                    Self::related_heading().relative().children(
+                        self.list_hints
+                            .cap(
+                                FixedAction::Sidebar(SidebarCommand::JumpTo(
+                                    SidebarSection::Recommendations,
+                                )),
+                                cx,
+                            )
+                            .or_else(|| {
+                                self.list_hints
+                                    .cap(FixedAction::Pane(MovePlayerPane::Recommendations), cx)
+                            })
+                            .map(|cap| cap.absolute().right_1().top_1()),
+                    ),
+                )
                 .child(content),
         )
     }
@@ -855,6 +871,13 @@ impl DetailView {
                 })
                 .child(ui::related_cover(card.cover.as_ref(), window))
                 .child(related_copy(&card.title, Some(&card.owner), palette))
+                .when(selected == Some(index), |row| {
+                    row.relative().children(
+                        self.list_hints
+                            .cap(FixedAction::Sidebar(SidebarCommand::Open), cx)
+                            .map(|cap| cap.absolute().left_2().top_2()),
+                    )
+                })
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(OpenRelated {
                         card: data.clone(),

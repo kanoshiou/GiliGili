@@ -12,7 +12,7 @@ use gpui_kit::{
 use ui_core::playback::PlaybackSurface;
 
 use ui_core::preferences::media::PlayerSidebarWidth;
-use ui_core::shortcuts::{Shortcut, display_key, player_shortcuts};
+use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{
     Palette,
     player::{
@@ -362,7 +362,9 @@ impl LiveView {
     }
 
     pub(super) fn controls_shown(&self, window: &Window) -> bool {
-        (self.overlay.visibility.shown() || !self.shortcut_hints.is_empty()) && !self.controls_locked && !window.is_fullscreen_transitioning()
+        (self.overlay.visibility.shown() || !self.shortcut_hints.is_empty())
+            && !self.controls_locked
+            && !window.is_fullscreen_transitioning()
     }
 
     pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -479,7 +481,8 @@ impl LiveView {
                     .child(controls),
             )
             .children(fullscreen.then(|| {
-                let back = self.live_icon("live-fullscreen-back", "arrow-left", "退出全屏", None, cx)
+                let back = self
+                    .live_icon("live-fullscreen-back", "arrow-left", "退出全屏", None, cx)
                     .tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
                     .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)));
                 player::FullscreenHeader {
@@ -508,29 +511,31 @@ fn stream_holds_controls(audio_only: bool, playback: Option<(&Phase, bool)>) -> 
 }
 
 impl LiveView {
-pub(super) fn live_icon(
-    &self,
-    id: &'static str,
-    icon: &'static str,
-    label: &'static str,
-    shortcut: Option<Shortcut>,
-    cx: &gpui_kit::App,
-) -> Button {
-    let key = shortcut.and_then(|shortcut| {
-        let (_, _, defaults) = player_shortcuts().find(|(id, _, _)| *id == shortcut)?;
-        let key = cx
-            .global::<ui_core::services::CurrentSettings>()
-            .0
-            .shortcuts
-            .keys(shortcut, defaults)
-            .next()?;
-        Some(display_key(key, cx.platform_info().os))
-    });
-    player::vod::hinted_icon_control(id, icon, label, shortcut.and_then(|action| self.shortcut_hints.get(action)), cx)
+    pub(super) fn live_icon(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        shortcut: Option<Shortcut>,
+        cx: &gpui_kit::App,
+    ) -> Button {
+        let key = shortcut.and_then(|action| {
+            cx.global::<ui_core::services::CurrentSettings>()
+                .0
+                .shortcuts
+                .label(action, cx.platform_info().os)
+        });
+        player::vod::hinted_icon_control(
+            id,
+            icon,
+            label,
+            shortcut.and_then(|action| self.shortcut_hints.get(action)),
+            cx,
+        )
         .tooltip(key.map_or_else(|| label.to_owned(), |key| format!("{label}  [{key}]")))
+    }
 }
 
-}
 #[cfg(test)]
 mod tests {
     use super::*;

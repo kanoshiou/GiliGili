@@ -400,6 +400,7 @@ pub struct CyclePlayerRegion(pub bool);
 #[derive(gpui_kit::Action, Clone, Copy, PartialEq, Eq)]
 #[action(no_json)]
 pub enum MovePlayerPane {
+    Recommendations,
     Up,
     Down,
     Left,
@@ -532,6 +533,9 @@ impl FixedShortcut {
             FixedAction::Region(backwards) => {
                 (Box::new(CyclePlayerRegion(backwards)), "PlayerPage", true)
             }
+            FixedAction::Pane(action @ MovePlayerPane::Recommendations) => {
+                (Box::new(action), "CommentList && PlayerLists", true)
+            }
             FixedAction::Pane(action) => (Box::new(action), "VideoPage", true),
             FixedAction::PaneSeek(action) => (Box::new(action), "PlayerLists", true),
             FixedAction::DanmakuStyle => (Box::new(ShowDanmakuStyle), DANMAKU_INPUT_CONTEXT, false),
@@ -625,6 +629,15 @@ pub const FIXED: &[FixedShortcut] = &[
         "焦点移到播放侧栏",
         &["ctrl-right", "ctrl-l"],
         FixedScope::PlayerPanes(MovePlayerPane::Right),
+    ),
+    FixedShortcut::new(
+        "从评论移到相关推荐",
+        if cfg!(target_os = "macos") {
+            &["ctrl-right", "cmd-right", "ctrl-l"]
+        } else {
+            &["ctrl-right", "ctrl-l"]
+        },
+        FixedScope::PlayerPanes(MovePlayerPane::Recommendations),
     ),
     FixedShortcut::new(
         "从评论回到播放器",
@@ -1142,6 +1155,29 @@ mod tests {
         assert!(can_seek.depth_of(&stack).is_none());
         stack.push(context("PopoverContent"));
         assert!(can_style.depth_of(&stack).is_none());
+    }
+
+    #[test]
+    fn comment_recommendations_override_sidebar_focus_only_in_player_comments() {
+        let pane = |direction| {
+            FIXED.iter().find(|fixed| matches!(fixed.scope, FixedScope::PlayerPanes(target) if target == direction)).unwrap()
+        };
+        let predicate = |fixed: &FixedShortcut| {
+            let (_, context, protect_input) = fixed.binding().unwrap();
+            context_predicate(context, protect_input)
+        };
+        let recommendations = pane(MovePlayerPane::Recommendations);
+        assert!(recommendations.keys.contains(&"ctrl-right"));
+        assert_eq!(recommendations.keys.contains(&"cmd-right"), cfg!(target_os = "macos"));
+        let jump = predicate(recommendations);
+        let right = predicate(pane(MovePlayerPane::Right));
+        let mut stack = vec![KeyContext::parse("VideoPage").unwrap()];
+        assert!(jump.depth_of(&stack).is_none());
+        stack.push(KeyContext::parse("CommentList PlayerLists").unwrap());
+        assert!(jump.depth_of(&stack).unwrap() > right.depth_of(&stack).unwrap());
+        stack.push(KeyContext::parse("Input").unwrap());
+        assert!(jump.depth_of(&stack).is_none());
+        assert!(jump.depth_of(&[KeyContext::parse("CommentList").unwrap()]).is_none());
     }
 
     #[test]

@@ -251,6 +251,15 @@ impl DetailView {
         }
     }
 
+    pub(crate) fn has_keyboard_danmaku(&self) -> bool {
+        self.danmaku.list.as_ref().is_some_and(|list| {
+            self.danmaku
+                .pages
+                .get(&list.page)
+                .is_some_and(|page| list.keyboard_index(&page.rows).is_some())
+        })
+    }
+
     pub(crate) fn keyboard_danmaku_action(
         &mut self,
         command: SidebarCommand,
@@ -439,6 +448,7 @@ impl DetailView {
             let rows = rows.clone();
             let count = rows.len();
             let list_scroll = &list.sidebar_scroll;
+            let hints = self.list_hints.clone();
             let list = uniform_list(("danmaku-rows", page), count, move |range, _, cx| {
                 let quick = weak.upgrade().and_then(|view| view.read(cx).danmaku.quick.as_ref());
                 rows[range]
@@ -471,6 +481,8 @@ impl DetailView {
                                 row.border_1()
                                     .border_color(rgb(palette.accent))
                                     .bg(rgb(palette.accent).opacity(0.12))
+                                    .relative()
+                                    .children(crate::guide::sidebar_open_cap(&hints, cx))
                             })
                             .child(
                                 div()

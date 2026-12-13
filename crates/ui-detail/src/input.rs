@@ -229,13 +229,6 @@ pub(super) enum HeldKey {
 }
 
 impl DetailView {
-    pub fn set_shortcut_hints(&mut self, hints: ui_kit::ui::keycaps::ShortcutHints, cx: &mut Context<Self>) {
-        if !self.shortcut_hints.is_empty() || !hints.is_empty() {
-            self.shortcut_hints = hints;
-            cx.notify();
-        }
-    }
-
     pub(super) fn capture_space_down(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
@@ -621,6 +614,14 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if *direction == MovePlayerPane::Recommendations {
+            if let Some(row) = self.comment_recommendation_target(window, cx) {
+                self.focus_sidebar_row(row, window, cx);
+            } else {
+                cx.propagate();
+            }
+            return;
+        }
         if let Some(target) = self
             .keyboard_pane(window, cx)
             .and_then(|pane| pane.neighbor(*direction))
@@ -632,12 +633,33 @@ impl DetailView {
         }
     }
 
+    fn comment_recommendation_target(
+        &self,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> Option<super::SidebarRow> {
+        if !self
+            .visible_keyboard_comments(window, cx)?
+            .read(cx)
+            .keyboard_focus()
+            .is_focused(window)
+            || !self.sidebar_available(window)
+            || !self.has_sidebar_column(cx)
+        {
+            return None;
+        }
+        Some(super::SidebarRow::Related(self.related_cards().first()?.bvid.clone()))
+    }
+
     pub fn can_move_keyboard_pane(
         &self,
         direction: MovePlayerPane,
         window: &Window,
         cx: &gpui_kit::App,
     ) -> bool {
+        if direction == MovePlayerPane::Recommendations {
+            return self.comment_recommendation_target(window, cx).is_some();
+        }
         self.keyboard_pane(window, cx)
             .and_then(|pane| pane.neighbor(direction))
             .is_some_and(|pane| self.keyboard_pane_available(pane, window, cx))

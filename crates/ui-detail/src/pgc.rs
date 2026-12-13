@@ -675,7 +675,8 @@ impl DetailView {
         let direction = season.queue.order();
         let len = section.episodes.len();
         let popup = matches!(layout, EpisodeListLayout::Popover(_));
-        let rows = uniform_list("season-episode-list", len, move |range, _, _| {
+        let hints = self.list_hints.clone();
+        let rows = uniform_list("season-episode-list", len, move |range, _, cx| {
             range
                 .map(|position| {
                     let index = playback_position(position, len, direction);
@@ -765,6 +766,8 @@ impl DetailView {
                                 .line_clamp(2)
                                 .child(item.title.clone()),
                         );
+                    let row = row
+                        .when(focused, |row| row.children(crate::guide::sidebar_open_cap(&hints, cx)));
                     div().w_full().pb(px(SEASON_ROW_GAP)).child(row)
                 })
                 .collect()

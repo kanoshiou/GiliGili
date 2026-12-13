@@ -34,6 +34,7 @@ use ui_core::{
     feed::platform_blocks,
     preferences::feed::{Filters, Scope},
     snapshot::Load,
+    shortcuts::Shortcut,
 };
 use ui_kit::ui::{
     self,
@@ -314,7 +315,12 @@ impl DetailView {
             .label("详情")
             .accessibility_label(if details_open { "收起详情" } else { "详情" })
             .aria_expanded(details_open)
-            .child(details_chevron(details_open))
+            .child(self.shortcut_hints.icon(
+                Shortcut::VideoDetails,
+                details_chevron(details_open),
+                14.,
+                cx,
+            ))
             .track_focus(&action_buttons.details)
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.toggle_video_details(PanelOrigin::new(site), window, cx);
@@ -424,24 +430,29 @@ impl DetailView {
                         .items_center()
                         .gap_2()
                         .child(
-                            div()
-                                .size(px(28.))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .overflow_hidden()
-                                .bg(self.palette.subtle_fill())
-                                .child(
-                                    if let Some(url) = &video.owner_avatar
-                                        && !self.starting_video(cx)
-                                    {
-                                        ui::avatar(Some(url)).into_any_element()
-                                    } else {
-                                        video_icon("user", 18.).into_any_element()
-                                    },
-                                ),
+                            self.shortcut_hints.icon(
+                                Shortcut::OwnerProfile,
+                                div()
+                                    .size(px(28.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .bg(self.palette.subtle_fill())
+                                    .child(
+                                        if let Some(url) = &video.owner_avatar
+                                            && !self.starting_video(cx)
+                                        {
+                                            ui::avatar(Some(url)).into_any_element()
+                                        } else {
+                                            video_icon("user", 18.).into_any_element()
+                                        },
+                                    ),
+                                28.,
+                                cx,
+                            ),
                         )
                         .child(
                             div()
@@ -493,13 +504,9 @@ impl DetailView {
             }))
         });
         (owner.is_some() || follow.is_some()).then(|| {
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap_1()
-                .children(owner)
-                .children(follow)
+            div().flex().min_w_0().items_center().gap_1().children(owner).children(
+                follow.map(|button| self.shortcut_hints.beside(Shortcut::ToggleOwnerFollow, button, cx)),
+            )
         })
     }
 

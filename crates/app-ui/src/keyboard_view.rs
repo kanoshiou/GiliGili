@@ -187,17 +187,17 @@ impl MainView {
     }
 
     pub(crate) fn application_shortcut_available(&self, action: Shortcut, cx: &Context<Self>) -> bool {
-            if let Some(position) = action.primary_position() {
-                return position.destination(&self.settings.navigation).is_some();
-            }
-            match action {
-                Shortcut::Back => self.history.route_at_offset(-1).is_some(),
-                Shortcut::Forward => self.history.route_at_offset(1).is_some(),
-                Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
-                Shortcut::RefreshPage => self.page_can_refresh(cx),
-                _ => true,
-            }
+        if let Some(position) = action.primary_position() {
+            return position.destination(&self.settings.navigation).is_some();
         }
+        match action {
+            Shortcut::Back => self.history.route_at_offset(-1).is_some(),
+            Shortcut::Forward => self.history.route_at_offset(1).is_some(),
+            Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
+            Shortcut::RefreshPage => self.page_can_refresh(cx),
+            _ => true,
+        }
+    }
 
     pub(crate) fn open_shortcut_help(&self, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
@@ -208,7 +208,7 @@ impl MainView {
         let route = self.history.current();
         let comment_replies = shortcuts::has_context(window, COMMENT_REPLIES_CONTEXT);
         let in_player = |action| self.player_shortcut_available(action, window, cx);
-        let fixed_available = |scope| match scope {
+        let fixed_available = |fixed: &shortcuts::FixedShortcut| match fixed.scope {
             FixedScope::System => false,
             FixedScope::Settings => shortcuts::has_context(window, "Settings"),
             FixedScope::Tabs(TabCommand::Position(index)) => index < tabs,
@@ -222,30 +222,26 @@ impl MainView {
                 _ => false,
             },
             FixedScope::Playback => in_player(Shortcut::SeekForward),
-            FixedScope::PlayerPanes(direction) => match route {
+            FixedScope::PlayerPanes(_)
+            | FixedScope::PanePlayback
+            | FixedScope::SidebarSections(_)
+            | FixedScope::Sidebar => match route {
                 Route::Detail { view, .. } => {
-                    view.read(cx).can_move_keyboard_pane(direction, window, cx)
+                    view.read(cx).list_shortcut_available(fixed.action, window, cx)
                 }
-                _ => false,
-            },
-            FixedScope::PanePlayback => match route {
-                Route::Detail { view, .. } => view.read(cx).can_seek_from_list(window, cx),
                 _ => false,
             },
             FixedScope::DanmakuInput => {
                 matches!(route, Route::Detail { .. }) && in_player(Shortcut::ComposeDanmaku)
             }
-            FixedScope::SidebarSections(section) => match route {
+            FixedScope::Comments | FixedScope::CommentReplies => match route {
                 Route::Detail { view, .. } => {
-                    view.read(cx).can_jump_sidebar_section(section, window, cx)
+                    view.read(cx).list_shortcut_available(fixed.action, window, cx)
                 }
-                _ => false,
+                _ if matches!(fixed.scope, FixedScope::CommentReplies) => comment_replies,
+                _ => shortcuts::has_context(window, "CommentList"),
             },
-            FixedScope::Sidebar => shortcuts::has_context(window, "RightSidebar"),
-            FixedScope::Comments | FixedScope::CommentInput => {
-                shortcuts::has_context(window, "CommentList")
-            }
-            FixedScope::CommentReplies => comment_replies,
+            FixedScope::CommentInput => shortcuts::has_context(window, "CommentList"),
         };
         let bindings = &self.settings.shortcuts;
         let configured = |(action, label, defaults): ShortcutSpec| {
@@ -282,7 +278,7 @@ impl MainView {
         }
         let mut panes = Vec::new();
         let mut page = Vec::new();
-        for fixed in FIXED.iter().filter(|fixed| fixed_available(fixed.scope)) {
+        for fixed in FIXED.iter().filter(|fixed| fixed_available(fixed)) {
             let rows = match fixed.scope {
                 FixedScope::PlayerPage
                 | FixedScope::PlayerPanes(_)
@@ -305,6 +301,10 @@ impl MainView {
                 .collect(),
         );
 
+        let guide_tip = bindings
+            .label(Shortcut::Help, os)
+            .map(|key| format!("按住修饰键查看对应组合键，长按 {key} 查看按钮快捷键。"))
+            .unwrap_or_else(|| "按住修饰键查看对应组合键。".to_owned());
         let palette = self.palette(window);
         let scroll = ScrollHandle::new();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -320,6 +320,7 @@ impl MainView {
                 .max_h((viewport.height - px(156.)).clamp(px(108.), px(570.)))
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
+                .child(div().text_sm().text_color(rgb(palette.muted)).child(guide_tip.clone()))
                 .children(groups.iter().map(|(heading, rows)| {
                     div()
                         .flex()

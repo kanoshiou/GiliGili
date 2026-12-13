@@ -29,7 +29,7 @@ mod titlebar;
 
 pub(crate) use theater::TheaterView;
 pub(crate) use titlebar::TOP_HEIGHT;
-pub(crate) use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab};
+pub(crate) use ui_kit::ui::toolbar::{ToolbarButton, ToolbarTab};
 
 use super::{Destination, PrimaryNavigationPosition};
 use crate::{
@@ -505,8 +505,13 @@ impl MainView {
         };
         let (icon, trailing) = match hint {
             Some(key) if bottom || compact_badge => (
-                div().size(icon_size).flex().items_center().justify_center()
-                    .child(ui::keycaps::hint_cap(key, scale, cx)).into_any_element(),
+                div()
+                    .size(icon_size)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::keycaps::hint_cap(key, scale, cx))
+                    .into_any_element(),
                 None,
             ),
             key => (icon, key),
@@ -520,16 +525,9 @@ impl MainView {
             scale,
             palette,
         )
-        .when_some(
-            position,
-            |button, position| {
-                button.tooltip_with_action(
-                    destination.label(),
-                    &NavigatePrimary(position),
-                    Some("Global"),
-                )
-            },
-        )
+        .when_some(position, |button, position| {
+            button.tooltip_with_action(destination.label(), &NavigatePrimary(position), Some("Global"))
+        })
         .when(me, |button| button.tooltip(label.clone()))
         .accessibility_label(label)
         .on_click(
@@ -559,7 +557,13 @@ impl MainView {
             .when(!bottom, |item| item.w_full().flex_none())
             .child(button)
             .children(trailing.map(|key| {
-                div().absolute().right(px(10. * scale)).top_0().h_full().flex().items_center()
+                div()
+                    .absolute()
+                    .right(px(10. * scale))
+                    .top_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .child(ui::keycaps::hint_cap(key, scale, cx))
             }))
             .children((selected && bottom).then(|| bottom_marker(scale, palette)))

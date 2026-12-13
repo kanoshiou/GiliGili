@@ -15,7 +15,7 @@ use gpui_kit::{
 use media_core::playback::{Phase, Status};
 
 use ui_core::services::CurrentSettings;
-use ui_core::shortcuts::{Shortcut, display_key, player_shortcuts};
+use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{
     player::{
         self,
@@ -721,27 +721,27 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Button {
         let label = label.into();
-        vod::hinted_icon_control(id, icon, label.clone(), shortcut.and_then(|action| self.shortcut_hints.get(action)), cx).when(
-            self.control_menu.active().is_none(),
-            |button| {
-                if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {
-                    button.tooltip(format!("{label}  [{key}]"))
-                } else {
-                    button.tooltip(label)
-                }
-            },
+        vod::hinted_icon_control(
+            id,
+            icon,
+            label.clone(),
+            shortcut.and_then(|action| self.shortcut_hints.get(action)),
+            cx,
         )
+        .when(self.control_menu.active().is_none(), |button| {
+            if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {
+                button.tooltip(format!("{label}  [{key}]"))
+            } else {
+                button.tooltip(label)
+            }
+        })
     }
 
     pub(super) fn shortcut_label(&self, shortcut: Shortcut, cx: &Context<Self>) -> Option<String> {
-        let defaults = player_shortcuts().find(|(id, _, _)| *id == shortcut)?.2;
-        let key = cx
-            .global::<CurrentSettings>()
+        cx.global::<CurrentSettings>()
             .0
             .shortcuts
-            .keys(shortcut, defaults)
-            .next()?;
-        Some(display_key(key, cx.platform_info().os))
+            .label(shortcut, cx.platform_info().os)
     }
 
     pub(super) fn control_popover(

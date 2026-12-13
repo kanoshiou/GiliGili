@@ -64,6 +64,7 @@ pub struct Editor<'a> {
     pub busy: bool,
     pub prefix: Option<AnyElement>,
     pub preview: Option<AnyElement>,
+    pub shortcut_hint: Option<gpui_kit::SharedString>,
     pub palette: Palette,
 }
 
@@ -153,7 +154,18 @@ impl Editor<'_> {
                         white().opacity(0.)
                     })
                     .child(input)
-                    .children(self.preview),
+                    .children(self.preview)
+                    .when_some(
+                        self.shortcut_hint.filter(|_| self.unavailable.is_none() && !focused),
+                        |field, key| {
+                            field.relative().child(
+                                div()
+                                    .absolute()
+                                    .right_1()
+                                    .child(crate::ui::keycaps::hint_cap(key, 1., cx)),
+                            )
+                        },
+                    ),
             )
             .child(button)
     }

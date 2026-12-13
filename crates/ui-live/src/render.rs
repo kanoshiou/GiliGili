@@ -39,8 +39,7 @@ use ui_kit::ui::{
 };
 
 use super::{
-    AvailableStreams, CdnChoice, LiveView, Panel, Phase, State, ToolPage,
-    presentation::CONTROLS_HEIGHT,
+    AvailableStreams, CdnChoice, LiveView, Panel, Phase, State, ToolPage, presentation::CONTROLS_HEIGHT,
 };
 
 const STACKED_CHROME_SPACE: f32 = 104.;
@@ -488,12 +487,11 @@ impl LiveView {
                 })),
             )
             .child(
-                self.live_icon("refresh-live", "refresh", "刷新直播", None, cx).on_click(cx.listener(
-                    |view, event, window, cx| {
+                self.live_icon("refresh-live", "refresh", "刷新直播", None, cx)
+                    .on_click(cx.listener(|view, event, window, cx| {
                         focus_after_pointer(event, &view.focus, window, cx);
                         view.load(window, cx);
-                    },
-                )),
+                    })),
             )
             .when(self.audio_only, |group| {
                 group.child(
@@ -870,8 +868,14 @@ impl LiveView {
                 palette,
             },
             |id, icon, label| {
-                player::vod::hinted_icon_control(id, icon, label.clone(), self.shortcut_hints.get(Shortcut::Mute), cx)
-                    .when(self.control_menu.active().is_none(), |trigger| trigger.tooltip(label))
+                player::vod::hinted_icon_control(
+                    id,
+                    icon,
+                    label.clone(),
+                    self.shortcut_hints.get(Shortcut::Mute),
+                    cx,
+                )
+                .when(self.control_menu.active().is_none(), |trigger| trigger.tooltip(label))
             },
             Self::on_volume_action,
             cx,

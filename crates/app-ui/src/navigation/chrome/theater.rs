@@ -57,14 +57,20 @@ fn departing_view<T: PartialEq>(current: &mut Option<T>, next: Option<T>) -> Opt
     }
 }
 
-pub(super) fn pin_button(view: &TheaterView, palette: Palette, cx: &Context<MainView>) -> ToolbarButton {
+pub(super) fn pin_button(
+    view: &TheaterView,
+    hint: Option<SharedString>,
+    palette: Palette,
+    cx: &Context<MainView>,
+) -> ToolbarButton {
     let pinned = view.pinned(cx);
     ToolbarButton::icon(
-        ui::toolbar::icon_button(
+        ui::toolbar::hinted_icon_button(
             "theater-pin",
             IconName::Pin,
             if pinned { "取消置顶" } else { "置顶窗口" },
-            TOOLBAR_BUTTON,
+            hint,
+            cx,
         )
         .custom(ui::browse::ghost_colors(
             if pinned { palette.accent } else { palette.muted },
@@ -87,6 +93,7 @@ pub(super) fn pin_button(view: &TheaterView, palette: Palette, cx: &Context<Main
 
 pub(super) fn live_chat_button(
     live: &Entity<LiveView>,
+    hint: Option<SharedString>,
     palette: Palette,
     window: &Window,
     cx: &Context<MainView>,
@@ -100,18 +107,24 @@ pub(super) fn live_chat_button(
     };
     let entity = live.downgrade();
     ToolbarButton::icon(
-        ui::toolbar::icon_button("theater-live-chat", IconName::MessagesSquare, label, TOOLBAR_BUTTON)
-            .custom(ui::browse::ghost_colors(
-                if open { palette.accent } else { palette.muted },
-                palette,
-                cx,
-            ))
-            .when(open, |button| button.bg(rgb(palette.accent).opacity(0.14)))
-            .aria_expanded(open)
-            .disabled(state.is_none())
-            .on_click(move |_, window, cx| {
-                let _ = entity.update(cx, |view, cx| view.toggle_expanded_chat(window, cx));
-            }),
+        ui::toolbar::hinted_icon_button(
+            "theater-live-chat",
+            IconName::MessagesSquare,
+            label,
+            hint.filter(|_| state.is_some()),
+            cx,
+        )
+        .custom(ui::browse::ghost_colors(
+            if open { palette.accent } else { palette.muted },
+            palette,
+            cx,
+        ))
+        .when(open, |button| button.bg(rgb(palette.accent).opacity(0.14)))
+        .aria_expanded(open)
+        .disabled(state.is_none())
+        .on_click(move |_, window, cx| {
+            let _ = entity.update(cx, |view, cx| view.toggle_expanded_chat(window, cx));
+        }),
     )
 }
 

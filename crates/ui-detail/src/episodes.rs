@@ -1382,13 +1382,55 @@ impl DetailView {
         )
     }
 
-    pub fn can_jump_sidebar_section(
+    pub(super) fn sidebar_open_label(&self, cx: &gpui_kit::App) -> &'static str {
+        let tabs = self.sidebar_tabs(self.has_sidebar_column(cx));
+        match tabs.selected {
+            Some(SidebarTab::Danmaku) => "定位弹幕",
+            None if tabs.collapsible => "展开弹幕",
+            _ => "播放",
+        }
+    }
+
+    pub(super) fn sidebar_command_available(
+        &self,
+        command: SidebarCommand,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        if let SidebarCommand::JumpTo(section) = command {
+            return self.can_jump_sidebar_section(section, window, cx);
+        }
+        if !self.episodes_focus.is_focused(window) || ui::player::input::editing_input(window) {
+            return false;
+        }
+        let in_column = self.has_sidebar_column(cx);
+        let tabs = self.sidebar_tabs(in_column);
+        if matches!(command, SidebarCommand::PreviousTab | SidebarCommand::NextTab) {
+            return tabs.items.len() > 1 && tabs.selected.is_some();
+        }
+        if tabs.selected == Some(SidebarTab::Danmaku) {
+            return command != SidebarCommand::Enqueue && self.has_keyboard_danmaku();
+        }
+        if tabs.collapsible && tabs.selected.is_none() {
+            return command == SidebarCommand::Open;
+        }
+        let row = self.keyboard_sidebar_row(in_column, window);
+        if command == SidebarCommand::Enqueue {
+            return matches!(row, Some(SidebarRow::Related(_))) && self.current_episode_list().is_some();
+        }
+        row.is_some()
+    }
+
+    fn can_jump_sidebar_section(
         &self,
         section: SidebarSection,
         window: &Window,
         cx: &gpui_kit::App,
     ) -> bool {
-        self.sidebar_section_target(section, window, cx).is_some()
+        let Some(target) = self.sidebar_section_target(section, window, cx) else {
+            return false;
+        };
+        self.keyboard_sidebar_row(self.has_sidebar_column(cx), window).as_ref() != Some(&target)
     }
 
     fn sidebar_section_target(
@@ -1512,6 +1554,21 @@ impl DetailView {
             }))
     }
 
+    pub(super) fn focus_sidebar_row(
+        &mut self,
+        row: SidebarRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(row, SidebarRow::Related(_)) && self.sidebar_tab == Some(SidebarTab::Danmaku) {
+            self.select_sidebar_tab(None, cx);
+        }
+        self.sidebar_cursor = Some(row);
+        window.focus(&self.episodes_focus, cx);
+        self.reveal_keyboard_sidebar_row(window, cx);
+        cx.notify();
+    }
+
     fn keyboard_sidebar_action(
         &mut self,
         command: SidebarCommand,
@@ -1523,10 +1580,7 @@ impl DetailView {
                 cx.propagate();
                 return;
             };
-            self.sidebar_cursor = Some(row);
-            window.focus(&self.episodes_focus, cx);
-            self.reveal_keyboard_sidebar_row(window, cx);
-            cx.notify();
+            self.focus_sidebar_row(row, window, cx);
             return;
         }
         if !self.episodes_focus.is_focused(window) || ui::player::input::editing_input(window) {
@@ -1765,24 +1819,30 @@ impl DetailView {
             .flex_col()
             .gap_2()
             .when(!tabs.items.is_empty(), |panel| {
-                panel.child(ui::player::sidebar_tabs(self.palette).children(
-                    tabs.items.into_iter().enumerate().map(|(index, (tab, title))| {
-                        ui::chip(
-                            ("player-sidebar-tab", index),
-                            title,
-                            Some(tab) == selected,
-                            self.palette,
-                        )
-                        .when(keyboard_focus && Some(tab) == selected, |chip| {
-                            chip.bg(self.palette.accent_fill(0.22))
+                panel.child(
+                    ui::player::sidebar_tabs(self.palette)
+                        .relative()
+                        .children(self.sidebar_heading_hint(cx))
+                        .when(collapsible && selected.is_none(), |tabs| {
+                            tabs.children(crate::guide::sidebar_open_cap(&self.list_hints, cx))
                         })
-                        .when(collapsible, |chip| chip.aria_expanded(Some(tab) == selected))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let tabs = view.sidebar_tabs(view.has_sidebar_column(cx));
-                            view.select_sidebar_tab(tabs.selection_after_click(tab), cx);
-                        }))
-                    }),
-                ))
+                        .children(tabs.items.into_iter().enumerate().map(|(index, (tab, title))| {
+                            ui::chip(
+                                ("player-sidebar-tab", index),
+                                title,
+                                Some(tab) == selected,
+                                self.palette,
+                            )
+                            .when(keyboard_focus && Some(tab) == selected, |chip| {
+                                chip.bg(self.palette.accent_fill(0.22))
+                            })
+                            .when(collapsible, |chip| chip.aria_expanded(Some(tab) == selected))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let tabs = view.sidebar_tabs(view.has_sidebar_column(cx));
+                                view.select_sidebar_tab(tabs.selection_after_click(tab), cx);
+                            }))
+                        })),
+                )
             })
             .children(match selected {
                 Some(SidebarTab::Episodes(source)) => self.episode_queue.list(source).map(|list| {
@@ -2000,10 +2060,17 @@ impl DetailView {
                             } else {
                                 ui_core::shortcuts::Shortcut::NextEpisode
                             };
-                            let button = sidebar_tool_button(id, icon, label)
-                                .when_some(self.shortcut_label(shortcut, cx), |button, key| {
-                                    button.tooltip(format!("{label}  [{key}]"))
-                                });
+                            let button = match target.and_then(|_| self.shortcut_hints.get(shortcut)) {
+                                Some(key) => ui_kit::ui::player::sidebar_tool_control(
+                                    id,
+                                    ui_kit::ui::keycaps::hint_cap(key, 1., cx),
+                                    label,
+                                ),
+                                None => sidebar_tool_button(id, icon, label),
+                            }
+                            .when_some(self.shortcut_label(shortcut, cx), |button, key| {
+                                button.tooltip(format!("{label}  [{key}]"))
+                            });
                             match target {
                                 Some(target) => {
                                     button.on_click(cx.listener(move |view, _, window, cx| {
@@ -2162,6 +2229,9 @@ impl DetailView {
                             .w_full()
                             .pb(px(EPISODE_ROW_GAP))
                             .child(button)
+                            .when(focused == Some(index), |row| {
+                                row.children(crate::guide::sidebar_open_cap(&view.list_hints, cx))
+                            })
                             .children((selected == Some(index)).then(|| {
                                 div()
                                     .absolute()

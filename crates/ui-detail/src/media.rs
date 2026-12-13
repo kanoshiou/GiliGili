@@ -769,14 +769,18 @@ impl DetailView {
             }
         });
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        Some(self.control_popover(
+        let menu = self.control_popover(
             "player-quality",
             ControlPanel::Quality,
             trigger,
             width.min(168. * scale),
             self.stream_options(cx),
             cx,
-        ))
+        );
+        Some(
+            self.shortcut_hints
+                .beside(ui_core::shortcuts::Shortcut::Quality, menu, cx),
+        )
     }
 
     pub(super) fn stream_options(&self, cx: &Context<Self>) -> Option<Div> {

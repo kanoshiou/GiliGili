@@ -21,6 +21,7 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::shortcuts::Shortcut;
 use ui_kit::ui::{
     self,
     player::{input::focus_after_pointer, vod},
@@ -406,6 +407,11 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Button {
         let reaction = visual.reaction;
+        let shortcut = match reaction {
+            Reaction::Like => Shortcut::Like,
+            Reaction::Coin => Shortcut::Coin,
+            Reaction::Favorite => Shortcut::Favorite,
+        };
         let label = reaction.label();
         let fullscreen = site == ActionSite::Fullscreen;
         let (ink, accent) = if fullscreen {
@@ -444,11 +450,19 @@ impl DetailView {
                     .hover(hover.blend(accent.opacity(0.12 * tint)))
                     .active(cx.theme().tokens.button_active.blend(accent.opacity(0.12 * tint))),
             )
-            .when(show_tooltip, |button| button.tooltip(tooltip))
+            .when(show_tooltip, |button| match self.shortcut_label(shortcut, cx) {
+                Some(key) => button.tooltip(format!("{tooltip}  [{key}]")),
+                None => button.tooltip(tooltip),
+            })
             .accessibility_label(accessible_label)
             .child(
-                video_icon(reaction.icon(visual.selected), ICON_SIZE)
-                    .transform(visual.effect.transform(reaction, tense)),
+                self.shortcut_hints.icon(
+                    shortcut,
+                    video_icon(reaction.icon(visual.selected), ICON_SIZE)
+                        .transform(visual.effect.transform(reaction, tense)),
+                    ICON_SIZE,
+                    cx,
+                ),
             )
             .when(!compact, |button| button.child(label))
             .when(!compact || !fullscreen, |button| {
