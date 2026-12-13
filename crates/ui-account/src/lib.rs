@@ -75,6 +75,15 @@ impl SavedAccounts {
             .map(|purpose| (purpose, self.selected(purpose)))
     }
 
+    pub fn history_sync_hint(&self) -> Option<String> {
+        let history = self.selected(Purpose::History);
+        match history {
+            Identity::Guest => Some("未选择观看记录账号".into()),
+            _ if history == self.selected(Purpose::Main) => None,
+            Identity::Saved(_) => Some(format!("同步至 {}", self.label(history))),
+        }
+    }
+
     fn scenario_summary(&self) -> String {
         let main = self.selected(Purpose::Main);
         if main == Identity::Guest {
@@ -1060,6 +1069,19 @@ mod tests {
     use ui_core::snapshot::fixtures::Snapshots;
 
     use super::*;
+
+    #[test]
+    fn history_hint_only_names_a_different_account() {
+        let mut saved = SavedAccounts {
+            accounts: vec![],
+            assignments: [Identity::Saved(NonZeroU64::MIN); Purpose::ALL.len()],
+        };
+        assert_eq!(saved.history_sync_hint(), None);
+        saved.assignments[Purpose::History.index()] = Identity::Saved(NonZeroU64::new(2).unwrap());
+        assert_eq!(saved.history_sync_hint().as_deref(), Some("同步至 UID 2"));
+        saved.assignments[Purpose::History.index()] = Identity::Guest;
+        assert_eq!(saved.history_sync_hint().as_deref(), Some("未选择观看记录账号"));
+    }
 
     #[test]
     fn scenario_summary_only_names_overrides() {

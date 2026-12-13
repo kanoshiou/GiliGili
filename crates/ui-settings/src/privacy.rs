@@ -33,23 +33,20 @@ impl SettingsView {
     }
 
     pub(super) fn watch_sync_control(&self, cx: &Context<Self>) -> Div {
-        let target = self.account_view.read(cx).snapshot().ok().and_then(|accounts| {
-            let identity = accounts.selected(Purpose::History);
-            matches!(identity, Identity::Saved(_)).then(|| accounts.label(identity))
-        });
         let watch_sync_enabled = self.settings.watch_sync_enabled();
-        let target =
-            target.map_or_else(|| "未选择观看记录账号".to_owned(), |name| format!("同步至 {name}"));
+        let target = if watch_sync_enabled {
+            match self.account_view.read(cx).snapshot() {
+                Ok(accounts) => accounts.history_sync_hint(),
+                Err(_) => Some("无法读取观看记录账号".into()),
+            }
+        } else {
+            None
+        };
         div()
             .flex()
             .items_center()
             .gap_3()
-            .child(
-                hint(target, cx)
-                    .max_w(rems(14.))
-                    .truncate()
-                    .when(!watch_sync_enabled, |label| label.invisible()),
-            )
+            .children(target.map(|text| hint(text, cx).max_w(rems(14.)).truncate()))
             .child(
                 settings_switch("watch-sync-enabled", WATCH_SYNC, watch_sync_enabled, cx).on_change(
                     cx.listener(|view, &enabled, _, cx| {
