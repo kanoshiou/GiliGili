@@ -1,6 +1,7 @@
 mod audio_add;
 mod diagnostics;
 mod library;
+mod load_file;
 mod renderer;
 mod session;
 mod software;
@@ -671,21 +672,12 @@ fn play_url(
     let split_audio = candidate.audio.as_ref().filter(|_| online && renderer.is_some());
     let mut audio_backups = split_audio.into_iter().flat_map(|audio| &audio.backups);
     let mut audio_add: Option<AudioAdd<'_>> = None;
-    let mut file_options = Vec::new();
-    if let Some(audio) = candidate.audio.as_ref().map(|audio| &audio.primary) {
-        file_options.push(format!("audio-files-append=%{}%{audio}", audio.len()));
-    }
-    if let Some(start) = start {
-        file_options.push(format!("start={}", start.as_secs_f64()));
-    }
-    let file_options = file_options.join(",");
     mute.update(mpv).map_err(stream_error)?;
     if split_audio.is_some() {
         pause.set_startup_hold(mpv, true).map_err(stream_error)?;
     }
     let started = Instant::now();
-    mpv.command("loadfile", &[&candidate.url, "replace", "-1", &file_options])
-        .map_err(stream_error)?;
+    load_file::replace(mpv, candidate, start).map_err(stream_error)?;
     if split_audio.is_none() {
         pause.set_startup_hold(mpv, false).map_err(stream_error)?;
     }
