@@ -128,6 +128,44 @@ impl CardGrid {
         })
     }
 
+    pub fn horizontal_items<V: 'static>(
+        self,
+        count: usize,
+        height: Pixels,
+        cx: &gpui_kit::Context<V>,
+        item: impl Fn(&V, usize, &gpui_kit::Context<V>) -> Option<AnyElement> + 'static,
+    ) -> Div {
+        let owner = cx.weak_entity();
+        let stride = self.width + self.gap;
+        let width = (stride * count as f32 - self.gap).max(0.);
+        let row = self.uniform_rows(usize::from(count > 0), height, px(0.), move |rows, _, cx| {
+            if rows.is_empty() {
+                return Vec::new();
+            }
+            let left = f32::from(rows.viewport.left() - rows.bounds.left()).max(0.);
+            let right = f32::from(rows.viewport.right() - rows.bounds.left());
+            let start = ((left / stride).floor() as usize).saturating_sub(1);
+            let end = ((right / stride).ceil() as usize + 1).min(count);
+            owner
+                .update(cx, |view, cx| {
+                    let row = div()
+                        .flex()
+                        .h(height)
+                        .w_full()
+                        .gap_x(px(self.gap))
+                        .pl(px(start as f32 * stride))
+                        .children((start..end).map(|index| {
+                            item(view, index, cx).unwrap_or_else(|| {
+                                div().w(px(self.width)).flex_none().into_any_element()
+                            })
+                        }));
+                    vec![row.into_any_element()]
+                })
+                .unwrap_or_default()
+        });
+        div().w(px(width)).flex_none().child(row)
+    }
+
     pub fn visible_rows_with_heights(
         self,
         count: usize,

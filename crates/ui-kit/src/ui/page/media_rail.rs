@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Div, FontWeight, ScrollHandle, Stateful,
+    AnyElement, Context, Div, FontWeight, ScrollHandle, Stateful,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable,
@@ -51,6 +51,20 @@ impl<'a> MediaRail<'a> {
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(self.scroll)
+    }
+
+    pub fn items<V: 'static>(
+        &self,
+        cx: &Context<V>,
+        item: impl Fn(&V, usize, f32, &Context<V>) -> Option<AnyElement> + 'static,
+    ) -> Stateful<Div> {
+        let width = self.width();
+        let grid = CardGrid { width, ..self.grid };
+        let height = px(width * 9. / 16. + 48. * self.scale);
+        self.row()
+            .child(grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
+                item(view, index, width, cx)
+            }))
     }
 
     pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
@@ -127,6 +141,52 @@ pub fn media_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rail_builds_visible_cards_and_one_neighbor_on_each_side() {
+        use std::cell::RefCell;
+        use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root, point};
+
+        #[derive(Default)]
+        struct View {
+            scroll: ScrollHandle,
+            built: RefCell<Vec<usize>>,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 2), 1., &self.scroll, 15);
+                div().w(px(650.)).child(rail.items(cx, |view, index, width, _| {
+                    view.built.borrow_mut().push(index);
+                    Some(div().w(px(width)).flex_none().into_any_element())
+                }))
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let mut entity = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let view = cx.new(|_| View::default());
+            entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let entity = entity.unwrap();
+        for (offset, expected) in [(0., 0..4), (-1500., 4..9), (-10000., 11..15)] {
+            cx.update(|_, cx| {
+                entity.update(cx, |view, cx| {
+                    view.built.get_mut().clear();
+                    view.scroll.set_offset(point(px(offset), px(0.)));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let mut built = entity.read(cx).built.borrow().clone();
+                built.sort_unstable();
+                built.dedup();
+                assert_eq!(built, expected.collect::<Vec<_>>());
+            });
+        }
+    }
 
     #[test]
     fn rails_show_a_hint_of_the_next_card_only_when_scrollable() {

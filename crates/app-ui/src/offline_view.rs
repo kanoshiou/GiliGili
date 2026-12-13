@@ -292,7 +292,8 @@ impl MainView {
         let items = entries
             .unwrap_or_default()
             .iter()
-            .filter(|entry| OfflineTab::Cached.includes(entry))
+            .enumerate()
+            .filter_map(|(index, entry)| OfflineTab::Cached.includes(entry).then_some(index))
             .take(page::MediaRail::LIMIT)
             .collect::<Vec<_>>();
         let rail = page::MediaRail::new(width, &self.settings, scroll, items.len());
@@ -318,7 +319,10 @@ impl MainView {
         let scale = self.settings.scale();
         let compact = items.len() <= 2 && width / scale >= 640.;
         let card_width = (width - rail.gap()) / 2.;
-        section.child(rail.row().children(items.into_iter().enumerate().map(|(index, entry)| {
+        let count = items.len();
+        let render = move |_: &Self, index: usize, width: f32, cx: &Context<Self>| {
+            let queue = downloads.read(cx);
+            let entry = queue.entries().ok()?.get(*items.get(index)?)?;
             let key = entry.key();
             let (duration, progress) = cache_progress(entry);
             let cover = page::thumbnail(
@@ -367,37 +371,48 @@ impl MainView {
                             .child(ui::caption(palette).text_xs().child(subtitle)),
                     )
             } else {
-                page::media_card(("offline", index), title, subtitle, cover, rail.width(), palette)
+                page::media_card(("offline", index), title, subtitle, cover, width, palette)
             };
-            card.when(available, |card| {
-                card.role(Role::Link)
-                    .aria_label(title.to_owned())
-                    .focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .hover(move |card| card.text_color(rgb(palette.accent)))
-                    .focus_visible(move |card| card.bg(palette.hover_fill()))
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        let queue = downloads::global(cx);
-                        let queue = queue.read(cx);
-                        let Some(entry) = queue.get(&key) else { return };
-                        let group = group_key(entry);
-                        let mut episodes = queue
-                            .entries()
-                            .unwrap_or_default()
-                            .iter()
-                            .filter(|item| {
-                                OfflineTab::Cached.includes(item)
-                                    && item.options.kind() == key.kind
-                                    && group_key(item) == group
-                            })
-                            .collect::<Vec<_>>();
-                        episodes.sort_by_key(|entry| episode_order(entry));
-                        let playlist = episodes.into_iter().map(Entry::key).collect();
-                        view.open_cached(key.clone(), playlist, window, cx);
-                    }))
-            })
-        })))
+            Some(
+                card.when(available, |card| {
+                    card.role(Role::Link)
+                        .aria_label(title.to_owned())
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .hover(move |card| card.text_color(rgb(palette.accent)))
+                        .focus_visible(move |card| card.bg(palette.hover_fill()))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            let queue = downloads::global(cx);
+                            let queue = queue.read(cx);
+                            let Some(entry) = queue.get(&key) else { return };
+                            let group = group_key(entry);
+                            let mut episodes = queue
+                                .entries()
+                                .unwrap_or_default()
+                                .iter()
+                                .filter(|item| {
+                                    OfflineTab::Cached.includes(item)
+                                        && item.options.kind() == key.kind
+                                        && group_key(item) == group
+                                })
+                                .collect::<Vec<_>>();
+                            episodes.sort_by_key(|entry| episode_order(entry));
+                            let playlist = episodes.into_iter().map(Entry::key).collect();
+                            view.open_cached(key.clone(), playlist, window, cx);
+                        }))
+                })
+                .into_any_element(),
+            )
+        };
+        if compact {
+            section.child(
+                rail.row()
+                    .children((0..count).filter_map(|index| render(self, index, card_width, cx))),
+            )
+        } else {
+            section.child(rail.items(cx, render))
+        }
     }
 
     pub fn offline_page(

@@ -186,8 +186,8 @@ impl MainView {
                         .child(header)
                         .child(media.history.clone())
                         .child(media.later.clone())
-                        .child(self.offline_preview(&media.offline, body_width, palette, cx))
-                        .children(activity),
+                        .children(activity)
+                        .child(self.offline_preview(&media.offline, body_width, palette, cx)),
                 ),
         )
         .into_any_element()
