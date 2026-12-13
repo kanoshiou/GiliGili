@@ -443,6 +443,40 @@ mod tests {
     }
 
     #[test]
+    fn weekly_snapshots_survive_reopening_and_isolate_issues_and_readers() {
+        use app_core::{
+            feed::Page,
+            snapshots::{weekly, weekly_issues},
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILENAME);
+        let clock = Clock::default();
+        let uid = NonZeroU64::MIN;
+        let issue = weekly(20, Some(uid));
+        let page = Page { cards: Vec::new(), next: None };
+        {
+            let store = clock.open(&path, MAX_BYTES);
+            let revision = store.revision();
+            assert_eq!(issue.write_at(&store, revision, &page), SnapshotWrite::Updated);
+            weekly_issues(Some(uid)).write_at(&store, revision, &Vec::new());
+        }
+        let store = clock.open(&path, MAX_BYTES);
+        assert_eq!(issue.read(&store), SnapshotLookup::Fresh(page.clone()));
+        assert_eq!(weekly(19, Some(uid)).read(&store), SnapshotLookup::Miss);
+        assert_eq!(weekly(20, None).read(&store), SnapshotLookup::Miss);
+        assert_eq!(weekly(20, NonZeroU64::new(2)).read(&store), SnapshotLookup::Miss);
+        assert_eq!(weekly_issues(None).read(&store), SnapshotLookup::Miss);
+        clock.advance(Duration::from_hours(24));
+        assert_eq!(issue.read(&store), SnapshotLookup::Stale(page.clone()));
+        let revision = store.revision();
+        store.remove_account(uid);
+        assert_eq!(issue.read(&store), SnapshotLookup::Miss);
+        assert_eq!(weekly_issues(Some(uid)).read(&store), SnapshotLookup::Miss);
+        assert_eq!(issue.write_at(&store, revision, &page), SnapshotWrite::Skipped);
+    }
+
+    #[test]
     fn equal_content_refreshes_freshness_without_rewriting_the_payload() {
         let directory = tempfile::tempdir().unwrap();
         let store = Clock::default();

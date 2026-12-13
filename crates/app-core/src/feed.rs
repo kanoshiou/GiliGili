@@ -247,9 +247,9 @@ pub trait Feeds {
         cookie: Option<&HeaderValue>,
     ) -> Result<Vec<Card>, RequestError>;
 
-    fn weekly_issues(&self) -> Result<Vec<WeeklyIssue>, RequestError>;
+    fn weekly_issues(&self, cookie: Option<&HeaderValue>) -> Result<Vec<WeeklyIssue>, RequestError>;
 
-    fn weekly(&self, number: u32) -> Result<Vec<Card>, RequestError>;
+    fn weekly(&self, number: u32, cookie: Option<&HeaderValue>) -> Result<Vec<Card>, RequestError>;
 
     fn related_cards(&self, bvid: &Bvid) -> Result<Vec<Card>, RequestError>;
 }

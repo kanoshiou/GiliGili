@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, num::NonZeroU64, time::Duration};
+use std::{borrow::Cow, marker::PhantomData, num::NonZeroU64, time::Duration};
 
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -190,9 +190,24 @@ impl SnapshotStore for NoSnapshots {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum SnapshotKey {
+    Fixed(&'static str),
+    Weekly(u32),
+}
+
+impl SnapshotKey {
+    fn name(self) -> Cow<'static, str> {
+        match self {
+            Self::Fixed(key) => Cow::Borrowed(key),
+            Self::Weekly(number) => Cow::Owned(format!("weekly-{number}")),
+        }
+    }
+}
+
 pub struct Snapshot<T> {
     scope: SnapshotScope,
-    key: &'static str,
+    key: SnapshotKey,
     schema_version: u32,
     policy: SnapshotPolicy,
     value: PhantomData<fn() -> T>,
@@ -214,7 +229,7 @@ impl<T> Snapshot<T> {
     ) -> Self {
         Self {
             scope,
-            key,
+            key: SnapshotKey::Fixed(key),
             schema_version,
             policy,
             value: PhantomData,
@@ -228,13 +243,20 @@ impl<T> Snapshot<T> {
 
 impl<T: DeserializeOwned> Snapshot<T> {
     pub fn read(self, store: &dyn SnapshotStore) -> SnapshotLookup<T> {
-        read_json(store, self.scope, self.key, self.schema_version, self.policy)
+        read_json(store, self.scope, &self.key.name(), self.schema_version, self.policy)
     }
 }
 
 impl<T: Serialize> Snapshot<T> {
     pub fn write(self, store: &dyn SnapshotStore, value: &T) -> SnapshotWrite {
-        write_json(store, self.scope, self.key, self.schema_version, value, self.policy.max_stale)
+        write_json(
+            store,
+            self.scope,
+            &self.key.name(),
+            self.schema_version,
+            value,
+            self.policy.max_stale,
+        )
     }
 
     pub fn write_at(self, store: &dyn SnapshotStore, revision: u64, value: &T) -> SnapshotWrite {
@@ -242,7 +264,7 @@ impl<T: Serialize> Snapshot<T> {
             store.write_at(
                 revision,
                 self.scope,
-                self.key,
+                &self.key.name(),
                 self.schema_version,
                 &bytes,
                 self.policy.max_stale,
@@ -269,10 +291,31 @@ pub const fn featured(kind: BrowseKind) -> Snapshot<CardPage> {
 }
 
 pub const SCHEDULE: Snapshot<Vec<AirDay>> = Snapshot::public("anime-schedule", 1, DIRECTORY);
-pub const WEEKLY_ISSUES: Snapshot<Vec<WeeklyIssue>> =
-    Snapshot::public("weekly-issues", 2, SnapshotPolicy::new(Duration::from_hours(2), WEEK));
 pub const LIVE_AREAS: Snapshot<Vec<LiveArea>> =
     Snapshot::public("live-areas", 1, SnapshotPolicy::new(Duration::from_hours(6), WEEK));
+
+fn reader_scope(uid: Option<NonZeroU64>) -> SnapshotScope {
+    uid.map_or(SnapshotScope::Public, SnapshotScope::Account)
+}
+
+pub fn weekly_issues(uid: Option<NonZeroU64>) -> Snapshot<Vec<WeeklyIssue>> {
+    Snapshot::new(
+        reader_scope(uid),
+        "weekly-issues",
+        2,
+        SnapshotPolicy::new(Duration::from_hours(2), WEEK),
+    )
+}
+
+pub fn weekly(number: u32, uid: Option<NonZeroU64>) -> Snapshot<FeedPage> {
+    Snapshot {
+        scope: reader_scope(uid),
+        key: SnapshotKey::Weekly(number),
+        schema_version: 1,
+        policy: SnapshotPolicy::new(DAY, DAY * 30),
+        value: PhantomData,
+    }
+}
 
 pub const fn index_filters(category: IndexCategory) -> Snapshot<IndexFilters> {
     Snapshot::public(

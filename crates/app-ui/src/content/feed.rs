@@ -18,7 +18,7 @@ use app_core::{
     accounts::{Account, Purpose},
     feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
     links::{VideoId, VideoLink},
-    snapshots::{self, Snapshot, WEEKLY_ISSUES},
+    snapshots::{self, Snapshot},
 };
 use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
@@ -50,7 +50,7 @@ enum Feed {
     Recommended(Source),
     Popular,
     Ranking(RankCategory),
-    Weekly(u32),
+    Weekly { number: u32, uid: Option<NonZeroU64> },
     Classics,
 }
 
@@ -58,6 +58,7 @@ impl Feed {
     fn snapshot(self) -> Option<Snapshot<CardPage>> {
         match self {
             Self::Ranking(category) => Some(snapshots::ranking(category)),
+            Self::Weekly { number, uid } => Some(snapshots::weekly(number, uid)),
             Self::Classics => Some(snapshots::classics()),
             _ => None,
         }
@@ -90,7 +91,7 @@ impl Feed {
         }
         self.fetch(api, operation).map(|page| FeedResponse {
             page,
-            snapshot: snapshot.filter(|_| self == Self::Classics),
+            snapshot: snapshot.filter(|_| !matches!(self, Self::Ranking(_))),
         })
     }
 
@@ -122,7 +123,13 @@ impl Feed {
                     .ranking_cards(category, reader.cookie().as_ref())
                     .map(unpaged)
             }
-            Self::Weekly(number) => api.feeds().weekly(number).map(unpaged),
+            Self::Weekly { number, uid } => {
+                let reader = Reader::selected(api, Purpose::Recommendations)?;
+                if reader.uid() != uid {
+                    return Err(RequestError::Retryable("推荐账号已切换，请重新加载。".into()));
+                }
+                api.feeds().weekly(number, reader.cookie().as_ref()).map(unpaged)
+            }
             Self::Classics => api.feeds().classics(page),
         }
     }
@@ -365,6 +372,7 @@ impl FeedState {
 
 #[derive(PartialEq, Eq)]
 struct Weekly {
+    uid: Option<NonZeroU64>,
     issues: Rc<[WeeklyIssue]>,
     selected: usize,
 }
@@ -375,13 +383,13 @@ impl Weekly {
         issues.dedup_by_key(|issue| issue.number);
     }
 
-    fn new(mut issues: Vec<WeeklyIssue>) -> Self {
+    fn new(uid: Option<NonZeroU64>, mut issues: Vec<WeeklyIssue>) -> Self {
         Self::normalize(&mut issues);
-        Self { issues: issues.into(), selected: 0 }
+        Self { uid, issues: issues.into(), selected: 0 }
     }
 
     fn refreshed(&self, issues: Vec<WeeklyIssue>) -> Self {
-        let mut next = Self::new(issues);
+        let mut next = Self::new(self.uid, issues);
         if self.selected != 0
             && let Some(issue) = self.selected()
         {
@@ -475,7 +483,9 @@ impl HomeFeed {
             HomeTab::Popular => Some(Feed::Popular),
             HomeTab::Ranking => Some(Feed::Ranking(self.region)),
             HomeTab::Weekly => match &self.weekly.read {
-                Read::Ready(weekly) => weekly.selected().map(|issue| Feed::Weekly(issue.number)),
+                Read::Ready(weekly) => weekly
+                    .selected()
+                    .map(|issue| Feed::Weekly { number: issue.number, uid: weekly.uid }),
                 _ => None,
             },
             HomeTab::Classics => Some(Feed::Classics),
@@ -582,6 +592,7 @@ impl PageState {
     fn reset_feed(&self) {
         let mut feed = self.feed().borrow_mut();
         feed.initial = None;
+        feed.weekly = SnapshotRead::default();
         feed.lists.clear();
         feed.focus.get_mut().clear();
         self.resume_focus.take();
@@ -611,10 +622,16 @@ impl MainView {
         if previous.recommendations != revision.recommendations {
             self.home_feeds.recommendation_account = recommendation_account(cx);
             self.sync_recommendations(true, cx);
-            if let Some(page) = self.history.home_page(HomeTab::Ranking) {
+            for affected in [HomeTab::Ranking, HomeTab::Weekly] {
+                let Some(page) = self.history.home_page(affected) else {
+                    continue;
+                };
                 page.reset_feed();
-                if tab == Some(HomeTab::Ranking) {
-                    Self::ensure_home_feed(page, HomeTab::Ranking, cx);
+                if tab == Some(affected) {
+                    if affected == HomeTab::Weekly {
+                        Self::load_weekly_issues(page, LoadMode::Open, cx);
+                    }
+                    Self::ensure_home_feed(page, affected, cx);
                 }
             }
         }
@@ -857,13 +874,23 @@ impl MainView {
 
     fn load_weekly_issues(page: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let api = crate::application(cx);
+        let reader = match Reader::selected(&api, Purpose::Recommendations) {
+            Ok(reader) => reader,
+            Err(error) => {
+                if page.feed().borrow_mut().weekly.finish(Err(error)) {
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        let uid = reader.uid();
+        let snapshot = snapshots::weekly_issues(uid);
         let (hydrated, fetch) = page.feed().borrow_mut().weekly.begin(
             mode,
-            || WEEKLY_ISSUES.read(api.snapshots()),
-            Weekly::new,
+            || snapshot.read(api.snapshots()),
+            |issues| Weekly::new(uid, issues),
         );
         if hydrated {
-            Self::ensure_home_feed(page, HomeTab::Weekly, cx);
             cx.notify();
         }
         if !fetch {
@@ -877,10 +904,13 @@ impl MainView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    request.feeds().weekly_issues().map(|mut issues| {
-                        Weekly::normalize(&mut issues);
-                        issues
-                    })
+                    request
+                        .feeds()
+                        .weekly_issues(reader.cookie().as_ref())
+                        .map(|mut issues| {
+                            Weekly::normalize(&mut issues);
+                            issues
+                        })
                 })
                 .await;
             let Some(target) = target.upgrade() else {
@@ -889,10 +919,10 @@ impl MainView {
             let _ = view.update(cx, |view, cx| {
                 let mut state = target.feed().borrow_mut();
                 let result = result.map(|issues| {
-                    WEEKLY_ISSUES.write_at(api.snapshots(), revision, &issues);
+                    snapshot.write_at(api.snapshots(), revision, &issues);
                     match state.weekly.ready() {
-                        Some(weekly) => weekly.refreshed(issues),
-                        None => Weekly::new(issues),
+                        Some(weekly) if weekly.uid == uid => weekly.refreshed(issues),
+                        _ => Weekly::new(uid, issues),
                     }
                 });
                 let changed = state.weekly.finish(result);
@@ -1181,15 +1211,30 @@ mod tests {
             dates: None,
         };
         let store = Snapshots::default();
-        WEEKLY_ISSUES.write(&store, &vec![issue(3), issue(2)]);
+        let uid = Some(NonZeroU64::MIN);
+        let directory = snapshots::weekly_issues(uid);
+        directory.write(&store, &vec![issue(3), issue(2)]);
         let mut state = HomeFeed::new(Source::default());
         assert_eq!(
-            state
-                .weekly
-                .begin(LoadMode::Open, || WEEKLY_ISSUES.read(&store), Weekly::new),
+            state.weekly.begin(
+                LoadMode::Open,
+                || directory.read(&store),
+                |issues| Weekly::new(uid, issues)
+            ),
             (true, false)
         );
-        assert!(matches!(state.current(HomeTab::Weekly), Some(Feed::Weekly(3))));
+        let latest = state.current(HomeTab::Weekly).unwrap().snapshot().unwrap();
+        let page = CardPage { cards: vec![card(1)], next: None };
+        latest.write_at(&store, 0, &page);
+        assert_eq!(
+            LoadMode::Open.plan(|| snapshots::weekly(3, uid).read(&store)),
+            (Some(page.clone()), false)
+        );
+        assert_eq!(LoadMode::Refresh.plan(|| latest.read(&store)), (None, true));
+        assert!(matches!(
+            snapshots::weekly(3, None).read(&store),
+            snapshots::SnapshotLookup::Miss
+        ));
         let Read::Ready(weekly) = &mut state.weekly.read else {
             unreachable!()
         };
@@ -1201,7 +1246,7 @@ mod tests {
             state.weekly.begin(
                 LoadMode::Refresh,
                 || -> app_core::snapshots::SnapshotLookup<Vec<WeeklyIssue>> { panic!() },
-                Weekly::new
+                |issues| Weekly::new(uid, issues)
             ),
             (false, true)
         );
@@ -1211,7 +1256,12 @@ mod tests {
             .unwrap()
             .refreshed(vec![issue(4), issue(3), issue(2)]);
         assert!(state.weekly.finish(Ok(next)));
-        assert!(matches!(state.current(HomeTab::Weekly), Some(Feed::Weekly(2))));
+        assert!(state.current(HomeTab::Weekly) == Some(Feed::Weekly { number: 2, uid }));
+        let past = state.current(HomeTab::Weekly).unwrap().snapshot().unwrap();
+        assert_eq!(LoadMode::Open.plan(|| past.read(&store)), (None, true));
+        let stale = Snapshots::stale();
+        past.write(&stale, &page);
+        assert_eq!(LoadMode::Open.plan(|| past.read(&stale)), (Some(page), true));
     }
 
     use super::*;
@@ -1227,7 +1277,6 @@ mod tests {
 
         assert!(Feed::Recommended(Source::Web).snapshot().is_none());
         assert!(Feed::Popular.snapshot().is_none());
-        assert!(Feed::Weekly(1).snapshot().is_none());
         let ranking = Feed::Ranking(RankCategory::Anime).snapshot().unwrap();
         let classics = Feed::Classics.snapshot().unwrap();
         let page = CardPage {
@@ -1330,11 +1379,11 @@ mod tests {
             subject: String::new(),
             dates: None,
         };
-        home.weekly.read = Read::Ready(Weekly::new(vec![issue(19), issue(20), issue(19)]));
-        assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly(20)));
+        home.weekly.read = Read::Ready(Weekly::new(None, vec![issue(19), issue(20), issue(19)]));
+        assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly { number: 20, uid: None }));
         let mut list = ready_feed();
         list.cards.push(card(1));
-        home.lists.insert(Feed::Weekly(20), list);
+        home.lists.insert(Feed::Weekly { number: 20, uid: None }, list);
 
         let Read::Ready(weekly) = &mut home.weekly.read else {
             unreachable!();
@@ -1343,16 +1392,19 @@ mod tests {
         assert!(!weekly.select(21));
         assert!(!weekly.select(20));
         assert!(weekly.select(19));
-        assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly(19)));
+        assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly { number: 19, uid: None }));
 
         let Read::Ready(weekly) = &mut home.weekly.read else {
             unreachable!();
         };
         assert!(weekly.select(20));
         assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
-        assert_eq!(home.lists[&Feed::Weekly(20)].cards[0].target, card(1).target);
+        assert_eq!(
+            home.lists[&Feed::Weekly { number: 20, uid: None }].cards[0].target,
+            card(1).target
+        );
 
-        home.weekly.read = Read::Ready(Weekly::new(vec![]));
+        home.weekly.read = Read::Ready(Weekly::new(None, vec![]));
         assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
     }
 
@@ -1374,12 +1426,15 @@ mod tests {
             }
             let mut home = history.home_page(tab).unwrap().feed().borrow_mut();
             if tab == HomeTab::Weekly {
-                home.weekly.read = Read::Ready(Weekly::new(vec![WeeklyIssue {
-                    number: 20,
-                    name: "第 20 期".into(),
-                    subject: String::new(),
-                    dates: None,
-                }]));
+                home.weekly.read = Read::Ready(Weekly::new(
+                    None,
+                    vec![WeeklyIssue {
+                        number: 20,
+                        name: "第 20 期".into(),
+                        subject: String::new(),
+                        dates: None,
+                    }],
+                ));
             }
             let feed = home.unloaded_feed(tab).unwrap();
             let mut list = ready_feed();

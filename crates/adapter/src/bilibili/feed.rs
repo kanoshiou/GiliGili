@@ -324,22 +324,22 @@ impl Feeds for Api {
         }
     }
 
-    fn weekly_issues(&self) -> Result<Vec<WeeklyIssue>, RequestError> {
+    fn weekly_issues(&self, cookie: Option<&HeaderValue>) -> Result<Vec<WeeklyIssue>, RequestError> {
         let data = self.wbi_feed(
             "/x/web-interface/popular/series/list",
             [("web_location", "333.934".into())],
             "https://www.bilibili.com/v/popular/weekly",
-            None,
+            cookie,
         )?;
         Ok(array(&data["list"])?.iter().filter_map(weekly_issue).collect())
     }
 
-    fn weekly(&self, number: u32) -> Result<Vec<Card>, RequestError> {
+    fn weekly(&self, number: u32, cookie: Option<&HeaderValue>) -> Result<Vec<Card>, RequestError> {
         let data = self.wbi_feed(
             "/x/web-interface/popular/series/one",
             [("number", number.to_string()), ("web_location", "333.934".into())],
             &format!("https://www.bilibili.com/v/popular/weekly?num={number}"),
-            None,
+            cookie,
         )?;
         Ok(array(&data["list"])?.iter().filter_map(video_card).collect())
     }
