@@ -557,16 +557,20 @@ pub struct ListPlaybackButton {
 impl RenderOnce for ListPlaybackButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         const OPTIONS_LABEL: &str = "更多播放方式";
-
+        const PLAY_WIDTH: Rems = rems(5.75);
         const GROUP: &str = "list-playback";
         const FILL: f32 = 0.12;
 
         let palette = self.palette;
         let colors =
             soft_accent_variant(rgb(palette.selection_ink()), FILL * palette.interface_alpha(), cx);
-        let button = |id: &'static str| Button::new(id).small().h_full().rounded(px(0.)).custom(colors);
+        let button =
+            |id: &'static str| Button::new(id).small().h(CONTROL_HEIGHT).rounded_md().custom(colors);
         let play_all = self.play.clone();
         let primary = button("play-all")
+            .min_w(PLAY_WIDTH)
+            .rounded_tr(px(0.))
+            .rounded_br(px(0.))
             .icon(Icon::empty().path("iconoir/play-outline.svg"))
             .label("播放全部")
             .tooltip(self.tooltip)
@@ -575,6 +579,9 @@ impl RenderOnce for ListPlaybackButton {
         let focus =
             window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| cx.focus_handle());
         let options = button("popup")
+            .w(CONTROL_HEIGHT)
+            .rounded_tl(px(0.))
+            .rounded_bl(px(0.))
             .dropdown_caret(true)
             .tooltip(OPTIONS_LABEL)
             .track_focus(focus.read(cx))
