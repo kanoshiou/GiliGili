@@ -85,7 +85,41 @@ impl Client {
 }
 
 impl Benchmark {
-    fn validate(&self) -> Result<()> {
+    pub fn published() -> Result<Self> {
+        Ok(serde_json::from_str(include_str!("../../benchmark.json"))?)
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        let bytes = fs::read(path).with_context(|| format!("读取 {}", path.display()))?;
+        serde_json::from_slice(&bytes).with_context(|| format!("解析 {}", path.display()))
+    }
+
+    pub fn reuse_comparisons(&mut self, baseline: Self, runs: usize) -> Result<()> {
+        baseline.validate().context("基准数据不完整")?;
+        ensure!(
+            self.daily == baseline.daily
+                && self.four_k == baseline.four_k
+                && self.codec == baseline.codec
+                && self.seconds == baseline.seconds
+                && runs == baseline.clients[0].cold_s.len(),
+            "片源、编码、采样时长或轮数与基准不一致，请指定匹配的 --baseline 或使用 --all"
+        );
+        ensure!(
+            baseline.environment == self.environment
+                || baseline.environment.starts_with(&format!("{} · ", self.environment)),
+            "测试环境与基准不一致，请指定匹配的 --baseline 或使用 --all"
+        );
+        let start = baseline.date.split(" 至 ").next().unwrap_or_default();
+        if start != self.date {
+            self.date = format!("{start} 至 {}", self.date);
+        }
+        self.chrome_extensions = baseline.chrome_extensions;
+        self.clients
+            .extend(baseline.clients.into_iter().filter(|c| c.name != TargetName::Giligili));
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
         Video::from_bvid(&self.daily)?;
         Video::from_bvid(&self.four_k)?;
         ensure!(
@@ -123,36 +157,64 @@ impl Benchmark {
 }
 
 pub fn export(input: &Path, out: &Path) -> Result<()> {
-    let report: Benchmark =
-        serde_json::from_slice(&fs::read(input).with_context(|| format!("读取 {}", input.display()))?)?;
-    report.write(out)
+    Benchmark::read(input)?.write(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn fixture() -> Result<Benchmark> {
-        Ok(serde_json::from_str(include_str!("../../tests/benchmark.json"))?)
+    #[test]
+    fn reuse_keeps_only_the_other_three_clients_and_their_browser_metadata() -> Result<()> {
+        let mut baseline = Benchmark::published()?;
+        baseline.date = "2026-12-12 至 2026-12-13".into();
+        let mut current = Benchmark::published()?;
+        current.date = "2026-12-14".into();
+        current.chrome_extensions = None;
+        current.clients.retain(|c| c.name == TargetName::Giligili);
+        current.clients[0].version = "new".into();
+        current.clients[0].package_mb = None;
+        let rounds = current.clients[0].cold_s.len();
+        let extensions = baseline.chrome_extensions;
+        let expected = serde_json::to_value(&baseline.clients[1..])?;
+        baseline.clients.reverse();
+        current.reuse_comparisons(baseline, rounds)?;
+        current.validate()?;
+        assert_eq!(current.date, "2026-12-12 至 2026-12-14");
+        assert_eq!(current.chrome_extensions, extensions);
+        assert_eq!(current.clients[0].version, "new");
+        assert!(current.clients[0].package_mb.is_none());
+        current.clients[1..].reverse();
+        assert_eq!(serde_json::to_value(&current.clients[1..])?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn incompatible_comparisons_are_rejected_before_sampling() -> Result<()> {
+        let mut current = Benchmark::published()?;
+        let runs = current.clients[0].cold_s.len();
+        current.clients.retain(|c| c.name == TargetName::Giligili);
+        assert!(current.reuse_comparisons(Benchmark::published()?, runs + 1).is_err());
+        let mut baseline = Benchmark::published()?;
+        baseline.seconds += 1;
+        assert!(current.reuse_comparisons(baseline, runs).is_err());
+        let mut baseline = Benchmark::published()?;
+        baseline.environment = "other".into();
+        assert!(current.reuse_comparisons(baseline, runs).is_err());
+        assert_eq!(current.clients.len(), 1);
+        Ok(())
     }
 
     #[test]
     fn summary_uses_measured_medians_and_matches_the_published_report() -> Result<()> {
-        let mut data = fixture()?;
+        let mut data = Benchmark::published()?;
         data.clients.reverse();
         data.validate()?;
         let (md, html) = render::report(&data)?;
         assert_eq!(md, include_str!("../../../../docs/BENCHMARK.md"));
         assert_eq!(html.matches("<section").count(), 8);
         assert!(!html.contains("<table"));
-        for value in [
-            "0.577/0.913",
-            "260.67",
-            "333.96",
-            "H.264（AVC）",
-            &data.daily,
-            &data.four_k,
-        ] {
+        for value in [&data.codec, &data.daily, &data.four_k] {
             assert!(html.contains(value) && md.contains(value));
         }
         Ok(())
@@ -160,7 +222,7 @@ mod tests {
 
     #[test]
     fn changing_samples_updates_both_formats() -> Result<()> {
-        let mut data = fixture()?;
+        let mut data = Benchmark::published()?;
         for (sample, value) in data.clients[0].daily.iter_mut().zip([191., 150., 1.]) {
             sample.cpu = value;
         }
@@ -176,13 +238,13 @@ mod tests {
 
     #[test]
     fn incomplete_or_invalid_samples_are_rejected() -> Result<()> {
-        let mut missing = fixture()?;
+        let mut missing = Benchmark::published()?;
         missing.clients[0].home.pop();
         assert!(missing.validate().is_err());
-        let mut duplicate = fixture()?;
+        let mut duplicate = Benchmark::published()?;
         duplicate.clients[0].name = TargetName::Chrome;
         assert!(duplicate.validate().is_err());
-        let mut invalid = fixture()?;
+        let mut invalid = Benchmark::published()?;
         invalid.clients[0].daily[0].cpu = -1.;
         assert!(invalid.validate().is_err());
         Ok(())

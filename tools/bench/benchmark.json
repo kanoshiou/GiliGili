@@ -9,13 +9,13 @@
   "clients": [
     {
       "name": "giligili",
-      "version": "0.1.12",
-      "package_mb": 42.6,
-      "installed_mb": 93.09,
-      "cold_s": [0.262, 0.252, 0.257],
-      "home": [{"cpu": 0, "memory_mb": 167.56}, {"cpu": 0, "memory_mb": 162.2}, {"cpu": 0, "memory_mb": 137.12}],
-      "daily": [{"cpu": 29.18, "memory_mb": 260.37}, {"cpu": 29.5, "memory_mb": 264.32}, {"cpu": 29.57, "memory_mb": 260.67}],
-      "four_k": [{"cpu": 29.64, "memory_mb": 333.96}, {"cpu": 29.63, "memory_mb": 320.78}, {"cpu": 21.75, "memory_mb": 338.17}]
+      "version": "0.1.14",
+      "package_mb": 42.716672,
+      "installed_mb": 93.47072,
+      "cold_s": [0.948, 0.196, 0.197],
+      "home": [{"cpu": 0.0, "memory_mb": 176.57}, {"cpu": 0.0, "memory_mb": 142.26}, {"cpu": 0.0, "memory_mb": 146.0}],
+      "daily": [{"cpu": 24.51, "memory_mb": 272.87}, {"cpu": 24.62, "memory_mb": 272.69}, {"cpu": 24.73, "memory_mb": 259.85}],
+      "four_k": [{"cpu": 20.03, "memory_mb": 335.37}, {"cpu": 20.84, "memory_mb": 328.31}, {"cpu": 19.65, "memory_mb": 339.96}]
     },
     {
       "name": "bilibili",

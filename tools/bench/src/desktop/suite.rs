@@ -18,6 +18,16 @@ use std::{
 
 #[derive(Args)]
 pub struct Options {
+    #[arg(long, help = "重新测试全部四端，不复用已有数据")]
+    all: bool,
+    #[arg(
+        long,
+        conflicts_with = "all",
+        help = "从指定的四端 JSON 复用其余三端，默认使用仓库基准数据"
+    )]
+    baseline: Option<PathBuf>,
+    #[arg(long, value_name = "NAME=PATH", value_parser = path_override, help = "指定被测应用路径，例如 giligili=build/GiliGili.app")]
+    target_override: Vec<(TargetName, PathBuf)>,
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=1000))]
     runs: u32,
     #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=600))]
@@ -38,17 +48,27 @@ pub struct Options {
     out: PathBuf,
 }
 
+impl Options {
+    fn targets(&self) -> Vec<TargetName> {
+        if self.all {
+            CLIENTS.iter().map(|c| c.0).collect()
+        } else {
+            vec![TargetName::Giligili]
+        }
+    }
+}
+
 pub fn run(options: Options) -> Result<()> {
     ensure!(!options.guided || io::stdin().is_terminal(), "手动播放测试需要交互式终端");
     let daily = Video::from_bvid(&options.daily)?;
     let four_k = Video::from_bvid(&options.four_k)?;
     let apps = Targets {
-        targets: CLIENTS.iter().map(|c| c.0).collect(),
-        target_override: Vec::new(),
+        targets: options.targets(),
+        target_override: options.target_override,
         runs: options.runs,
     };
     let mut clients = Vec::new();
-    for target in resolve_targets(&Macos, &apps.targets, &[])? {
+    for target in resolve_targets(&Macos, &apps.targets, &apps.target_override)? {
         let installed_mb = if target.name == TargetName::Chrome {
             None
         } else {
@@ -85,9 +105,26 @@ pub fn run(options: Options) -> Result<()> {
     meta.push(format!("macOS {}", env.os_version.unwrap_or_default()));
     let date = Command::new("/bin/date").arg("+%F").output()?;
     ensure!(date.status.success(), "读取测试日期失败");
+    let mut result = Benchmark {
+        environment: meta.join(" · "),
+        date: String::from_utf8(date.stdout)?.trim().to_owned(),
+        daily: options.daily,
+        four_k: options.four_k,
+        codec: "H.264（AVC）".into(),
+        chrome_extensions: None,
+        seconds: options.seconds,
+        clients,
+    };
+    if !options.all {
+        let baseline = match options.baseline {
+            Some(path) => Benchmark::read(&path)?,
+            None => Benchmark::published()?,
+        };
+        result.reuse_comparisons(baseline, options.runs as usize)?;
+    }
     fs::create_dir_all(&options.out)?;
     apps.run(None, |session| {
-        let c = client(&mut clients, session.target.name)?;
+        let c = client(&mut result.clients, session.target.name)?;
         let (cold, tab) = startup(session)?;
         c.cold_s.push(cold);
         c.tab_s.extend(tab);
@@ -95,7 +132,7 @@ pub fn run(options: Options) -> Result<()> {
     })?;
     apps.run(None, |session| {
         let stats = home(session, options.seconds)?;
-        client(&mut clients, session.target.name)?.home.push(stats);
+        client(&mut result.clients, session.target.name)?.home.push(stats);
         Ok(format!("首页 {stats}"))
     })?;
     for (load, video) in [(Load::Daily, daily), (Load::FourK, four_k)] {
@@ -107,7 +144,7 @@ pub fn run(options: Options) -> Result<()> {
         };
         apps.run(Some(&play), |session| {
             let stats = playback(session, &play, options.seconds)?;
-            let c = client(&mut clients, session.target.name)?;
+            let c = client(&mut result.clients, session.target.name)?;
             if load == Load::Daily {
                 c.daily.push(stats)
             } else {
@@ -116,16 +153,7 @@ pub fn run(options: Options) -> Result<()> {
             Ok(format!("{} {stats}", load.label()))
         })?;
     }
-    let result = Benchmark {
-        environment: meta.join(" · "),
-        date: String::from_utf8(date.stdout)?.trim().to_owned(),
-        daily: options.daily,
-        four_k: options.four_k,
-        codec: "H.264（AVC）".into(),
-        chrome_extensions: None,
-        seconds: options.seconds,
-        clients,
-    };
+    result.validate()?;
     let path = options.out.join("benchmark.json");
     fs::write(&path, serde_json::to_vec_pretty(&result)?)?;
     println!("{}", path.display());
@@ -134,4 +162,26 @@ pub fn run(options: Options) -> Result<()> {
 
 fn client(clients: &mut [Client], name: TargetName) -> Result<&mut Client> {
     clients.iter_mut().find(|c| c.name == name).context("未识别的测试对象")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Cli, Commands, desktop::Scenario};
+    use clap::Parser;
+
+    #[test]
+    fn run_only_selects_other_clients_with_all() -> Result<()> {
+        for (args, expected) in [
+            (vec!["bench", "run"], vec![TargetName::Giligili]),
+            (vec!["bench", "run", "--all"], CLIENTS.iter().map(|c| c.0).collect()),
+        ] {
+            let Commands::Desktop(Scenario::Run(options)) = Cli::try_parse_from(args)?.command else {
+                anyhow::bail!("expected run");
+            };
+            assert_eq!(options.targets(), expected);
+        }
+        assert!(Cli::try_parse_from(["bench", "run", "--all", "--baseline", "data.json"]).is_err());
+        Ok(())
+    }
 }

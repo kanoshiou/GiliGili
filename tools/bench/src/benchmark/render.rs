@@ -60,7 +60,13 @@ pub(super) fn report(data: &Benchmark) -> Result<(String, String)> {
         3 => "各项取三轮中位数".to_string(),
         _ => format!("各项取 {runs} 轮中位数"),
     };
-    let env = format!("{} · {count}", escape(&data.environment));
+    let giligili = clients
+        .iter()
+        .find(|c| c.client.name == TargetName::Giligili)
+        .context("缺少 GiliGili 数据")?;
+    let version = format!(" · GiliGili {}", giligili.client.version);
+    let environment = data.environment.strip_suffix(&version).unwrap_or(&data.environment);
+    let env = format!("{}{} · {count}", escape(environment), escape(&version));
     let video = format!(
         "1080p 播放 {}，4K 播放 {}。四端统一使用 {}编码。",
         data.daily,

@@ -33,7 +33,7 @@ const SAMPLE_MS: u64 = 200;
 
 #[derive(Subcommand)]
 pub enum Scenario {
-    #[command(about = "测试四款客户端并导出 Benchmark 报告与截图")]
+    #[command(about = "默认只测 GiliGili，复用其余三端数据并导出四端报告与截图")]
     Run(suite::Options),
     #[command(about = "应用主窗口可见耗时。Chrome 分别测浏览器未启动和已启动时打开首页的耗时")]
     ColdStart(Targets),
