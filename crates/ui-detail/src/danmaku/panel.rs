@@ -124,6 +124,13 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if layout == ControlLayout::CompactQueue
+            && let Some(trigger) = self.danmaku_compose_button("chat-lines", cx)
+        {
+            return div()
+                .flex_none()
+                .child(self.floating_danmaku_editor(trigger, width, window, cx));
+        }
         let enabled = self.danmaku.prefs.enabled;
         let toggle = player::danmaku_toggle(
             self.control_icon(
@@ -158,11 +165,11 @@ impl DetailView {
             ControlLayout::Wide => self
                 .danmaku_editor(width, window, cx)
                 .map(|editor| ToolbarEditor::Inline(editor.into_any_element())),
-            ControlLayout::Medium => self.danmaku_compose_button(cx).map(|trigger| {
+            ControlLayout::Medium => self.danmaku_compose_button("pencil", cx).map(|trigger| {
                 let popup = self.floating_danmaku_editor(trigger, width, window, cx);
                 ToolbarEditor::Trigger(popup.into_any_element())
             }),
-            ControlLayout::Compact => None,
+            ControlLayout::Compact | ControlLayout::CompactQueue => None,
         };
         player::danmaku_toolbar(
             toggle,
@@ -458,8 +465,8 @@ impl DetailView {
                             .items_center()
                             .text_sm()
                             .cursor_pointer()
-                            .when(selected == Some(id), |row| row.bg(rgb(palette.hover)))
-                            .hover(move |style| style.bg(rgb(palette.hover)))
+                            .when(selected == Some(id), |row| row.bg(palette.subtle_fill()))
+                            .hover(move |style| style.bg(palette.hover_fill()))
                             .when(keyboard_row == Some(id), |row| {
                                 row.border_1()
                                     .border_color(rgb(palette.accent))
@@ -504,7 +511,7 @@ impl DetailView {
                                                 .items_center()
                                                 .invisible()
                                                 .group_hover("danmaku-row", |style| style.visible())
-                                                .bg(rgb(palette.hover))
+                                                .bg(palette.subtle_fill())
                                                 .pl(SIDEBAR_COLUMN_GAP)
                                                 .child(
                                                     panel_button(("danmaku-block", id.get()), "屏蔽")

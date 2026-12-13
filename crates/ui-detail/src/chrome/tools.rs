@@ -100,7 +100,7 @@ impl DetailView {
         let (trigger, panel_width, content) = match active {
             Some(ControlPanel::Tools) => tools(
                 tools_width,
-                Some(self.session_tools(status, fullscreen, theater_available, compact, window, cx)),
+                Some(self.session_tools(status, fullscreen, theater_available, layout, window, cx)),
             ),
             Some(ControlPanel::OtherTools) => {
                 tools(260., Some(self.other_tools(status, fullscreen, theater_available, cx)))
@@ -111,6 +111,9 @@ impl DetailView {
             Some(ControlPanel::Info) => tools(statistics::WIDTH, Some(self.info_panel(cx))),
             Some(ControlPanel::Seek) => tools(280., Some(self.seek_editor(cx))),
             Some(ControlPanel::Segments) => tools(540., self.segment_panel(cx)),
+            Some(ControlPanel::DanmakuOptions) => {
+                tools(316., Some(self.render_danmaku_settings(fullscreen, window, cx)))
+            }
             Some(ControlPanel::DanmakuList) => tools(420., self.danmaku_list(None, cx)),
             Some(ControlPanel::Quality | ControlPanel::Cdn) if compact => {
                 (ControlPanel::Quality, tools_width, self.stream_options(cx))
@@ -118,7 +121,7 @@ impl DetailView {
             Some(ControlPanel::Speed) if compact => {
                 (ControlPanel::Speed, tools_width, Some(self.speed_options(cx)))
             }
-            Some(ControlPanel::Subtitles) if compact => {
+            Some(ControlPanel::Subtitles) if layout.compact() => {
                 (ControlPanel::Subtitles, 298., Some(self.subtitle_options(cx)))
             }
             _ => tools(tools_width, None),
@@ -233,7 +236,7 @@ impl DetailView {
         status: Option<&Status>,
         fullscreen: bool,
         theater_available: bool,
-        compact: bool,
+        layout: ControlLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -260,8 +263,14 @@ impl DetailView {
             .when(video, |panel| {
                 panel.children(self.audio_mode_button(cx).map(|button| row(button, "sound-high", None)))
             })
-            .when(compact, |panel| {
-                panel.child(self.overflow_tools(status.is_some(), fullscreen, theater_available, cx))
+            .when(layout.compact(), |panel| {
+                panel.child(self.overflow_tools(
+                    status.is_some(),
+                    fullscreen,
+                    theater_available,
+                    layout == ControlLayout::CompactQueue,
+                    cx,
+                ))
             })
             .children(self.segment_notice(cx).and_then(|notice| {
                 self.segments_button(cx)
@@ -375,6 +384,7 @@ impl DetailView {
         playing: bool,
         fullscreen: bool,
         theater_available: bool,
+        compact_navigation: bool,
         cx: &Context<Self>,
     ) -> Div {
         let submenu = |id, label, icon, shortcut, panel| {
@@ -396,16 +406,24 @@ impl DetailView {
             .pb_1()
             .border_b_1()
             .border_color(rgb(self.palette.player().border))
-            .children(self.stream_kind().map(|label| {
-                submenu(
-                    "overflow-quality",
-                    label,
-                    "image",
-                    Some(Shortcut::Quality),
-                    ControlPanel::Quality,
-                )
-            }))
-            .child(submenu("overflow-speed", "播放倍速", "flash", None, ControlPanel::Speed))
+            .when(!compact_navigation, |menu| {
+                menu.children(self.stream_kind().map(|label| {
+                    submenu(
+                        "overflow-quality",
+                        label,
+                        "image",
+                        Some(Shortcut::Quality),
+                        ControlPanel::Quality,
+                    )
+                }))
+                .child(submenu(
+                    "overflow-speed",
+                    "播放倍速",
+                    "flash",
+                    None,
+                    ControlPanel::Speed,
+                ))
+            })
             .when(video, |menu| {
                 menu.child(submenu(
                     "overflow-subtitles",
@@ -415,7 +433,25 @@ impl DetailView {
                     ControlPanel::Subtitles,
                 ))
             })
-            .when(self.has_danmaku_toolbar(), |menu| {
+            .when(compact_navigation && self.danmaku_compose_trigger().is_some(), |menu| {
+                menu.child(
+                    self.menu_row(
+                        ui::button("overflow-danmaku-toggle", self.danmaku_toggle_label(), false)
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
+                        "chat-lines",
+                        Some(Shortcut::Danmaku),
+                        cx,
+                    ),
+                )
+                .child(submenu(
+                    "overflow-danmaku-settings",
+                    "弹幕设置",
+                    "sliders-horizontal",
+                    None,
+                    ControlPanel::DanmakuOptions,
+                ))
+            })
+            .when(!compact_navigation && self.has_danmaku_toolbar(), |menu| {
                 menu.child(
                     self.menu_row(
                         ui::button("overflow-compose-danmaku", "输入弹幕", false)

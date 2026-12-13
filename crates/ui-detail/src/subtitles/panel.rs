@@ -14,7 +14,7 @@ use app_core::subtitles::SubtitleFormat;
 
 use ui_kit::ui;
 
-use super::super::{chrome::ControlPanel, options::row};
+use super::super::chrome::ControlPanel;
 use super::{DetailView, Playback, Selection, TrackSource};
 
 impl DetailView {
@@ -32,6 +32,7 @@ impl DetailView {
     }
 
     pub(crate) fn subtitle_options(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette.player();
         let status = match &self.playback {
             Playback::Active { status, .. } => self.subtitles.status(status),
             _ => None,
@@ -78,7 +79,7 @@ impl DetailView {
                     }))
             })
             .child(
-                ui::chip("load-subtitle", "载入本地字幕", false, self.palette)
+                ui::chip("load-subtitle", "载入本地字幕", false, palette)
                     .w_full()
                     .child(div().flex_1())
                     .disabled(!self.local_subtitle_available() || self.subtitles.dialog.is_some())
@@ -103,12 +104,11 @@ impl DetailView {
             });
         panel
             .children(
-                message
-                    .map(|message| div().text_sm().text_color(rgb(self.palette.muted)).child(message)),
+                message.map(|message| div().text_sm().text_color(rgb(palette.muted)).child(message)),
             )
             .child(ui::settings::more_settings(
                 ui_core::navigation::SettingsSection::Subtitles,
-                self.palette,
+                palette,
             ))
     }
 
@@ -150,24 +150,23 @@ impl DetailView {
                 }
                 menu.max_h(px(280.)).scrollable(true)
             });
-        Some(
-            row("导出在线字幕")
-                .child(dropdown)
-                .when(self.subtitles.export.is_some(), |row| {
-                    row.children(
-                        [
-                            ("VTT", SubtitleFormat::WebVtt),
-                            ("SRT", SubtitleFormat::Srt),
-                            ("JSON", SubtitleFormat::Json),
-                        ]
-                        .map(|(label, format)| {
-                            ui::button(label, label, false).on_click(cx.listener(
-                                move |view, _, window, cx| view.export_subtitle(format, window, cx),
-                            ))
-                        }),
-                    )
-                }),
-        )
+        Some(self.option_row("导出在线字幕").child(dropdown).when(
+            self.subtitles.export.is_some(),
+            |row| {
+                row.children(
+                    [
+                        ("VTT", SubtitleFormat::WebVtt),
+                        ("SRT", SubtitleFormat::Srt),
+                        ("JSON", SubtitleFormat::Json),
+                    ]
+                    .map(|(label, format)| {
+                        ui::button(label, label, false).on_click(cx.listener(
+                            move |view, _, window, cx| view.export_subtitle(format, window, cx),
+                        ))
+                    }),
+                )
+            },
+        ))
     }
 
     fn subtitle_choice(
@@ -178,7 +177,7 @@ impl DetailView {
         active: bool,
         cx: &Context<Self>,
     ) -> Button {
-        ui::chip(id, label, active, self.palette)
+        ui::chip(id, label, active, self.palette.player())
             .w_full()
             .child(div().flex_1())
             .on_click(cx.listener(move |view, _, _, cx| view.select_subtitle(selection, cx)))

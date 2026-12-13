@@ -74,6 +74,15 @@ impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_inline_danmaku(window, cx);
         let mode = self.expanded_player_mode(window);
+        if self.control_menu.active() == Some(super::chrome::ControlPanel::Episodes)
+            && (mode.is_some()
+                || self.has_sidebar_column(cx)
+                || self.media.audio_only
+                || self.player_sidebar_episode_tab().is_none())
+        {
+            self.close_control_panel();
+            window.focus(&self.focus, cx);
+        }
         self.sync_player_sidebar(mode.is_some(), window, cx);
         self.sync_control_visibility(false, window, cx);
         if !self.history_pending {

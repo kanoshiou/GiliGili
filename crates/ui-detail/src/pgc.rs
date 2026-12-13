@@ -674,6 +674,7 @@ impl DetailView {
         let owner = cx.weak_entity();
         let direction = season.queue.order();
         let len = section.episodes.len();
+        let popup = matches!(layout, EpisodeListLayout::Popover(_));
         let rows = uniform_list("season-episode-list", len, move |range, _, _| {
             range
                 .map(|position| {
@@ -724,6 +725,11 @@ impl DetailView {
                                 .focus_visible(move |style| style.border_color(rgb(palette.accent)))
                                 .on_click(move |_, window, cx| {
                                     let _ = owner.update(cx, |view, cx| {
+                                        if popup {
+                                            view.close_control_panel();
+                                            window.focus(&view.focus, cx);
+                                            cx.notify();
+                                        }
                                         view.pick_season_episode(group, index, window, cx)
                                     });
                                 })

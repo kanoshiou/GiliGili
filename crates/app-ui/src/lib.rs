@@ -1242,7 +1242,12 @@ impl MainView {
         let media = cx.subscribe_in(&detail, window, |view, detail, change: &MediaChange, window, cx| {
             if matches!(view.playback_route(), Some(Route::Detail { view: active, .. }) if active == detail) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
-                if matches!(change, MediaChange::PreferredCdn(..) | MediaChange::PlayerSidebarWidth(_)) {
+                if matches!(
+                    change,
+                    MediaChange::PreferredCdn(..)
+                        | MediaChange::PlayerSidebarWidth(_)
+                        | MediaChange::PlaylistCovers(_)
+                ) {
                     let error = view.settings_view.read(cx).error().map(str::to_owned);
                     detail.update(cx, |detail, cx| match error {
                         Some(error) => detail.player_hint(error, window, cx),

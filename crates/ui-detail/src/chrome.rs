@@ -3,7 +3,7 @@ use gpui_kit::{
     WeakEntity, Window,
     base::{ElementExt, actions::Cancel},
     component::{
-        Disableable, Icon, Selectable, Sizable,
+        Disableable, Icon, Placement, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
         popover::Popover,
@@ -52,9 +52,29 @@ pub(crate) enum ControlLayout {
     Wide,
     Medium,
     Compact,
+    CompactQueue,
 }
 
 impl ControlLayout {
+    fn compact(self) -> bool {
+        matches!(self, Self::Compact | Self::CompactQueue)
+    }
+
+    fn for_strip(width: f32, docked: bool, next: bool, picker: bool) -> Self {
+        let available =
+            width - if next { vod::CONTROL_SIZE + 4. } else { 0. } - if picker { 46. } else { 0. };
+        let layout = if docked {
+            Self::dock(available)
+        } else {
+            Self::at_width(available)
+        };
+        if layout == Self::Compact && (next || picker) {
+            Self::CompactQueue
+        } else {
+            layout
+        }
+    }
+
     fn at_width(width: f32) -> Self {
         if width >= 780. {
             Self::Wide
@@ -89,11 +109,13 @@ pub(super) enum ControlPanel {
     Volume,
     DanmakuStyle,
     DanmakuSettings,
+    DanmakuOptions,
     OtherTools,
     Seek,
     Info,
     Segments,
     DanmakuList,
+    Episodes,
 }
 
 pub(super) struct KeyboardPicker {
@@ -139,6 +161,7 @@ impl MenuPanel for ControlPanel {
             Self::Seek
             | Self::Info
             | Self::Segments
+            | Self::DanmakuOptions
             | Self::DanmakuList
             | Self::OtherTools
             | Self::Timer
@@ -259,6 +282,54 @@ impl DetailView {
         !self.media.audio_only && self.playback_kind().supports_danmaku_controls()
     }
 
+    fn episode_picker(
+        &self,
+        controls: &ControlStrip,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui_kit::AnyElement> {
+        let expanded = self.expanded_player_mode(window).is_some();
+        if self.player_episodes_visible() || (!expanded && self.has_sidebar_column(cx)) {
+            return None;
+        }
+        let (tab, _) = self.player_sidebar_episode_tab()?;
+        let trigger = vod::text_button("choose-episode", "选集", cx).w(px(42.)).px_0();
+        if expanded {
+            return Some(
+                trigger
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_player_episodes(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let content = (self.control_menu.active() == Some(ControlPanel::Episodes)).then(|| {
+            let scroll =
+                window.use_keyed_state(("episode-picker-scroll", cx.entity_id()), cx, |_, _| {
+                    let handle = gpui_kit::UniformListScrollHandle::new();
+                    self.reveal_playing_episode(Some(&handle));
+                    handle
+                });
+            let layout = super::episodes::EpisodeListLayout::Popover(scroll.read(cx));
+            div()
+                .flex()
+                .flex_col()
+                .h(px((controls.stage_height - player::VOD_STRIP - 32.).clamp(100., 320.)))
+                .children(self.player_episode_list(tab, layout, cx))
+        });
+        Some(
+            self.control_popover(
+                "episode-picker",
+                ControlPanel::Episodes,
+                trigger,
+                (controls.width - 40.).clamp(1., 340.),
+                content,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     fn controls(
         &self,
         active: Option<&Status>,
@@ -280,12 +351,12 @@ impl DetailView {
         let docked = fullscreen && video;
         let theater_available = self.theater_available(window);
         let popup_width = (width - 40.).max(1.);
-        let layout = if docked {
-            ControlLayout::dock(width)
-        } else {
-            ControlLayout::at_width(width)
-        };
-        let compact = layout == ControlLayout::Compact;
+        let next = video.then(|| self.next_episode_preview()).flatten();
+        let picker = video.then(|| self.episode_picker(controls, window, cx)).flatten();
+        let navigation = next.is_some() || picker.is_some();
+        let layout = ControlLayout::for_strip(width, docked, next.is_some(), picker.is_some());
+        let compact = layout.compact();
+        let compact_navigation = layout == ControlLayout::CompactQueue;
         progress.set_compact(compact, cx);
         let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
         let strip_bounds = self
@@ -335,7 +406,9 @@ impl DetailView {
                     .h(px(vod::CONTROL_SIZE))
                     .flex_none()
                     .px(if docked { DOCK_ROW_INSET } else { CONTROL_ROW_INSET })
-                    .when(docked || layout == ControlLayout::Medium, |row| row.gap_1())
+                    .when(docked || layout == ControlLayout::Medium || compact_navigation, |row| {
+                        row.gap_1()
+                    })
                     .child(
                         player::control_group()
                             .flex_shrink_1()
@@ -348,10 +421,27 @@ impl DetailView {
                                         view.toggle(window, cx);
                                     })),
                             )
+                            .children(next.map(|title| {
+                                self.control_icon(
+                                    "next-episode",
+                                    "skip-next",
+                                    format!("下一集 · {title}"),
+                                    None,
+                                    cx,
+                                )
+                                .tooltip_placement(Placement::Top)
+                                .on_click(cx.listener(
+                                    |view, event, window, cx| {
+                                        focus_after_pointer(event, &view.focus, window, cx);
+                                        view.close_control_panel();
+                                        view.step_episode(super::input::Direction::Forward, window, cx);
+                                    },
+                                ))
+                            }))
                             .child(progress.time.clone())
                             .when(
                                 docked
-                                    && (self.options.show_interactions
+                                    && (!compact_navigation && self.options.show_interactions
                                         || self.reaction_popover_open(ActionSite::Fullscreen)),
                                 |row| {
                                     row.children(self.reaction_buttons(ActionSite::Fullscreen, true, cx))
@@ -364,13 +454,24 @@ impl DetailView {
                     })
                     .child(
                         player::control_group()
-                            .when(docked || layout == ControlLayout::Medium, |row| row.gap(px(2.)))
-                            .when(!compact, |row| {
-                                let quality_width =
-                                    if layout == ControlLayout::Medium { 64. } else { 92. };
+                            .when(
+                                docked || layout == ControlLayout::Medium || compact_navigation,
+                                |row| row.gap(px(2.)),
+                            )
+                            .children(picker)
+                            .when(layout != ControlLayout::Compact, |row| {
+                                let quality_width = if layout == ControlLayout::Wide {
+                                    92.
+                                } else if navigation {
+                                    72.
+                                } else {
+                                    64.
+                                };
                                 row.children(self.stream_menu(popup_width, quality_width, cx))
                                     .child(self.speed_menu(popup_width, cx))
-                                    .when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
+                            })
+                            .when(!compact, |row| {
+                                row.when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
                                     .when(!docked, |row| {
                                         row.child(
                                             div()
@@ -780,6 +881,18 @@ impl DetailView {
 #[cfg(test)]
 mod tests {
     use super::ControlLayout;
+
+    #[test]
+    fn navigation_reserves_space_before_selecting_the_editor_layout() {
+        use ControlLayout::*;
+        assert_eq!(ControlLayout::for_strip(780., false, false, false), Wide);
+        assert_eq!(ControlLayout::for_strip(780., false, true, false), Medium);
+        assert_eq!(ControlLayout::for_strip(858., false, true, true), Wide);
+        assert_eq!(ControlLayout::for_strip(560., false, true, true), CompactQueue);
+        assert_eq!(ControlLayout::for_strip(560., false, false, true), CompactQueue);
+        assert_eq!(ControlLayout::for_strip(600., true, true, true), CompactQueue);
+        assert_eq!(ControlLayout::for_strip(500., false, false, false), Compact);
+    }
 
     #[test]
     fn control_layout_switches_at_the_player_width_breakpoints() {

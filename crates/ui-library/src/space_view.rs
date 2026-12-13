@@ -827,6 +827,7 @@ fn video_link(item: &ContentItem) -> Option<&VideoLink> {
 fn video_entries(items: &[ContentItem]) -> impl Iterator<Item = Episode> + '_ {
     items.iter().filter_map(|item| {
         Some(Episode {
+            cover: item.image.clone(),
             link: video_link(item)?.clone(),
             cid: None,
             title: item.title.clone(),

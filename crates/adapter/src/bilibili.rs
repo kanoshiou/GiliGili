@@ -670,6 +670,12 @@ impl SeasonEpisode {
             .or_else(|| self.arc.as_ref().and_then(|arc| arc.duration))
             .filter(|&seconds| seconds > 0)
             .map(std::time::Duration::from_secs);
+        let cover = self
+            .arc
+            .as_ref()
+            .and_then(|arc| arc.pic.as_deref())
+            .and_then(image_url)
+            .map(Into::into);
         let title = self
             .title
             .filter(|title| !title.trim().is_empty())
@@ -679,6 +685,7 @@ impl SeasonEpisode {
                 VideoId::Av(aid) => format!("av{aid}"),
             });
         Some(Episode {
+            cover,
             cid,
             link: VideoLink { id, part, start: None },
             title,
@@ -1056,7 +1063,7 @@ mod tests {
                 {"episodes": [
                     {"aid": 64831882, "title": "后篇", "cid": 22,
                      "pages": [{"page": 1, "cid": 11}, {"page": 2, "cid": 22}]},
-                    {"bvid": "BV1Q541167Qg", "arc": {"title": "附录"}}
+                    {"bvid": "BV1Q541167Qg", "arc": {"title": "附录", "pic": "//i0.hdslb.com/bfs/archive/extra.jpg"}}
                 ]}
             ]
         });
@@ -1065,6 +1072,10 @@ mod tests {
 
         assert_eq!(collection.title, "实况合集");
         let episodes = collection.episodes;
+        assert_eq!(
+            episodes[2].cover.as_deref(),
+            Some("https://i0.hdslb.com/bfs/archive/extra.jpg")
+        );
         assert_eq!(
             episodes
                 .iter()

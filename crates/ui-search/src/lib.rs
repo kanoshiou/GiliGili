@@ -206,6 +206,7 @@ impl ReadyResults {
             Some((
                 row,
                 Episode {
+                    cover: item.cover.clone(),
                     cid: None,
                     link: link.clone(),
                     title: item.title.clone(),

@@ -1198,6 +1198,7 @@ impl MainView {
 
 fn video_episode(card: &Card, id: &VideoId) -> Episode {
     Episode {
+        cover: card.cover.clone(),
         cid: None,
         link: VideoLink { id: id.clone(), part: None, start: None },
         title: card.title.clone(),

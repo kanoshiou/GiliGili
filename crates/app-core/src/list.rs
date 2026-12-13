@@ -122,6 +122,7 @@ impl ListItem {
             && let Some(LinkTarget::Video(link)) = self.target
         {
             return Some(Episode {
+                cover: self.cover,
                 link,
                 cid: None,
                 title: self.title,
@@ -427,6 +428,7 @@ mod tests {
     #[test]
     fn reverse_starts_at_the_beginning_of_the_last_episode_without_resuming() {
         let entries = ["BV1xx411c7mD", "BV17x411w7KC"].map(|id| Episode {
+            cover: None,
             link: VideoLink::parse(id).unwrap(),
             cid: None,
             title: id.to_owned(),

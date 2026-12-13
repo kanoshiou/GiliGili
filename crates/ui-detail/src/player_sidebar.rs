@@ -174,6 +174,16 @@ impl DetailView {
         }
     }
 
+    pub(super) fn player_episodes_visible(&self) -> bool {
+        self.player_sidebar.open && self.player_sidebar.tab == SidebarTab::Episodes
+    }
+
+    pub(super) fn open_player_episodes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal_playing_episode(None);
+        self.player_sidebar.show_episodes();
+        self.open_player_sidebar(window, cx);
+    }
+
     fn open_player_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_player_input(cx);
         self.close_control_panel();
@@ -247,9 +257,9 @@ impl DetailView {
     ) -> gpui_kit::Div {
         let content = match self.player_sidebar.tab {
             SidebarTab::Related => Some(self.player_sidebar_related(window, cx).into_any_element()),
-            SidebarTab::Episodes => self
-                .player_sidebar_episode_tab()
-                .and_then(|(tab, _)| self.player_sidebar_episode_list(tab, cx)),
+            SidebarTab::Episodes => self.player_sidebar_episode_tab().and_then(|(tab, _)| {
+                self.player_episode_list(tab, super::episodes::EpisodeListLayout::PlayerSidebar, cx)
+            }),
             SidebarTab::Comments => None,
         };
         div().size_full().min_h_0().flex().flex_col().child(
@@ -394,7 +404,7 @@ impl DetailView {
                             .top_0()
                             .bottom_0()
                             .w(px(SEPARATOR))
-                            .bg(rgb(palette.border)),
+                            .bg(palette.panel_border()),
                     )
                 }),
             cx,

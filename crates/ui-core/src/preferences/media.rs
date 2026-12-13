@@ -164,6 +164,7 @@ pub struct MediaPrefs {
     pub live_buffer: Buffer,
     pub volume: Volume,
     pub audio_end: EndBehavior,
+    pub playlist_covers: bool,
     pub system_media: SystemMedia,
     pub home_mini_player: bool,
     pub scroll_mini_player: bool,
@@ -282,6 +283,7 @@ pub enum MediaChange {
     PreferredCdn(CdnKind, Option<String>),
     LiveDisplay(LiveDisplay),
     AudioEnd(EndBehavior),
+    PlaylistCovers(bool),
     PlayerSidebarWidth(PlayerSidebarWidth),
 }
 
@@ -292,6 +294,7 @@ impl MediaChange {
             Self::PreferredCdn(kind, host) => kind.set_preferred(prefs, host.clone()),
             Self::LiveDisplay(display) => prefs.live_display = *display,
             Self::AudioEnd(behavior) => prefs.audio_end = *behavior,
+            Self::PlaylistCovers(show) => prefs.playlist_covers = *show,
             Self::PlayerSidebarWidth(width) => prefs.player_sidebar_width = *width,
         }
     }
@@ -311,6 +314,7 @@ impl Default for MediaPrefs {
             live_buffer: Buffer::LIVE,
             volume: Volume::default(),
             audio_end: EndBehavior::Advance,
+            playlist_covers: true,
             system_media: SystemMedia::default(),
             home_mini_player: false,
             scroll_mini_player: true,
@@ -489,6 +493,15 @@ mod tests {
         assert!(!prefs.system_media.enabled);
         assert_eq!(prefs.system_media.track_buttons, MediaTrackButtons::Seek);
         assert!(prefs.system_media.pause_on_disconnect);
+    }
+
+    #[test]
+    fn playlists_default_to_covers_and_restore_text_mode() {
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.playlist_covers);
+        MediaChange::PlaylistCovers(false).apply(&mut prefs);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert!(!serde_json::from_str::<MediaPrefs>(&saved).unwrap().playlist_covers);
     }
 
     #[test]

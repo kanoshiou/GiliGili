@@ -179,12 +179,16 @@ impl DetailView {
         self.danmaku.composer.as_ref().map(|composer| &composer.focus.trigger)
     }
 
-    pub(super) fn danmaku_compose_button(&self, cx: &Context<Self>) -> Option<Button> {
+    pub(super) fn danmaku_compose_button(
+        &self,
+        icon: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
         let trigger_focus = self.danmaku_compose_trigger()?;
         Some(
             self.control_icon(
                 "edit-danmaku",
-                "pencil",
+                icon,
                 "编辑弹幕",
                 Some(ui_core::shortcuts::Shortcut::ComposeDanmaku),
                 cx,

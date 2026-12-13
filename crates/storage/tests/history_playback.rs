@@ -328,6 +328,7 @@ fn long_collection_locates_latest_watch_independently_of_the_opened_episode() ->
     let store = HistoryStore::open(directory.path().join("history.sqlite"))?;
     let mut episodes: Vec<_> = (1..=808)
         .map(|aid| Episode {
+            cover: None,
             link: VideoLink {
                 id: VideoId::Av(NonZeroU64::new(aid).unwrap()),
                 part: None,
@@ -359,6 +360,7 @@ fn long_collection_locates_latest_watch_independently_of_the_opened_episode() ->
 
 fn collection_episode(id: VideoId, part: Option<u32>, cid: Option<u64>) -> Episode {
     Episode {
+        cover: None,
         link: VideoLink {
             id,
             part: part.and_then(NonZeroU32::new),
