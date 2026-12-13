@@ -389,8 +389,7 @@ impl PlaybackAccount {
 
 pub trait Accounts: AccountReader {
     fn accounts(&self) -> Result<Vec<Account>, String>;
-    fn switch(&self, purpose: Purpose, identity: Identity) -> Result<(), String>;
-    fn switch_all(&self, identity: Identity) -> Result<(), String>;
+    fn assign(&self, purposes: &[Purpose], identity: Identity) -> Result<(), String>;
     fn preview_login(&self, request: LoginRequest) -> Result<LoginAssignment, String>;
     fn login(&self, request: LoginRequest, session: &Session) -> Result<LoginOutcome, String>;
     fn forget(&self, mid: NonZeroU64) -> Result<bool, String>;
@@ -403,16 +402,20 @@ pub trait Accounts: AccountReader {
         identity: Identity,
     ) -> Result<Vec<Purpose>, String> {
         let mut changed = Vec::new();
+        let previous_main = if purpose == Some(Purpose::Main) {
+            Some(self.selected(Purpose::Main)?)
+        } else {
+            None
+        };
         for item in Purpose::ALL {
-            if purpose.is_none_or(|purpose| purpose == item) && self.selected(item)? != identity {
+            let current = self.selected(item)?;
+            let follows_main = previous_main == Some(current);
+            if (purpose.is_none_or(|purpose| purpose == item) || follows_main) && current != identity {
                 changed.push(item);
             }
         }
         if !changed.is_empty() {
-            match purpose {
-                Some(purpose) => self.switch(purpose, identity)?,
-                None => self.switch_all(identity)?,
-            }
+            self.assign(&changed, identity)?;
         }
         Ok(changed)
     }

@@ -446,12 +446,15 @@ impl Accounts for AccountStore {
         Self::accounts(self).map_err(|error| error.to_string())
     }
 
-    fn switch(&self, purpose: Purpose, identity: Identity) -> Result<(), String> {
-        Self::switch(self, purpose, identity).map_err(|error| error.to_string())
-    }
-
-    fn switch_all(&self, identity: Identity) -> Result<(), String> {
-        Self::switch_all(self, identity).map_err(|error| error.to_string())
+    fn assign(&self, purposes: &[Purpose], identity: Identity) -> Result<(), String> {
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|error| error.to_string())?;
+        for &purpose in purposes {
+            self.switch(purpose, identity).map_err(|error| error.to_string())?;
+        }
+        transaction.commit().map_err(|error| error.to_string())
     }
 
     fn preview_login(&self, request: LoginRequest) -> Result<LoginAssignment, String> {
@@ -500,6 +503,27 @@ impl Accounts for AccountStore {
 mod tests {
     use super::*;
     use app_core::accounts::{AccountScope, AccountSelection, LoginTarget, PlaybackAccount};
+
+    #[test]
+    fn promoting_an_account_moves_only_following_purposes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();
+        for mid in 1..=3 {
+            store.login(LoginRequest::Add, &qr_session(mid)).unwrap();
+        }
+        let playback = Identity::Saved(qr_session(2).account().mid);
+        let main = Identity::Saved(qr_session(3).account().mid);
+        store
+            .select_identity(Some(Purpose::Recommendations), Identity::Guest)
+            .unwrap();
+        store.select_identity(Some(Purpose::Playback), playback).unwrap();
+        let changed = store.select_identity(Some(Purpose::Main), main).unwrap();
+        assert_eq!(changed, [Purpose::Main, Purpose::History]);
+        assert_eq!(store.selected(Purpose::History).unwrap(), main);
+        assert_eq!(store.selected(Purpose::Main).unwrap(), main);
+        assert_eq!(store.selected(Purpose::Recommendations).unwrap(), Identity::Guest);
+        assert_eq!(store.selected(Purpose::Playback).unwrap(), playback);
+    }
 
     #[test]
     fn first_qr_login_assigns_all_purposes_and_later_logins_preserve_choices() {
