@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use app_core::danmaku::{Danmaku, Index, Mode, Segment, UserHash, segment_index};
+use app_core::danmaku::{Danmaku, Index, Layer, Mode, Segment, UserHash, segment_index};
 
 use prost::Message;
 
@@ -161,7 +161,7 @@ fn decodes_advanced_motion_with_mixed_coordinates_and_alpha() {
     let comment = &segment.comments[0];
     let motion = comment.advanced.as_deref().unwrap();
     assert_eq!(comment.display_text(), "Move");
-    assert_eq!(motion.sample(1.), ([0.625, 0.375], 0.5));
+    assert_eq!(motion.sample(1., [800., 400.], [0.; 2]), ([690., 430.], 0.5));
     assert!(motion.outline);
 }
 
@@ -206,7 +206,7 @@ fn ignores_invalid_or_unrelated_animations_and_preserves_plain_text() {
             animation: animation.into(),
             ..WireDanmaku::default()
         }
-        .into_comment()
+        .into_comment(0)
         .unwrap();
         assert!(row.picture.is_none());
         assert_eq!(row.display_text(), "hello");
@@ -258,4 +258,103 @@ fn sends_use_confirmed_picture_metadata_and_require_a_valid_id() {
     }
     let malformed: super::Sent = serde_json::from_str(r#"{"dmid_str":"0"}"#).unwrap();
     assert!(malformed.into_sent().is_err());
+}
+
+fn parse_advanced(text: &str) -> Option<app_core::danmaku::Advanced> {
+    super::parse_advanced(text, Layer { segment: 1, order: 0 })
+}
+
+#[test]
+fn path_overrides_shared_line_coordinates_in_the_wind_sequence() {
+    let cues = [
+        (61500, "风", 4., "M128,145L127,146L123,147L117,148L78,148L78,148", [78., 148.]),
+        (61800, "起", 3.5, "M133,237L130,237L81,237L81,236L81,236", [81., 236.]),
+        (62000, "兮", 3.5, "M121,293L120,294L93,294L91,293L78,293L78,293", [78., 293.]),
+        (62500, "云", 3., "M123,348L120,349L98,348L88,347L79,347L79,347", [79., 347.]),
+        (64000, "扬", 1., "M120,484L113,484L72,484L72,484", [72., 484.]),
+    ];
+    for (start, text, duration, path, end) in cues {
+        let raw = format!(
+            r#"["176","126","1-1","{duration}","{text}","0","0","25","132","60",0,1,"SimHei",1,"{path}"]"#
+        );
+        let motion = parse_advanced(&raw).unwrap();
+        assert_eq!(motion.family.as_deref(), Some("SimHei"));
+        for time in [63167, 64167] {
+            if time < start {
+                continue;
+            }
+            let elapsed = f64::from(time - start) / 1000.;
+            assert!(elapsed < motion.duration);
+            for viewport in [[800., 600.], [1920., 1080.]] {
+                assert_eq!(motion.sample(elapsed, viewport, [60.; 2]), (end, 1.));
+            }
+        }
+    }
+}
+
+#[test]
+fn preserves_paint_order_when_sorting_advanced_cues_for_playback() {
+    let comment = |id, progress, text: &str| WireDanmaku {
+        id,
+        mode: 7,
+        progress,
+        text: text.to_owned(),
+        ..WireDanmaku::default()
+    };
+    let bytes = WireSegment {
+        comments: vec![
+            comment(1, 62000, r#"[78,293,1,3.5,"兮"]"#),
+            comment(2, 61709, r#"[10,9,"1-1",4,"大风起兮云飞扬",4,3,58,310,700,0,1,"FangSong",1]"#),
+        ],
+        ..WireSegment::default()
+    }
+    .encode_to_vec();
+    let segment = decode_segment(&bytes).unwrap();
+    let blue = segment.comments[0].advanced.as_ref().unwrap();
+    let red = segment.comments[1].advanced.as_ref().unwrap();
+    assert!(blue.layer > red.layer);
+    assert_eq!(blue.sample(1.458, [1000., 600.], [350., 50.]).0, [58., 310.]);
+    assert_eq!(blue.rotation, 4.);
+    assert_eq!(blue.family.as_deref(), Some("FangSong"));
+}
+
+#[test]
+fn interpolates_path_distance_with_delay_and_independent_fade() {
+    let motion = parse_advanced(
+        r#"[0,0,"1-0",4,"a\rb",0,0,99,99,2000,1000,0,"\"Microsoft YaHei\"",1,"M0,0L0,0L3,4L18,4L18,4"]"#,
+    )
+    .unwrap();
+    assert_eq!(motion.text, "a\nb");
+    assert_eq!(motion.family.as_deref(), Some("Microsoft YaHei"));
+    assert!(!motion.outline);
+    let sample = |time| motion.sample(time, [500., 200.], [20.; 2]);
+    assert_eq!(sample(0.5), ([0., 0.], 0.875));
+    assert_eq!(sample(2.), ([3., 4.], 0.5));
+    assert_eq!(sample(2.5), ([9.25, 4.], 0.375));
+    assert_eq!(sample(3.), ([18., 4.], 0.25));
+    assert_eq!(sample(3.5), ([18., 4.], 0.125));
+}
+
+#[test]
+fn handles_stationary_and_malformed_paths() {
+    let parse = |path: &str| {
+        parse_advanced(&format!(r#"[1,"1","1-1",4,"字",0,0,-4,50,0,500,1,"SimSun",0,"{path}"]"#))
+    };
+    for path in ["M12,4", "M12,4L12,4"] {
+        let motion = parse(path).unwrap();
+        assert_eq!(motion.sample(1., [800.; 2], [0.; 2]).0, [12., 4.]);
+    }
+    for path in ["M1", "M1,2L", "M1,2LNaN,4", "M1,2L3,1e100", "L1,2"] {
+        assert!(parse(path).is_none());
+    }
+    let motion = parse("").unwrap();
+    assert_eq!(motion.sample(0., [800.; 2], [0.; 2]).0, [1., 1.]);
+    assert_eq!(motion.sample(0.5, [800.; 2], [0.; 2]).0, [-4., 50.]);
+}
+
+#[test]
+fn anchors_relative_text_at_edges_on_resize() {
+    let motion = parse_advanced(r#"[0.95,"0.9",1,2,"text"]"#).unwrap();
+    assert_eq!(motion.sample(0., [400., 200.], [80., 25.]).0, [300., 155.]);
+    assert_eq!(motion.sample(0., [2000., 500.], [80., 25.]).0, [1900., 450.]);
 }

@@ -1,3 +1,5 @@
+mod advanced;
+pub use advanced::{Advanced, Coordinate, Layer, Polyline, Trajectory};
 pub mod mask;
 
 use std::{
@@ -119,39 +121,6 @@ impl UserHash {
 
     pub fn from_uid(uid: NonZeroU64) -> Self {
         Self(crc32fast::hash(uid.to_string().as_bytes()))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Advanced {
-    pub text: String,
-    pub from: [f32; 2],
-    pub to: [f32; 2],
-    pub alpha: (f32, f32),
-    pub duration: f64,
-    pub travel: f64,
-    pub delay: f64,
-    pub ease_in: bool,
-    pub outline: bool,
-    pub rotation: f32,
-    pub horizontal_scale: f32,
-}
-
-impl Advanced {
-    pub fn sample(&self, elapsed: f64) -> ([f32; 2], f32) {
-        let fraction = if elapsed <= self.delay {
-            0.
-        } else if self.travel == 0. {
-            1.
-        } else {
-            ((elapsed - self.delay) / self.travel).clamp(0., 1.) as f32
-        };
-        let fraction = if self.ease_in { fraction.powi(3) } else { fraction };
-        let offset =
-            std::array::from_fn(|axis| self.from[axis] + (self.to[axis] - self.from[axis]) * fraction);
-        let fade = (elapsed / self.duration).clamp(0., 1.) as f32;
-        let opacity = self.alpha.0 + (self.alpha.1 - self.alpha.0) * fade;
-        (offset, opacity)
     }
 }
 

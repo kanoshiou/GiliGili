@@ -402,7 +402,7 @@ impl DanmakuState {
                 continue;
             }
             let own = uid.is_some() && uid == row.user_hash;
-            if merge && !own {
+            if merge && !own && row.advanced.is_none() {
                 let key = (row.text.as_str(), row.picture.as_deref());
                 if let Some(&(start, index)) = latest.get(&key)
                     && row.position - start <= MERGE_WINDOW
@@ -768,6 +768,7 @@ impl DetailView {
                 cues: state.cues.clone(),
                 style: state.style(fullscreen),
                 timeline: Timeline::Video {
+                    picture,
                     seek_revision: status.seek_revision,
                     interaction: interaction.map(|owner| {
                         Rc::new(move |id, cx: &App| {
@@ -782,7 +783,6 @@ impl DetailView {
                     }),
                     mask: state.avoid_subjects().then(|| VideoMask {
                         segments: state.mask.segments(),
-                        picture,
                         rotation: self.video_options().rotation,
                     }),
                 },

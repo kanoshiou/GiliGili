@@ -1,3 +1,4 @@
+mod advanced;
 mod counter;
 mod hover;
 
@@ -21,6 +22,7 @@ use gpui_kit::{
 use media_core::danmaku::Clock;
 use smallvec::SmallVec;
 
+use advanced::AdvancedText;
 use counter::Counter;
 use hover::Interaction;
 use crate::ui::{Palette, emote};
@@ -81,6 +83,7 @@ struct State {
 
 pub enum Timeline {
     Video {
+        picture: Size<Pixels>,
         seek_revision: u64,
         interaction: Option<HoverActions>,
         mask: Option<VideoMask>,
@@ -107,13 +110,17 @@ impl View for VideoOverlay {
 
 pub struct VideoMask {
     pub segments: [Option<Arc<Segment>>; 2],
-    pub picture: Size<Pixels>,
     pub rotation: u16,
 }
 
 impl VideoMask {
-    fn at(&self, position: f64, viewport: Bounds<Pixels>) -> Option<VisibleMask<'_>> {
-        if self.picture.width <= px(0.) || self.picture.height <= px(0.) {
+    fn at(
+        &self,
+        position: f64,
+        viewport: Bounds<Pixels>,
+        picture: Size<Pixels>,
+    ) -> Option<VisibleMask<'_>> {
+        if picture.width <= px(0.) || picture.height <= px(0.) {
             return None;
         }
         let position = Duration::try_from_secs_f64(position).ok()?;
@@ -124,7 +131,7 @@ impl VideoMask {
             .find_map(|segment| segment.at(position))?;
         Some(VisibleMask {
             coverage,
-            picture: Bounds::centered_at(viewport.center(), self.picture),
+            picture: Bounds::centered_at(viewport.center(), picture),
             viewport,
             rotation: self.rotation,
         })
@@ -221,11 +228,15 @@ impl Overlay {
                 }
 
                 let frame_time = window.frame_time();
-                let (position, moving, mask, stabilize_scrolling) = match timeline {
-                    Timeline::Live(start) => {
-                        (frame_time.saturating_duration_since(start).as_secs_f64(), true, None, false)
-                    }
-                    Timeline::Video { seek_revision, ref mask, .. } => {
+                let (position, moving, mask, stabilize_scrolling, regular_size) = match timeline {
+                    Timeline::Live(start) => (
+                        frame_time.saturating_duration_since(start).as_secs_f64(),
+                        true,
+                        None,
+                        false,
+                        bounds.size,
+                    ),
+                    Timeline::Video { picture, seek_revision, ref mask, .. } => {
                         if *current_revision != seek_revision {
                             *current_revision = seek_revision;
                             *layout = None;
@@ -235,8 +246,12 @@ impl Overlay {
                             interaction.clear();
                             return;
                         };
-                        let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds));
-                        (position, moving, mask, true)
+                        let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds, picture));
+                        let regular_size = size(
+                            picture.width.min(bounds.size.width),
+                            picture.height.min(bounds.size.height),
+                        );
+                        (position, moving, mask, true, regular_size)
                     }
                 };
 
@@ -246,9 +261,9 @@ impl Overlay {
                     ..window.text_style().font()
                 };
                 if layout.as_ref().is_none_or(|layout| {
-                    layout.size != bounds.size || layout.style != layout_style || layout.font != font
+                    layout.size != regular_size || layout.style != layout_style || layout.font != font
                 }) {
-                    *layout = Some(Layout::new(cues.clone(), layout_style, bounds.size, font));
+                    *layout = Some(Layout::new(cues.clone(), layout_style, regular_size, font));
                     interaction.clear();
                 }
                 let Some(layout) = layout.as_mut() else {
@@ -353,7 +368,7 @@ impl Layout {
         if let Some(item) = self.active.first() {
             from = from.min(item.motion.start);
         }
-        if let Some(entry) = self.advanced.first() {
+        for entry in &self.advanced {
             from = from.min(entry.start);
         }
         let old = self.cues.partition_point(|cue| cue.position < from);
@@ -411,6 +426,7 @@ impl Layout {
             }
         }
         self.warmed = warm_end;
+        let previous_count = self.advanced.len();
         for index in pending {
             let cue = &self.cues[index];
             if let Some(motion) = &cue.advanced {
@@ -420,7 +436,7 @@ impl Layout {
                         start: cue.position,
                         motion: motion.clone(),
                         time: CueTime::default(),
-                        text: AdvancedText::new(cue, motion, self.style, &self.font, window),
+                        text: AdvancedText::new(cue, motion, &self.font, window, cx),
                     });
                 }
                 continue;
@@ -462,6 +478,9 @@ impl Layout {
                 });
             }
         }
+        if previous_count != self.advanced.len() {
+            self.advanced.sort_by_key(|entry| entry.motion.layer);
+        }
         self.next = self.next.max(end);
         self.active.retain(|item| item.motion.expires() > position - 0.15);
 
@@ -492,6 +511,7 @@ impl Layout {
         stabilize_scrolling: bool,
     ) -> impl Iterator<Item = DrawCue<'_>> {
         let position = self.position;
+        let regular_viewport = Bounds::centered_at(viewport.center(), self.size);
         let regular = self.active.iter().filter_map(move |item| {
             let motion = &item.motion;
             if position < motion.start || position >= motion.expires() {
@@ -500,10 +520,11 @@ impl Layout {
             Some(DrawCue {
                 id: item.id,
                 placement: Placement {
-                    origin: viewport.origin + point(px(motion.x(position) as f32), px(motion.y)),
+                    origin: regular_viewport.origin + point(px(motion.x(position) as f32), px(motion.y)),
                     opacity: 1.,
                 },
                 text: DrawText::Regular {
+                    viewport: regular_viewport,
                     text: &item.text,
                     stable_glyphs: stabilize_scrolling && motion.velocity != 0.,
                 },
@@ -514,11 +535,15 @@ impl Layout {
             if elapsed < 0. {
                 return None;
             }
-            let ([x, y], opacity) = item.motion.sample(elapsed);
+            let ([x, y], opacity) = item.motion.sample(
+                elapsed,
+                [viewport.size.width.into(), viewport.size.height.into()],
+                item.text.extent(),
+            );
             Some(DrawCue {
                 id: item.id,
                 placement: Placement {
-                    origin: viewport.origin + point(viewport.size.width * x, viewport.size.height * y),
+                    origin: viewport.origin + point(px(x), px(y)),
                     opacity,
                 },
                 text: DrawText::Advanced(&item.text),
@@ -575,7 +600,11 @@ struct DrawCue<'a> {
 }
 
 enum DrawText<'a> {
-    Regular { text: &'a Text, stable_glyphs: bool },
+    Regular {
+        viewport: Bounds<Pixels>,
+        text: &'a Text,
+        stable_glyphs: bool,
+    },
     Advanced(&'a AdvancedText),
 }
 
@@ -593,7 +622,7 @@ impl DrawCue<'_> {
             return;
         }
         let text_bounds = match self.text {
-            DrawText::Regular { text, .. } => {
+            DrawText::Regular { viewport, text, .. } => {
                 if origin.x >= viewport.right() || origin.x + text.width <= viewport.left() {
                     return;
                 }
@@ -605,8 +634,11 @@ impl DrawCue<'_> {
             return;
         }
         let paint = |window: &mut Window| match self.text {
-            DrawText::Regular { text, stable_glyphs } => {
-                text.paint(origin, opacity, stable_glyphs, window)
+            DrawText::Regular { viewport: bounds, text, stable_glyphs } => {
+                window.with_content_mask(
+                    (bounds != viewport).then_some(ContentMask { bounds }),
+                    |window| text.paint(origin, opacity, stable_glyphs, window),
+                );
             }
             DrawText::Advanced(text) => text.paint(origin, opacity, window, cx),
         };
@@ -966,169 +998,10 @@ struct AdvancedEntry {
     text: AdvancedText,
 }
 
-enum AdvancedText {
-    Plain(Text),
-    Rotated(RotatedText),
-}
-
-impl AdvancedText {
-    fn new(cue: &Cue, motion: &Advanced, style: Style, font: &Font, window: &Window) -> Self {
-        let font_size = cue_size(cue, style);
-        let outline = if motion.outline { style.outline } else { 0. };
-        let line_height = px(font_size * style.line_height);
-        let color = rgb(cue.color).into();
-        let mut width = px(0.);
-        let mut height = px(0.);
-        let mut parts = Vec::new();
-        for text in motion.text.lines() {
-            let line = shape(text.to_owned(), font_size, font, window);
-            let height_here = (line.ascent + line.descent).max(line_height);
-            let baseline = (height_here + line.ascent - line.descent) / 2. + height;
-            width = width.max(line.width);
-            height += height_here;
-            parts.push(TextPart {
-                line,
-                offset: point(px(0.), baseline),
-                color,
-                gradient: false,
-                emote: None,
-            });
-        }
-        let text = Text {
-            counter: None,
-            parts,
-            width,
-            height,
-            padding_x: px(0.),
-            outline,
-            own: false,
-        };
-        if motion.rotation == 0. && motion.horizontal_scale == 1. {
-            Self::Plain(text)
-        } else {
-            Self::Rotated(RotatedText::new(&text, motion, font_size, style.font_weight, color))
-        }
-    }
-
-    fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
-        match self {
-            Self::Plain(text) => text.bounds(origin),
-            Self::Rotated(text) => Bounds::new(origin + text.bounds.origin, text.bounds.size),
-        }
-    }
-
-    fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &gpui_kit::App) {
-        match self {
-            Self::Plain(text) => text.paint(origin, opacity, false, window),
-            Self::Rotated(text) => text.paint(origin, opacity, window, cx),
-        }
-    }
-}
-
-struct RotatedText {
-    bounds: Bounds<Pixels>,
-    color: Hsla,
-    fill: SvgMask,
-    stroke: Option<SvgMask>,
-}
-
-impl RotatedText {
-    fn new(text: &Text, motion: &Advanced, font_size: f32, weight: u16, color: Hsla) -> Self {
-        let rotation = motion.rotation;
-        let scale = motion.horizontal_scale;
-        let (sin, cos) = rotation.to_radians().sin_cos();
-        let width = f32::from(text.width);
-        let height = f32::from(text.height);
-        let outline = text.outline;
-        let mut min = point(0_f32, 0_f32);
-        let mut max = min;
-        for (x, y) in [(0., height), (width, 0.), (width, height)] {
-            let x = x * scale;
-            let at = point(x * cos - y * sin, x * sin + y * cos);
-            min = point(min.x.min(at.x), min.y.min(at.y));
-            max = point(max.x.max(at.x), max.y.max(at.y));
-        }
-        let padding = outline + 2.;
-        let left = min.x - padding;
-        let top = min.y - padding;
-        let width = (max.x - min.x + padding * 2.).ceil();
-        let height = (max.y - min.y + padding * 2.).ceil();
-        let bounds = Bounds::new(point(px(left), px(top)), size(px(width), px(height)));
-        let mut lines = String::new();
-        for (line, part) in motion.text.lines().zip(&text.parts) {
-            use std::fmt::Write as _;
-            let baseline = f32::from(part.offset.y);
-            let _ = write!(lines, "<text x=\"0\" y=\"{baseline}\">");
-            for character in line.chars() {
-                match character {
-                    '&' => lines.push_str("&amp;"),
-                    '<' => lines.push_str("&lt;"),
-                    '>' => lines.push_str("&gt;"),
-                    character if !character.is_control() => lines.push(character),
-                    _ => lines.push(' '),
-                }
-            }
-            lines.push_str("</text>");
-        }
-        let mask = |paint: &str| {
-            SvgMask::new(format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{left} {top} {width} {height}"><g transform="rotate({rotation}) scale({scale} 1)" font-family="sans-serif" font-size="{font_size}" font-weight="{weight}" {paint}>{lines}</g></svg>"#
-            ))
-        };
-        let fill = mask("fill=\"white\"");
-        let stroke = (outline > 0.).then(|| {
-            mask(&format!(
-                r#"fill="none" stroke="white" stroke-width="{}" stroke-linejoin="round""#,
-                outline * 2.
-            ))
-        });
-        Self { bounds, color, fill, stroke }
-    }
-
-    fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &gpui_kit::App) {
-        if opacity <= 0. {
-            return;
-        }
-        let bounds = Bounds::new(origin + self.bounds.origin, self.bounds.size);
-        if !bounds.intersects(&window.content_mask().bounds) {
-            return;
-        }
-        if let Some(stroke) = &self.stroke {
-            stroke.paint(bounds, gpui_kit::black().opacity(opacity), window, cx);
-        }
-        self.fill.paint(bounds, self.color.opacity(opacity), window, cx);
-    }
-}
-
-struct SvgMask {
-    key: gpui_kit::SharedString,
-    data: String,
-}
-
-impl SvgMask {
-    fn new(data: String) -> Self {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        data.hash(&mut hash);
-        let key = format!("advanced-danmaku-{:016x}", hash.finish()).into();
-        Self { key, data }
-    }
-
-    fn paint(&self, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window, cx: &gpui_kit::App) {
-        let _ = window.paint_svg(
-            bounds,
-            self.key.clone(),
-            Some(self.data.as_bytes()),
-            gpui_kit::TransformationMatrix::unit(),
-            color,
-            cx,
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::danmaku::{Coordinate, Layer, Trajectory};
 
     fn layout() -> Layout {
         let style = Style {
@@ -1209,9 +1082,13 @@ mod tests {
             start: 0.,
             time: CueTime::default(),
             motion: Arc::new(Advanced {
+                layer: Layer { segment: 1, order: 0 },
                 text: "测试".into(),
-                from: [0., 0.],
-                to: [1., 0.],
+                family: None,
+                trajectory: Trajectory::Line {
+                    from: [Coordinate::Absolute(0.); 2],
+                    to: [Coordinate::Relative(1.), Coordinate::Absolute(0.)],
+                },
                 alpha: (1., 0.),
                 duration: 8.,
                 travel: 8.,
@@ -1221,8 +1098,11 @@ mod tests {
                 rotation: 0.,
                 horizontal_scale: 1.,
             }),
-            text: AdvancedText::Plain(sample_text()),
+            text: AdvancedText::Plain { text: sample_text(), shadow: None },
         });
+        let stage = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(400.)));
+        let positions: Vec<_> = layout.draw_cues(stage, true).map(|cue| cue.placement.origin).collect();
+        assert_eq!(positions, [point(px(210.), px(120.)), point(px(228.75), px(20.))]);
         let viewport = Bounds::new(Point::default(), layout.size);
         layout.advance(6., fixed);
         assert_eq!(layout.draw_cues(viewport, true).count(), 2);
@@ -1230,7 +1110,7 @@ mod tests {
         assert_eq!(layout.next_visual_change(), Some(9.));
         layout.advance(20., advanced);
         let frame = layout.draw_cues(viewport, true).next().unwrap().placement;
-        assert_eq!(frame.origin.x, px(375.));
+        assert_eq!(frame.origin.x, px(468.75));
         assert_eq!(frame.opacity, 0.25);
         layout.advance(21., None);
         layout.advance(22., None);

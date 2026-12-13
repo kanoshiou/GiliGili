@@ -1,3 +1,4 @@
+mod advanced;
 mod mask;
 
 use std::{
@@ -7,8 +8,8 @@ use std::{
 };
 
 use app_core::danmaku::{
-    Action, ActionResult, Advanced, Danmaku, DanmakuService, Draft, Expression, Index, Mode, Picture,
-    Segment, SendColor, SentDanmaku, SendMode, SendSize, UserHash, mask::Track,
+    Action, ActionResult, Danmaku, DanmakuService, Draft, Expression, Index, Layer, Mode, Picture,
+    Segment, SendColor, SentDanmaku, SendMode, SendSize, UserHash, mask::Track, segment_index,
 };
 use prost::Message;
 use reqwest::{
@@ -19,6 +20,7 @@ use reqwest::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 
+use advanced::parse_advanced;
 use super::{
     ALREADY_LIKED, API, Api, Envelope, RequestError, SITE,
     accounts::{Buvid, Session},
@@ -396,7 +398,8 @@ pub(super) fn decode_segment(bytes: &[u8]) -> Result<Segment, prost::DecodeError
     let mut comments: Vec<_> = segment
         .comments
         .into_iter()
-        .filter_map(WireDanmaku::into_comment)
+        .enumerate()
+        .filter_map(|(order, comment)| comment.into_comment(order))
         .collect();
     comments.sort_by_key(|comment| comment.position);
 
@@ -527,7 +530,7 @@ struct WireDanmaku {
 }
 
 impl WireDanmaku {
-    fn into_comment(self) -> Option<Danmaku> {
+    fn into_comment(self, order: usize) -> Option<Danmaku> {
         let id = u64::try_from(self.id)
             .ok()
             .and_then(NonZeroU64::new)
@@ -556,7 +559,10 @@ impl WireDanmaku {
             return None;
         }
         let advanced = (mode == Mode::Advanced)
-            .then(|| parse_advanced(&self.text).map(Arc::new))
+            .then(|| {
+                parse_advanced(&self.text, Layer { segment: segment_index(position), order })
+                    .map(Arc::new)
+            })
             .flatten();
         Some(Danmaku {
             id,
@@ -573,73 +579,6 @@ impl WireDanmaku {
             weight: self.weight,
         })
     }
-}
-
-fn parse_advanced(content: &str) -> Option<Advanced> {
-    let values: Vec<Value> = serde_json::from_str(content)
-        .or_else(|_| serde_json::from_str(&content.replace('\n', "\\n").replace('\r', "\\r")))
-        .ok()?;
-    let number = |index| {
-        let value: &Value = values.get(index)?;
-        value
-            .as_f64()
-            .or_else(|| value.as_str()?.trim().parse().ok())
-            .filter(|value: &f64| value.is_finite())
-    };
-    let coordinate = |index, extent| {
-        let value = number(index)?;
-        let absolute = value.abs() > 1.
-            || matches!(values.get(index), Some(Value::String(raw)) if !raw.contains('.'));
-        let fraction = if absolute { value / extent } else { value };
-        Some((fraction as f32).clamp(-100., 100.))
-    };
-    let (start_x, end_x) = endpoints(coordinate(0, 1920.), coordinate(7, 1920.));
-    let (start_y, end_y) = endpoints(coordinate(1, 1080.), coordinate(8, 1080.));
-    let alpha_at = |value: &str| {
-        value
-            .trim()
-            .parse::<f32>()
-            .ok()
-            .filter(|alpha| alpha.is_finite())
-            .map(|alpha| alpha.clamp(0., 1.))
-    };
-    let alpha = if let Some(raw) = values.get(2)?.as_str() {
-        if let Some((start, end)) = raw.split_once('-') {
-            (alpha_at(start)?, alpha_at(end)?)
-        } else {
-            let alpha = alpha_at(raw)?;
-            (alpha, alpha)
-        }
-    } else {
-        let alpha = number(2)?.clamp(0., 1.) as f32;
-        (alpha, alpha)
-    };
-    let duration = number(3).filter(|duration| *duration > 0.)?;
-    let text = values.get(4)?.as_str()?.trim_end();
-    if text.trim().is_empty() {
-        return None;
-    }
-    let outline = values.get(11).is_some_and(|value| {
-        value.as_bool() == Some(true) || value.as_str() == Some("true") || number(11) == Some(1.)
-    });
-    let degrees = |index| (number(index).unwrap_or(0.) % 360.) as f32;
-    Some(Advanced {
-        text: text.to_owned(),
-        from: [start_x, start_y],
-        to: [end_x, end_y],
-        alpha,
-        duration,
-        travel: (number(9).map_or(duration, |time| time / 1000.)).max(0.),
-        delay: number(10).map_or(0., |time| time / 1000.).max(0.),
-        ease_in: number(13) == Some(1.),
-        outline,
-        rotation: degrees(5),
-        horizontal_scale: degrees(6).to_radians().cos(),
-    })
-}
-
-fn endpoints(start: Option<f32>, end: Option<f32>) -> (f32, f32) {
-    (start.or(end).unwrap_or_default(), end.or(start).unwrap_or_default())
 }
 
 #[cfg(test)]

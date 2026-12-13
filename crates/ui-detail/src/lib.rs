@@ -2679,15 +2679,7 @@ impl DetailView {
                 let (video, picture) = self.positioned_frame(player.as_ref(), status, layout, window);
                 let danmaku = self
                     .danmaku_overlay(status, progress, fullscreen, picture, Some(cx.weak_entity()), cx)
-                    .map(|overlay| {
-                        div().absolute().inset_0().flex().items_center().justify_center().child(
-                            div()
-                                .flex_none()
-                                .w(picture.width.min(px(size[0])))
-                                .h(picture.height.min(px(size[1])))
-                                .child(overlay),
-                        )
-                    });
+                    .map(|overlay| div().absolute().inset_0().child(overlay));
                 stage
                     .on_mouse_down(
                         MouseButton::Left,
