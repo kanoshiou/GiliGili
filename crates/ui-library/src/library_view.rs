@@ -7,7 +7,10 @@ use app_core::{
     Application, RequestError,
     accounts::Purpose,
     links::LinkTarget,
-    list::{Cursor, HistoryCategory, List, ListItem, ListKey, ListPage, Progress, WatchLaterQuery},
+    list::{
+        Cursor, FirstPageMode, HistoryCategory, List, ListItem, ListKey, ListPage, Progress,
+        WatchLaterQuery,
+    },
 };
 use gpui_kit::{
     App, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
@@ -164,6 +167,7 @@ impl Entries {
 pub struct LibraryView {
     preview: bool,
     preview_refresh: Option<Task<()>>,
+    preview_failed: bool,
     list: LibraryList,
     search: Entity<InputState>,
     _search_events: Subscription,
@@ -189,6 +193,10 @@ impl EventEmitter<LibraryEvent> for LibraryView {}
 
 impl LibraryView {
     pub fn restore(visit: LibraryVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::create(visit, false, window, cx)
+    }
+
+    fn create(visit: LibraryVisit, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let LibraryVisit { list, input, keyword, watch_later, history, layout } = visit;
         let (search, _search_events) = {
             let input = cx.new(|cx| {
@@ -214,8 +222,9 @@ impl LibraryView {
         });
         let previous = history.as_ref().map(|(uid, _)| *uid);
         let mut view = Self {
-            preview: false,
+            preview,
             preview_refresh: None,
+            preview_failed: false,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
             hovered: None,
@@ -236,19 +245,27 @@ impl LibraryView {
             palette: Palette::LIGHT,
             width: 720.,
         };
-        view.load_first_page(&[], previous, cx);
+        let mode = if preview {
+            FirstPageMode::Preview
+        } else {
+            FirstPageMode::Open
+        };
+        view.load_first_page(&[], previous, mode, cx);
         view
     }
 
     pub fn preview(list: LibraryList, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::restore(LibraryVisit::new(list), window, cx);
-        view.preview = true;
-        view
+        Self::create(LibraryVisit::new(list), true, window, cx)
     }
 
     pub fn activate_preview(&mut self, entering: bool, cx: &mut Context<Self>) {
-        if entering && self.can_refresh() && !matches!(self.contents, Read::Loading { .. }) {
-            self.first_page(&[], cx);
+        if entering
+            && self.can_refresh()
+            && self.preview_refresh.is_none()
+            && !matches!(self.contents, Read::Loading { .. })
+        {
+            let previous = self.account.as_ref().map(|account| account.uid);
+            self.load_first_page(&[], previous, FirstPageMode::Preview, cx);
         } else {
             self.refresh_account(cx);
         }
@@ -321,13 +338,14 @@ impl LibraryView {
 
     fn first_page(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
         let previous = self.account.as_ref().map(|account| account.uid);
-        self.load_first_page(removed, previous, cx);
+        self.load_first_page(removed, previous, FirstPageMode::Refresh, cx);
     }
 
     fn load_first_page(
         &mut self,
         removed: &[NonZeroU64],
         previous: Option<NonZeroU64>,
+        mode: FirstPageMode,
         cx: &mut Context<Self>,
     ) {
         let list = self.list;
@@ -339,6 +357,7 @@ impl LibraryView {
         self.preview_refresh = None;
         if revision != self.account_revision {
             self.account = None;
+            self.preview_failed = false;
             self.selection = None;
         } else if let Some(selection) = &mut self.selection {
             selection.clear();
@@ -354,6 +373,7 @@ impl LibraryView {
         let category = self.history_category.clone();
         let keyword = self.keyword.clone();
         let removed = removed.to_vec();
+        let cacheable = removed.is_empty();
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -364,8 +384,19 @@ impl LibraryView {
                                 category.as_ref().filter(|_| previous == Some(account.uid)),
                                 watch_later,
                             );
-                            let page =
-                                api.library().content_list(source, &keyword, None, &account.cookie);
+                            let page = if cacheable {
+                                api.library_first_page(
+                                    source,
+                                    &keyword,
+                                    &account.cookie,
+                                    account.uid,
+                                    mode,
+                                )
+                            } else {
+                                api.library()
+                                    .content_list(source, &keyword, None, &account.cookie)
+                                    .map(|page| (page, false))
+                            };
                             (account, page)
                         })
                     })
@@ -376,6 +407,7 @@ impl LibraryView {
                     return;
                 }
                 view.preview_refresh = None;
+                view.preview_failed = false;
                 let current = result
                     .as_ref()
                     .ok()
@@ -386,15 +418,31 @@ impl LibraryView {
                     view.history_categories.clear();
                     view.selection = None;
                 }
+                let mut revalidate = false;
                 view.contents = match result {
                     Ok(Some((account, page))) => {
                         view.account = Some(account);
-                        page.map(|mut page| {
+                        if keep_preview
+                            && current == previous
+                            && removed.is_empty()
+                            && let Err(RequestError::Retryable(_)) = &page
+                        {
+                            view.preview_failed = true;
+                            cx.notify();
+                            return;
+                        }
+                        page.map(|(mut page, stale)| {
+                            revalidate = stale;
                             if let Some(categories) = page.categories.take() {
                                 view.history_categories = categories;
                             }
                             let removed = if current == previous { removed } else { Vec::new() };
-                            Contents::Entries(Entries::new(page, removed))
+                            let mut entries = Entries::new(page, removed);
+                            if view.preview {
+                                entries.items.retain(|item| list.preview_item(item));
+                                entries.items.truncate(ui_kit::ui::page::MediaRail::LIMIT);
+                            }
+                            Contents::Entries(entries)
                         })
                         .into()
                     }
@@ -404,7 +452,11 @@ impl LibraryView {
                         result.map(|_| Contents::Guest).into()
                     }
                 };
-                cx.notify();
+                if revalidate {
+                    view.first_page(&[], cx);
+                } else {
+                    cx.notify();
+                }
             });
         });
         if keep_preview {

@@ -360,7 +360,11 @@ impl LibraryView {
             let response = watch_sync::mutate_history(
                 account.uid,
                 refresh_shadow,
-                move |api| operation.submit(&api, &account),
+                move |api| {
+                    operation.submit(&api, &account)?;
+                    api.invalidate_history(account.uid);
+                    Ok(())
+                },
                 cx,
             );
             self.track_action(
@@ -375,7 +379,16 @@ impl LibraryView {
                 complete,
             );
         } else {
-            self.run_action(window, cx, move |api| operation.submit(&api, &account), complete);
+            self.run_action(
+                window,
+                cx,
+                move |api| {
+                    operation.submit(&api, &account)?;
+                    api.invalidate_watch_later(account.uid);
+                    Ok(())
+                },
+                complete,
+            );
         }
     }
 

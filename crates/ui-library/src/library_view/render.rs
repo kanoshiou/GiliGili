@@ -359,12 +359,6 @@ impl LibraryView {
             self.list.label()
         };
         let items = self.entries().map_or(&[][..], |entries| &entries.items[..]);
-        let items = items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| self.list.preview_item(item))
-            .take(MediaRail::LIMIT)
-            .collect::<Vec<_>>();
         let settings = &cx.global::<CurrentSettings>().0;
         let rail = MediaRail::new(self.width, settings, &self.scroll, items.len());
         let actions = div().when(!history && !items.is_empty(), |actions| {
@@ -385,7 +379,13 @@ impl LibraryView {
             .flex_col()
             .gap_1()
             .min_w_0()
-            .child(rail.heading(title, actions, more))
+            .child(rail.heading(
+                title,
+                actions.when(self.preview_failed, |row| {
+                    row.child(ui::caption(self.palette).child("刷新失败，显示上次结果"))
+                }),
+                more,
+            ))
             .children(
                 self.actions
                     .notice
@@ -414,12 +414,13 @@ impl LibraryView {
                 },
             ));
         }
-        section.child(rail.row().children(items.into_iter().map(|(index, item)| {
+        section.child(rail.items(cx, move |view, index, width, cx| {
+            let item = view.entries()?.items.get(index)?;
             let cover = thumbnail(
                 ui::cover(item.cover.as_ref(), ObjectFit::Cover),
                 item.duration,
                 item.progress,
-                self.palette,
+                view.palette,
             );
             let subtitle = [
                 Some(item.subtitle.clone()).filter(|s| !s.is_empty()),
@@ -434,11 +435,11 @@ impl LibraryView {
                 &item.title,
                 subtitle,
                 cover,
-                rail.width(),
-                self.palette,
+                width,
+                view.palette,
             );
-            self.entry_link(content, item, cx)
-        })))
+            Some(view.entry_link(content, item, cx))
+        }))
     }
 
     fn body(&self, width: f32, cx: &Context<Self>) -> Div {

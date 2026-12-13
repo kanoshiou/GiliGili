@@ -132,6 +132,7 @@ pub trait SnapshotStore: Send + Sync {
         self.write(scope, key, schema_version, bytes, max_stale)
     }
 
+    fn remove_entry(&self, scope: SnapshotScope, key: &str);
     fn remove_account(&self, uid: NonZeroU64);
     fn clear(&self);
     fn stats(&self) -> SnapshotStats;
@@ -179,6 +180,7 @@ impl SnapshotStore for NoSnapshots {
         SnapshotWrite::Skipped
     }
 
+    fn remove_entry(&self, _: SnapshotScope, _: &str) {}
     fn remove_account(&self, _: NonZeroU64) {}
     fn clear(&self) {}
     fn stats(&self) -> SnapshotStats {
@@ -234,6 +236,10 @@ impl<T> Snapshot<T> {
             policy,
             value: PhantomData,
         }
+    }
+
+    pub fn remove(self, store: &dyn SnapshotStore) {
+        store.remove_entry(self.scope, &self.key.name());
     }
 
     pub fn for_reader(mut self, uid: Option<NonZeroU64>) -> Self {
@@ -416,6 +422,16 @@ pub const fn favorite_folders(uid: NonZeroU64) -> Snapshot<Vec<Folder>> {
         1,
         SnapshotPolicy::new(Duration::from_mins(10), WEEK),
     )
+}
+
+const LIBRARY: SnapshotPolicy = SnapshotPolicy::new(Duration::from_secs(30), Duration::from_mins(15));
+
+pub const fn history(uid: NonZeroU64) -> Snapshot<crate::list::ListPage> {
+    Snapshot::new(SnapshotScope::Account(uid), "history", 1, LIBRARY)
+}
+
+pub const fn watch_later(uid: NonZeroU64) -> Snapshot<crate::list::ListPage> {
+    Snapshot::new(SnapshotScope::Account(uid), "watch-later", 1, LIBRARY)
 }
 
 const MINE: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(5), DAY);

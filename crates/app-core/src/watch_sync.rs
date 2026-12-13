@@ -106,7 +106,9 @@ impl Application {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| RequestError::SignIn("当前登录缺少 CSRF 凭据，请重新登录。".into()))?;
         self.remote
-            .report_watch(report, &session.cookie_header(buvid.as_ref()), csrf)
+            .report_watch(report, &session.cookie_header(buvid.as_ref()), csrf)?;
+        self.invalidate_history(uid);
+        Ok(())
     }
 
     fn history_account(&self) -> Result<Option<(Session, Option<Buvid>)>, RequestError> {

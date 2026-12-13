@@ -100,6 +100,7 @@ pub struct Application {
     snapshots: Arc<dyn snapshots::SnapshotStore>,
     vod_routes: Arc<Mutex<streams::RouteHistory>>,
     watch_later_toggle: Arc<Mutex<()>>,
+    library_pages: Arc<list::FirstPages>,
 }
 
 impl Application {
@@ -117,6 +118,7 @@ impl Application {
             snapshots: Arc::new(snapshots::NoSnapshots),
             vod_routes: Arc::default(),
             watch_later_toggle: Arc::default(),
+            library_pages: Arc::default(),
         }
     }
 

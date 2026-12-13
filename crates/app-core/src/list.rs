@@ -1,6 +1,7 @@
 use crate::{
     Application, Episode, RequestError,
     accounts::Identity,
+    snapshots::{self, Snapshot, SnapshotLookup, SnapshotStore},
     history::{HistoryResult, PlaybackHistory, RemotePlaybackActivity, ResumePoint, WatchProgress},
     links::{Bvid, LinkTarget, VideoId},
     video::{VideoAccount, VideoTarget},
@@ -11,6 +12,7 @@ use media_core::playlist::Order;
 use std::{
     collections::HashMap,
     num::{NonZeroU32, NonZeroU64},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -58,19 +60,19 @@ pub enum WatchLaterChange {
     Removed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryCategory {
     pub kind: String,
     pub name: String,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub struct HistoryKey {
     pub business: String,
     pub kid: NonZeroU64,
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub enum ListKey {
     WatchLater(NonZeroU64),
     History(HistoryKey),
@@ -91,18 +93,20 @@ impl Progress {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Cursor {
     Page(NonZeroU32),
     History(HistoryPosition),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ListPage {
     pub items: Vec<ListItem>,
     pub next: Option<Cursor>,
     pub categories: Option<Vec<HistoryCategory>>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ListItem {
     pub title: String,
     pub subtitle: String,
@@ -133,14 +137,14 @@ impl ListItem {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HistoryPosition {
     pub item_id: u64,
     pub viewed_at: NonZeroU64,
     pub business: Option<HistoryBusiness>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HistoryBusiness {
     Video,
     Season,
@@ -203,7 +207,117 @@ pub trait Library {
     ) -> Result<(), RequestError>;
 }
 
+#[derive(Default)]
+pub(crate) struct FirstPages {
+    history: Mutex<u64>,
+    later: Mutex<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FirstPageMode {
+    Preview,
+    Open,
+    Refresh,
+}
+
+struct FirstPage<'a> {
+    generation: &'a Mutex<u64>,
+    snapshot: Snapshot<ListPage>,
+    store: &'a dyn SnapshotStore,
+}
+
+impl FirstPage<'_> {
+    fn invalidate(&self) {
+        let mut generation = self.generation.lock().unwrap_or_else(|error| error.into_inner());
+        *generation += 1;
+        self.snapshot.remove(self.store);
+    }
+
+    fn load(
+        &self,
+        mode: FirstPageMode,
+        fetch: impl FnOnce() -> Result<ListPage, RequestError>,
+    ) -> Result<(ListPage, bool), RequestError> {
+        let revision = self.store.revision();
+        let request = {
+            let mut generation = self.generation.lock().unwrap_or_else(|error| error.into_inner());
+            if mode != FirstPageMode::Refresh {
+                match self.snapshot.read(self.store) {
+                    SnapshotLookup::Fresh(page) => return Ok((page, false)),
+                    SnapshotLookup::Stale(page) if mode == FirstPageMode::Preview => {
+                        return Ok((page, true));
+                    }
+                    _ => {}
+                }
+            }
+            *generation += 1;
+            *generation
+        };
+        let page = fetch()?;
+        let generation = self.generation.lock().unwrap_or_else(|error| error.into_inner());
+        if *generation == request {
+            self.snapshot.write_at(self.store, revision, &page);
+        }
+        Ok((page, false))
+    }
+}
+
 impl Application {
+    fn history_page(&self, uid: NonZeroU64) -> FirstPage<'_> {
+        FirstPage {
+            generation: &self.library_pages.history,
+            snapshot: snapshots::history(uid),
+            store: self.snapshots(),
+        }
+    }
+
+    fn later_page(&self, uid: NonZeroU64) -> FirstPage<'_> {
+        FirstPage {
+            generation: &self.library_pages.later,
+            snapshot: snapshots::watch_later(uid),
+            store: self.snapshots(),
+        }
+    }
+
+    pub fn library_first_page(
+        &self,
+        list: List<'_>,
+        keyword: &str,
+        cookie: &HeaderValue,
+        uid: NonZeroU64,
+        mode: FirstPageMode,
+    ) -> Result<(ListPage, bool), RequestError> {
+        let fetch = || self.library().content_list(list, keyword, None, cookie);
+        let page = match list {
+            List::History(None) if keyword.is_empty() => self.history_page(uid),
+            List::WatchLater(query) if keyword.is_empty() && query == WatchLaterQuery::default() => {
+                self.later_page(uid)
+            }
+            _ => return fetch().map(|page| (page, false)),
+        };
+        page.load(mode, fetch)
+    }
+
+    pub fn invalidate_watch_later(&self, uid: NonZeroU64) {
+        self.later_page(uid).invalidate();
+    }
+
+    pub fn invalidate_history(&self, uid: NonZeroU64) {
+        self.history_page(uid).invalidate();
+    }
+
+    pub fn add_watch_later(
+        &self,
+        uid: NonZeroU64,
+        cookie: &HeaderValue,
+        csrf: &str,
+        id: &VideoId,
+    ) -> Result<(), RequestError> {
+        self.feed_actions().watch_later(cookie, csrf, id)?;
+        self.invalidate_watch_later(uid);
+        Ok(())
+    }
+
     pub fn set_watch_later(
         &self,
         id: &crate::links::VideoId,
@@ -217,7 +331,7 @@ impl Application {
             .lock()
             .map_err(|_| RequestError::Unavailable("稍后再看暂不可用。".into()))?;
         if add {
-            return self.feed_actions().watch_later(account.cookie, csrf, id);
+            return self.add_watch_later(account.mid, account.cookie, csrf, id);
         }
         let aid = match (id, aid) {
             (crate::links::VideoId::Av(aid), _) => *aid,
@@ -228,7 +342,9 @@ impl Application {
                 .aid()
                 .ok_or_else(|| RequestError::InvalidResponse("缺少视频编号。".into()))?,
         };
-        self.library().delete_watch_later(account.cookie, csrf, &[aid])
+        self.library().delete_watch_later(account.cookie, csrf, &[aid])?;
+        self.invalidate_watch_later(account.mid);
+        Ok(())
     }
 
     pub fn toggle_watch_later(
@@ -242,13 +358,15 @@ impl Application {
             .lock()
             .map_err(|_| RequestError::Unavailable("稍后再看暂不可用。".into()))?;
         let library = self.library();
-        if library.watch_later_contains(account.cookie, target.aid)? {
+        let change = if library.watch_later_contains(account.cookie, target.aid)? {
             library.delete_watch_later(account.cookie, csrf, &[target.aid])?;
-            Ok(WatchLaterChange::Removed)
+            WatchLaterChange::Removed
         } else {
             self.video_actions().watch_video_later(target, account)?;
-            Ok(WatchLaterChange::Added)
-        }
+            WatchLaterChange::Added
+        };
+        self.invalidate_watch_later(account.mid);
+        Ok(change)
     }
 }
 

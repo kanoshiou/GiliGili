@@ -95,7 +95,10 @@ impl MainView {
             Purpose::Main,
             move |api, reader| {
                 let (cookie, csrf) = reader.write_credentials()?;
-                api.feed_actions().watch_later(&cookie, csrf, &id)
+                let uid = reader
+                    .uid()
+                    .ok_or_else(|| RequestError::SignIn("请先登录主账号。".into()))?;
+                api.add_watch_later(uid, &cookie, csrf, &id)
             },
             move |_, _, window, cx| {
                 if revision == AccountRevision::read(cx).main {

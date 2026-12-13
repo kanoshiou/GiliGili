@@ -267,6 +267,7 @@ impl Change {
             }
             Self::AddToWatchLater => {
                 api.video_actions().watch_video_later(target, account)?;
+                api.invalidate_watch_later(account.mid);
                 Some(Feedback::WatchLater(WatchLaterChange::Added))
             }
             Self::ToggleWatchLater => {

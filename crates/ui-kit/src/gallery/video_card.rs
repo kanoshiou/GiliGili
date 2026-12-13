@@ -265,7 +265,7 @@ impl VideoCardWrite {
                 let csrf = account.csrf.ok_or_else(|| {
                     RequestError::SignIn("当前登录缺少 CSRF 凭据，请重新登录。".into())
                 })?;
-                api.feed_actions().watch_later(account.cookie, csrf, &id)?;
+                api.add_watch_later(account.mid, account.cookie, csrf, &id)?;
                 Ok(WriteResult::WatchLater)
             }
             Self::Favorite(id) => {

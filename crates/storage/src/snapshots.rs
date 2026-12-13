@@ -327,6 +327,16 @@ impl SnapshotStore for PageSnapshots {
         self.put(Some(revision), scope, key, version, bytes, max_stale)
     }
 
+    fn remove_entry(&self, scope: SnapshotScope, key: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(connection) = state.connect(false) {
+            let _ = connection.execute(
+                "DELETE FROM page_snapshots WHERE scope = ?1 AND cache_key = ?2",
+                params![scope_name(scope), key],
+            );
+        }
+    }
+
     fn remove_account(&self, uid: NonZeroU64) {
         self.remove(Some(SnapshotScope::Account(uid)));
     }
@@ -407,6 +417,64 @@ mod tests {
 
     fn read(store: &PageSnapshots, scope: SnapshotScope, key: &str) -> SnapshotLookup<Vec<u8>> {
         store.read(scope, key, SCHEMA, POLICY)
+    }
+
+    #[test]
+    fn media_pages_reopen_per_account_and_expire_without_reviving_removed_entries() {
+        use app_core::{
+            links::{LinkTarget, VideoLink},
+            list::{Cursor, ListItem, ListKey, ListPage, Progress},
+            snapshots::{history, watch_later},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILENAME);
+        let clock = Clock::default();
+        let uid = NonZeroU64::MIN;
+        let other = NonZeroU64::new(2).unwrap();
+        let later = watch_later(uid);
+        let progress = Some(Progress::Elapsed(Duration::from_secs(27)));
+        let target = Some(LinkTarget::Video(VideoLink::parse("BV1xx411c7mD").unwrap()));
+        let page = ListPage {
+            items: vec![ListItem {
+                title: "视频".into(),
+                subtitle: "作者".into(),
+                owner_id: Some(other),
+                cover: None,
+                target: target.clone(),
+                key: Some(ListKey::WatchLater(other)),
+                progress,
+                duration: Some(Duration::from_secs(120)),
+                viewed_at: None,
+                queueable: true,
+            }],
+            next: Some(Cursor::Page(std::num::NonZeroU32::new(2).unwrap())),
+            categories: None,
+        };
+        {
+            let store = clock.open(&path, MAX_BYTES);
+            later.write(&store, &page);
+            history(uid).write(&store, &ListPage { items: vec![], next: None, categories: None });
+        }
+        let store = clock.open(&path, MAX_BYTES);
+        assert!(matches!(watch_later(other).read(&store), SnapshotLookup::Miss));
+        let SnapshotLookup::Fresh(restored) = later.read(&store) else {
+            panic!()
+        };
+        assert!(restored.next == page.next);
+        assert_eq!(restored.items[0].target, target);
+        assert_eq!(restored.items[0].progress, progress);
+        clock.advance(Duration::from_secs(30));
+        assert!(matches!(later.read(&store), SnapshotLookup::Stale(_)));
+        store.set_persist_enabled(false);
+        assert!(matches!(later.read(&store), SnapshotLookup::Miss));
+        assert_eq!(later.write(&store, &page), SnapshotWrite::Skipped);
+        later.remove(&store);
+        drop(store);
+        let store = clock.open(&path, MAX_BYTES);
+        assert!(matches!(later.read(&store), SnapshotLookup::Miss));
+        assert!(matches!(history(uid).read(&store), SnapshotLookup::Stale(_)));
+        clock.advance(Duration::from_secs(870));
+        assert!(matches!(history(uid).read(&store), SnapshotLookup::Miss));
     }
 
     #[test]

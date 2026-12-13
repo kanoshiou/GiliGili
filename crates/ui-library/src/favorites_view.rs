@@ -1126,7 +1126,7 @@ impl FavoritesView {
             move |api, account| {
                 let account =
                     account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
-                api.feed_actions().watch_later(account.cookie, account.csrf()?, &video)
+                api.add_watch_later(account.mid, account.cookie, account.csrf()?, &video)
             },
             |view, (), _, _| view.notice = Some("已加入稍后再看".into()),
         );

@@ -56,6 +56,11 @@ impl SnapshotStore for Snapshots {
         }
     }
 
+    fn remove_entry(&self, scope: SnapshotScope, key: &str) {
+        self.entries()
+            .retain(|(owner, name, _), _| *owner != scope || name != key);
+    }
+
     fn remove_account(&self, _: NonZeroU64) {}
     fn clear(&self) {}
     fn stats(&self) -> SnapshotStats {
