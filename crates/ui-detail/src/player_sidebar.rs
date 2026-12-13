@@ -20,7 +20,7 @@ use ui_kit::ui::{
 };
 
 use super::{
-    CommentsAccess, DetailView,
+    ContentAccess, DetailView,
     overlay::{FULLSCREEN_SURFACE, SidebarLayout},
 };
 
@@ -202,7 +202,7 @@ impl DetailView {
 
     pub(super) fn focus_player_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.player_sidebar_comments_visible()
-            && let Some(comments) = self.video_comments(CommentsAccess::Requested, window, cx)
+            && let Some(comments) = self.video_comments(ContentAccess::Requested, window, cx)
         {
             let focus = comments.read(cx).keyboard_focus().clone();
             window.focus(&focus, cx);
@@ -293,7 +293,7 @@ impl DetailView {
         });
         let content_width = (layout.width - 2. * INSET - SEPARATOR).max(1.);
         let comments = if self.player_sidebar_shows_comments() {
-            self.video_comments(CommentsAccess::Requested, window, cx)
+            self.video_comments(ContentAccess::Requested, window, cx)
         } else {
             None
         };
@@ -303,10 +303,7 @@ impl DetailView {
                 comments.set_layout(content_width, palette, &self.comment_prefs, self.interactions, cx);
             });
         }
-        let count = self.video_comment_target().and_then(|(subject, _)| {
-            let comments = self.comments.as_ref()?.read(cx);
-            comments.total_count().filter(|_| comments.subject() == Some(subject))
-        });
+        let count = self.video_comment_count(cx);
         let episode_tab = self.player_sidebar_episode_tab();
         let tabs = ui::player::sidebar_tabs(palette)
             .flex_nowrap()

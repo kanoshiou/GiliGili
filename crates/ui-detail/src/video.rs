@@ -134,6 +134,7 @@ struct OnlineViewers {
 
 #[derive(Default)]
 pub(super) struct VideoTools {
+    pub(super) load_secondary_content: bool,
     online_viewers: Option<OnlineViewers>,
     tags: Option<Load<Vec<Tag>>>,
     tags_expanded: bool,
@@ -277,12 +278,51 @@ impl DetailView {
         self.video()?.target()
     }
 
-    pub(super) fn video_preview_byline(&self) -> Option<Div> {
-        let owner = &self.card.as_ref()?.owner;
-        (self.playback_kind() == super::PlaybackKind::Vod
-            && !matches!(self.detail, Load::Ready(_))
-            && !owner.is_empty())
-        .then(|| self.video_caption(owner))
+    pub(super) fn video_preview_byline(&self, logical_width: f32, cx: &Context<Self>) -> Option<Div> {
+        if self.playback_kind() != super::PlaybackKind::Vod || !matches!(self.detail, Load::Loading) {
+            return None;
+        }
+        let fill = cx.theme().skeleton;
+        let layout = VideoActionLayout::new(logical_width, Some(ActionLeading::Owner));
+        let owner = self.card.as_ref().filter(|card| !card.owner.is_empty()).map_or_else(
+            || div().w_24().h_3().rounded_sm().bg(fill),
+            |card| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(card.owner.clone())
+            },
+        );
+        let byline = div()
+            .h(px(32.))
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().size(px(28.)).flex_none().rounded_full().bg(fill))
+            .child(owner);
+        let actions = div()
+            .flex()
+            .h(px(32.))
+            .items_center()
+            .ml_auto()
+            .gap_3()
+            .children((0..3).map(|_| div().w_12().h_3().rounded_sm().bg(fill)));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(footer_action_row(layout.inline).child(byline).child(actions))
+                .child(
+                    div()
+                        .flex()
+                        .h_5()
+                        .items_center()
+                        .child(div().w_40().h_2().rounded_sm().bg(fill)),
+                ),
+        )
     }
 
     pub(super) fn video_actions(
@@ -441,15 +481,12 @@ impl DetailView {
                                     .rounded_full()
                                     .overflow_hidden()
                                     .bg(self.palette.subtle_fill())
-                                    .child(
-                                        if let Some(url) = &video.owner_avatar
-                                            && !self.starting_video(cx)
-                                        {
-                                            ui::avatar(Some(url)).into_any_element()
-                                        } else {
-                                            video_icon("user", 18.).into_any_element()
-                                        },
-                                    ),
+                                    .child(if let Some(url) = &video.owner_avatar {
+                                        ui::avatar(self.tools.load_secondary_content.then_some(url))
+                                            .into_any_element()
+                                    } else {
+                                        video_icon("user", 18.).into_any_element()
+                                    }),
                                 28.,
                                 cx,
                             ),

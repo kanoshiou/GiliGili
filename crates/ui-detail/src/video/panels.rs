@@ -153,6 +153,14 @@ fn related_list() -> Div {
     div().flex().flex_col().gap_2().min_w_0()
 }
 
+fn related_loading(site: RelatedCardSite, cover: impl Fn() -> Div, cx: &Context<DetailView>) -> Div {
+    related_grid(related_list(), &[0.88, 0.72, 0.8, 0.65], site.columns(), |_, width| {
+        ui::player::shell::loading_row(cover(), [*width, 0.4], cx)
+            .items_center()
+            .p_1()
+    })
+}
+
 fn related_tile(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
     div()
         .id(id)
@@ -619,8 +627,11 @@ impl DetailView {
         let Playback::Active { status, progress, .. } = &self.playback else {
             return;
         };
-        if !near_playback_end(status, progress) {
+        if status.phase != Phase::Ended && !near_playback_end(status, progress) {
             return;
+        }
+        if self.tools.related.is_none() && self.tools.load_secondary_content {
+            self.ensure_related_videos(cx);
         }
         let Some(Load::Ready(cards)) = &self.tools.related else {
             return;
@@ -658,16 +669,7 @@ impl DetailView {
     }
 
     pub(crate) fn sidebar_related(&self, window: &Window, cx: &Context<Self>) -> Option<Div> {
-        let site = RelatedCardSite::PageSidebar;
-        let content = if matches!(self.playback_kind(), crate::PlaybackKind::Season(_)) {
-            self.season_related(site, window, cx)?
-        } else {
-            match self.tools.related.as_ref()? {
-                Load::Loading => self.video_caption("加载中"),
-                Load::Ready(cards) => self.related_video_cards(cards, site, window, cx),
-                Load::Failed(_) => return None,
-            }
-        };
+        let content = self.related_content(RelatedCardSite::PageSidebar, window, cx)?;
         Some(
             div()
                 .flex()
@@ -700,27 +702,13 @@ impl DetailView {
         show_heading: bool,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Div {
-        let site = RelatedCardSite::PageContent(logical_width);
-        let content =
-            self.season_related(site, window, cx)
-                .unwrap_or_else(|| match &self.tools.related {
-                    Some(Load::Ready(cards)) => self.related_video_cards(cards, site, window, cx),
-                    Some(Load::Failed(error)) => {
-                        ui::notice(self.palette, "加载失败", Some(&error.to_string())).child(
-                            ui::button("retry-page-recommendations", "重试", false)
-                                .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
-                        )
-                    }
-                    Some(Load::Loading) | None => self.video_caption("加载中…"),
-                });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .children(show_heading.then(Self::related_heading))
-            .child(content)
+    ) -> Option<Div> {
+        let content = self.related_content(RelatedCardSite::PageContent(logical_width), window, cx)?;
+        Some(
+            related_list()
+                .children(show_heading.then(Self::related_heading))
+                .child(content),
+        )
     }
 
     pub fn hide_blocked_related_creator(&mut self, creator: NonZeroU64, cx: &mut Context<Self>) {
@@ -733,28 +721,40 @@ impl DetailView {
     }
 
     pub(crate) fn player_sidebar_related(&self, window: &Window, cx: &Context<Self>) -> Div {
-        let palette = self.palette.player();
         let site = RelatedCardSite::PlayerSidebar;
-        let body = self
-            .season_related(site, window, cx)
-            .unwrap_or_else(|| match &self.tools.related {
-                Some(Load::Ready(cards)) => self.related_video_cards(cards, site, window, cx),
-                Some(Load::Failed(error)) => {
-                    ui::notice(palette, "相关推荐加载失败", Some(&error.to_string())).child(
-                        ui::button("retry-player-sidebar-recommendations", "重试", false)
-                            .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
-                    )
-                }
-                Some(Load::Loading) => ui::notice(palette, "正在加载相关推荐…", None),
-                None if matches!(self.detail, Load::Loading) => {
-                    ui::notice(palette, "正在加载相关推荐…", None)
-                }
-                None => ui::notice(palette, "暂无相关推荐", None),
-            });
+        let body = self.related_content(site, window, cx).unwrap_or_else(|| {
+            if matches!(self.detail, Load::Loading) {
+                related_loading(site, || ui::related_cover(None, window), cx)
+            } else {
+                ui::notice(self.palette.player(), "暂无相关推荐", None)
+            }
+        });
         ui::scroll_area(
             &self.player_related_scroll,
             div().id("player-sidebar-related-scroll").pr_1().child(body),
         )
+    }
+
+    fn related_content(
+        &self,
+        site: RelatedCardSite,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if self.mode.season().is_some() {
+            return self.season_related(site, window, cx);
+        }
+        Some(match self.tools.related.as_ref()? {
+            Load::Loading => related_loading(site, || ui::related_cover(None, window), cx),
+            Load::Ready(cards) => self.related_video_cards(cards, site, window, cx),
+            Load::Failed(error) => {
+                ui::notice(site.palette(self.palette), "相关推荐加载失败", Some(&error.to_string()))
+                    .child(
+                        ui::button("retry-page-recommendations", "重试", false)
+                            .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
+                    )
+            }
+        })
     }
 
     fn season_related(&self, site: RelatedCardSite, window: &Window, cx: &Context<Self>) -> Option<Div> {
@@ -766,7 +766,10 @@ impl DetailView {
         let cover_height = px(64.);
         let cover_size = ui::cover_size(cover_width, cover_height, window.scale_factor());
         Some(match &season.recommendations {
-            SeasonRecommendations::Pending | SeasonRecommendations::Loading { .. } => caption("加载中…"),
+            SeasonRecommendations::Pending => return None,
+            SeasonRecommendations::Loading { .. } => {
+                related_loading(site, || div().w(cover_width).h(cover_height).rounded_md(), cx)
+            }
             SeasonRecommendations::Failed(error) => {
                 ui::notice(palette, "相关推荐加载失败", Some(&error.to_string())).child(
                     ui::button("retry-season-recommendations", "重试", false)

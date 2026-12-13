@@ -17,7 +17,7 @@ use ui_kit::ui::{
 };
 
 use super::{
-    CommentsAccess, DetailView, PlaybackKind, SidebarTab,
+    ContentAccess, DetailView, PlaybackKind, SidebarTab,
     overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout},
 };
 
@@ -31,6 +31,14 @@ pub(super) enum NarrowContentTab {
 }
 
 impl NarrowContentTab {
+    pub(super) fn recommendations(self, has_comments: bool) -> Option<ContentAccess> {
+        match (has_comments, self) {
+            (false, _) => Some(ContentAccess::Automatic),
+            (true, Self::Related) => Some(ContentAccess::Requested),
+            (true, Self::Comments) => None,
+        }
+    }
+
     pub(super) fn visible(
         self,
         narrow_page: bool,
@@ -86,13 +94,11 @@ impl Render for DetailView {
         self.sync_player_sidebar(mode.is_some(), window, cx);
         self.sync_control_visibility(false, window, cx);
         if !self.history_pending {
-            if matches!(self.playback_kind(), PlaybackKind::Season(_)) {
-                self.ensure_season_recommendations(cx);
-            } else if !self.starting_video(cx)
-                || self.sidebar_tab == Some(SidebarTab::Recommendations)
-                || self.player_sidebar_related_visible()
-            {
-                self.ensure_related_videos(cx);
+            if !self.tools.load_secondary_content && matches!(self.detail, Load::Ready(_)) {
+                self.tools.load_secondary_content = !self.starting_video(cx);
+            }
+            if self.player_sidebar_related_visible() {
+                self.ensure_recommendations(ContentAccess::Requested, cx);
             }
             self.warm_finished_recommendations(cx);
             self.sync_online_viewers(window.visibility().is_visible(), cx);
@@ -119,6 +125,19 @@ impl Render for DetailView {
 }
 
 impl DetailView {
+    fn ensure_recommendations(&mut self, access: ContentAccess, cx: &mut Context<Self>) {
+        if self.history_pending
+            || access == ContentAccess::Automatic && !self.tools.load_secondary_content
+        {
+            return;
+        }
+        match self.playback_kind() {
+            PlaybackKind::Season(_) => self.ensure_season_recommendations(cx),
+            PlaybackKind::Vod => self.ensure_related_videos(cx),
+            _ => {}
+        }
+    }
+
     fn detail_root(&self, mode: Option<ExpandedPlayerMode>, cx: &Context<Self>) -> Stateful<Div> {
         let root = div()
             .id("video-detail")
@@ -228,10 +247,18 @@ impl DetailView {
         }
 
         let has_related = self.has_page_related();
+        if layout.sidebar_width.is_some() && has_related {
+            let access = if self.sidebar_tab == Some(SidebarTab::Recommendations) {
+                ContentAccess::Requested
+            } else {
+                ContentAccess::Automatic
+            };
+            self.ensure_recommendations(access, cx);
+        }
         let page_scroll_frame = self.page_scroll_latch.frame();
+        let stage = self.page_stage(layout, window, cx);
         let (lower_content, show_scroll_mini_player) =
             self.page_lower_content(layout, has_related, &page_scroll_frame, window, cx);
-        let stage = self.page_stage(layout, window, cx);
         let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
             (None, Some(self.page_side_column(width, layout.shell, window, cx)))
         } else if layout.is_theater() {
@@ -423,17 +450,16 @@ impl DetailView {
     }
 
     fn page_summary(&self, layout: PageLayout, cx: &Context<Self>) -> Div {
-        let actions = self
-            .video_actions(layout.comment_width() / layout.shell.scale(), cx)
-            .map(|actions| {
-                div()
-                    .id("video-interaction-region")
-                    .anchor_scroll(Some(self.interaction_anchor.clone()))
-                    .child(actions)
-            });
+        let logical_width = layout.comment_width() / layout.shell.scale();
+        let actions = self.video_actions(logical_width, cx).map(|actions| {
+            div()
+                .id("video-interaction-region")
+                .anchor_scroll(Some(self.interaction_anchor.clone()))
+                .child(actions)
+        });
         self.summary_column(layout)
             .children(self.page_playback_title())
-            .children(self.video_preview_byline())
+            .children(self.video_preview_byline(logical_width, cx))
             .children(actions)
             .children(self.cached_information(cx))
             .children(self.download_panel.clone().map(|panel| {
@@ -457,42 +483,35 @@ impl DetailView {
         let comment_width = layout.comment_width();
         let sidebar_has_comments = layout.theater().is_some_and(|layout| layout.sidebar.is_some())
             && self.player_sidebar_shows_comments();
-        let comments = (!sidebar_has_comments)
-            .then(|| {
-                self.comments_for_video(comment_width, frame, CommentsAccess::Automatic, window, cx)
-            })
-            .flatten();
         let narrow_page = !layout.is_theater() && layout.sidebar_width.is_none();
-        let content_tab = self
-            .narrow_content_tab
-            .visible(narrow_page, comments.is_some(), has_related);
-        let show_scroll_mini_player =
-            !layout.is_theater() && (comments.is_some() || narrow_page && has_related);
-        let lower_content = match content_tab {
-            Some(NarrowContentTab::Related) => {
-                let count = comments.as_ref().and_then(|view| view.read(cx).total_count());
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(self.narrow_content_tabs(count, cx.weak_entity()))
-                        .child(self.narrow_related(
-                            stage_width / layout.shell.scale(),
-                            false,
-                            window,
-                            cx,
-                        ))
-                        .into_any_element(),
-                )
-            }
-            None if narrow_page && has_related && comments.is_none() => Some(
-                self.narrow_related(stage_width / layout.shell.scale(), true, window, cx)
-                    .into_any_element(),
-            ),
-            _ => comments.map(IntoElement::into_any_element),
-        };
-        (lower_content, show_scroll_mini_player)
+        if narrow_page
+            && has_related
+            && let Some(access) = self
+                .narrow_content_tab
+                .recommendations(self.video_comment_target().is_some())
+        {
+            self.ensure_recommendations(access, cx);
+            let show_tabs = access == ContentAccess::Requested;
+            let related =
+                self.narrow_related(stage_width / layout.shell.scale(), !show_tabs, window, cx);
+            let content = related.map(|related| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(show_tabs.then(|| {
+                        self.narrow_content_tabs(self.video_comment_count(cx), cx.weak_entity())
+                    }))
+                    .child(related)
+                    .into_any_element()
+            });
+            return (content, true);
+        }
+        let comments = (!sidebar_has_comments)
+            .then(|| self.comments_for_video(comment_width, frame, window, cx))
+            .flatten();
+        let show_scroll_mini_player = !layout.is_theater() && comments.is_some();
+        (comments.map(IntoElement::into_any_element), show_scroll_mini_player)
     }
 
     fn page_episode_rail(

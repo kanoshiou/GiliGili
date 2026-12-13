@@ -143,9 +143,9 @@ impl SidebarTabs {
         requested: Option<SidebarTab>,
         preferred: Option<SidebarTab>,
         in_column: bool,
-        online: bool,
+        recommendations: bool,
     ) -> Self {
-        if in_column && online && items.iter().all(|(tab, _)| *tab == SidebarTab::Danmaku) {
+        if in_column && recommendations && items.iter().all(|(tab, _)| *tab == SidebarTab::Danmaku) {
             items.insert(0, (SidebarTab::Recommendations, "推荐".into()));
         }
         let available = |tab| items.iter().any(|(candidate, _)| *candidate == tab);
@@ -487,6 +487,21 @@ mod tests {
         assert_eq!(queue.next_row(EpisodeList::Parts).unwrap().number, "P939");
         let (index, row) = queue.episode_row(EpisodeList::Parts, 1).unwrap();
         assert_eq!((index, row.number.as_str()), (938, "P939"));
+    }
+
+    #[test]
+    fn pending_metadata_keeps_the_playlist_without_a_temporary_recommendations_tab() {
+        let tabs = SidebarTabs::new(Vec::new(), None, None, true, false);
+        assert!(tabs.items.is_empty());
+        let playlist = SidebarTab::Episodes(EpisodeList::Playlist);
+        let tabs = SidebarTabs::new(
+            vec![(playlist, "播放列表".into())],
+            Some(SidebarTab::Recommendations),
+            None,
+            true,
+            false,
+        );
+        assert!(tabs.selected == Some(playlist));
     }
 
     #[test]
@@ -1285,7 +1300,8 @@ impl DetailView {
         } else {
             self.current_episode_list().map(SidebarTab::Episodes)
         };
-        SidebarTabs::new(tabs, self.sidebar_tab, preferred, in_column, kind.is_online())
+        let recommendations = kind.supports_related_videos() && matches!(self.detail, Load::Ready(_));
+        SidebarTabs::new(tabs, self.sidebar_tab, preferred, in_column, recommendations)
     }
 
     pub(super) fn sync_media_episode_neighbors(&self) {

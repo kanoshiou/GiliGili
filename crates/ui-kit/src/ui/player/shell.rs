@@ -1,4 +1,11 @@
-use gpui_kit::{Context, Div, Pixels, Window, assets::IconName, component::Icon, div, prelude::*, px, rgb};
+use gpui_kit::{
+    App, Context, Div, Pixels, Window,
+    assets::IconName,
+    component::{ActiveTheme, Icon},
+    div,
+    prelude::*,
+    px, relative, rgb,
+};
 
 use ui_core::preferences::media::PlayerSidebarWidth;
 
@@ -220,6 +227,24 @@ impl PlaybackShell {
 
 pub fn footer_section() -> Div {
     div().flex().flex_col().gap_1()
+}
+
+pub fn loading_row(leading: Div, widths: [f32; 2], cx: &App) -> Div {
+    let fill = cx.theme().skeleton;
+    div()
+        .flex()
+        .min_w_0()
+        .gap_3()
+        .child(leading.flex_none().bg(fill))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(widths.map(|width| div().w(relative(width)).h_3().rounded_sm().bg(fill))),
+        )
 }
 
 pub fn footer_action_row(inline: bool) -> Div {

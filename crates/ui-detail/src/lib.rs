@@ -387,7 +387,8 @@ enum Playback {
     },
 }
 
-enum CommentsAccess {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentAccess {
     Automatic,
     Requested,
 }
@@ -2278,11 +2279,10 @@ impl DetailView {
         &mut self,
         width: f32,
         frame: &ScrollFrame<ElementId>,
-        access: CommentsAccess,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<CommentsView>> {
-        let comments = self.video_comments(access, window, cx)?;
+        let comments = self.video_comments(ContentAccess::Automatic, window, cx)?;
         comments.update(cx, |comments, cx| {
             comments.set_presentation(CommentsPresentation::Page, cx);
             comments.set_page_scroll_frame(frame.clone());
@@ -2311,9 +2311,15 @@ impl DetailView {
         Some((subject, anchor))
     }
 
+    fn video_comment_count(&self, cx: &App) -> Option<u64> {
+        let (subject, _) = self.video_comment_target()?;
+        let comments = self.comments.as_ref()?.read(cx);
+        comments.total_count().filter(|_| comments.subject() == Some(subject))
+    }
+
     fn video_comments(
         &mut self,
-        access: CommentsAccess,
+        access: ContentAccess,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<CommentsView>> {
@@ -2326,10 +2332,10 @@ impl DetailView {
             .as_ref()
             .is_none_or(|view| view.read(cx).subject() != Some(subject))
         {
-            let automatic = matches!(access, CommentsAccess::Automatic);
+            let automatic = matches!(access, ContentAccess::Automatic);
             if automatic
                 && self.history_comments.is_none()
-                && (self.history_pending || (anchor.is_none() && self.starting_video(cx)))
+                && (self.history_pending || (anchor.is_none() && !self.tools.load_secondary_content))
             {
                 return None;
             }
@@ -2854,7 +2860,18 @@ fn timestamp(seconds: f64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::NarrowContentTab;
+    use super::{ContentAccess, NarrowContentTab};
+
+    #[test]
+    fn narrow_recommendations_wait_for_video_unless_explicitly_selected() {
+        let comments = NarrowContentTab::Comments;
+        let related = NarrowContentTab::Related;
+        assert_eq!(comments.recommendations(true), None);
+        assert_eq!(related.recommendations(true), Some(ContentAccess::Requested));
+        for selected in [comments, related] {
+            assert_eq!(selected.recommendations(false), Some(ContentAccess::Automatic));
+        }
+    }
 
     #[test]
     fn narrow_content_defaults_to_comments_and_preserves_selection_across_resize() {

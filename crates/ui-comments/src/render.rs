@@ -578,6 +578,15 @@ impl CommentsView {
             }
             Filter::Ready(_) | Filter::Failed => None,
             Filter::Off => match &self.page {
+                Load::Loading if self.player_pane => Some(
+                    ui::player::shell::loading_row(
+                        div().size(rem(AVATAR_SIZE)).rounded_full(),
+                        [0.24, 0.68],
+                        cx,
+                    )
+                    .py(rem(COMMENT_PADDING))
+                    .into_any_element(),
+                ),
                 Load::Loading => {
                     Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element())
                 }
