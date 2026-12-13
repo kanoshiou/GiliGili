@@ -237,7 +237,9 @@ impl SettingsView {
                     || title == messages::UNREAD_BADGES
                         && crate::preferences::message_badge::BadgeSource::ALL
                             .into_iter()
-                            .any(|source| source.label().contains(query))
+                            .any(|source| {
+                                source.label().contains(query) || source.short_label().contains(query)
+                            })
                     || content::matches(card, title, query)
                     || watching::matches_setting(card, title, query)
             } else {

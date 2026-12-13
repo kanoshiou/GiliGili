@@ -117,11 +117,18 @@ fn nested_toggle(items: &[MessagePreference], key: MessageToggle) -> Option<bool
     items.contains(&MessagePreference::Toggle(parent, true)).then_some(true)
 }
 
+fn keyword_summary(count: usize) -> String {
+    match count {
+        0 => "未设置".into(),
+        count => format!("{count} 个词"),
+    }
+}
+
 fn inbox_summary(items: &[MessagePreference]) -> String {
     let mut parts = Vec::new();
     for (key, on, off) in [
-        (MessageToggle::ReceiveUnfollowed, "允许未关注人私信", "拒收未关注人私信"),
-        (MessageToggle::InterceptSuspicious, "拦截不良消息", "未开启不良消息拦截"),
+        (MessageToggle::InterceptSuspicious, "不良拦截", "未开启拦截"),
+        (MessageToggle::ReceiveUnfollowed, "允许私信", "拒收未关注人私信"),
     ] {
         if items.contains(&MessagePreference::Toggle(key, true)) {
             parts.push(on);
@@ -130,7 +137,7 @@ fn inbox_summary(items: &[MessagePreference]) -> String {
         }
     }
     if parts.is_empty() {
-        format!("{} 项设置", items.len())
+        "查看设置".into()
     } else {
         parts.join(" · ")
     }
@@ -372,7 +379,7 @@ impl MessageSettings {
         let words = match &self.words {
             Load::Loading => "加载中…".into(),
             Load::Failed(_) => "加载失败，点击查看".into(),
-            Load::Ready(keywords) => format!("{} 条", keywords.words.len()),
+            Load::Ready(keywords) => keyword_summary(keywords.words.len()),
         };
         divided_rows(
             [(Panel::Inbox, inbox), (Panel::Keywords, words)].map(|(panel, summary)| {
@@ -583,16 +590,19 @@ impl SettingsView {
     pub(super) fn badge_choices(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let mut prefs = self.settings.messages;
         toggle_group().children(BadgeSource::ALL.map(|source| {
-            let checked = *source.flag(&mut prefs);
+            let visible = source.visible(&prefs);
+            let checked = visible && *source.flag(&mut prefs);
             let label = source.label();
-            toggle_chip(label, label, label, checked, palette).on_click(cx.listener(
-                move |view, _, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        let flag = source.flag(&mut settings.messages);
-                        *flag = !*flag;
-                    });
-                },
-            ))
+            let chip = toggle_chip(label, source.short_label(), label, checked, palette);
+            if !visible {
+                return chip.disabled(true).tooltip("已隐藏「收到的赞」入口");
+            }
+            chip.on_click(cx.listener(move |view, _, window, cx| {
+                view.edit_settings(window, cx, |settings| {
+                    let flag = source.flag(&mut settings.messages);
+                    *flag = !*flag;
+                });
+            }))
         }))
     }
 }
@@ -613,14 +623,28 @@ mod tests {
     }
 
     #[test]
+    fn cloud_entries_describe_saved_options_and_empty_keywords() {
+        assert_eq!(keyword_summary(0), "未设置");
+        assert_eq!(keyword_summary(3), "3 个词");
+        assert_eq!(inbox_summary(&[]), "查看设置");
+        assert_eq!(
+            inbox_summary(&[
+                MessagePreference::Toggle(MessageToggle::ReceiveUnfollowed, true),
+                MessagePreference::Toggle(MessageToggle::InterceptSuspicious, true),
+            ]),
+            "不良拦截 · 允许私信"
+        );
+    }
+
+    #[test]
     fn inbox_summary_does_not_infer_missing_settings() {
         assert_eq!(
             inbox_summary(&[MessagePreference::Toggle(MessageToggle::ReceiveUnfollowed, true)]),
-            "允许未关注人私信"
+            "允许私信"
         );
         assert_eq!(
             inbox_summary(&[MessagePreference::Toggle(MessageToggle::InterceptSuspicious, false)]),
-            "未开启不良消息拦截"
+            "未开启拦截"
         );
     }
 }
