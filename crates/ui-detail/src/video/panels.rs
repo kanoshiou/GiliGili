@@ -1813,7 +1813,7 @@ impl DetailView {
                         .tooltip(timestamp(time.as_secs_f64()))
                         .checked(current.is_some())
                         .h(px(34.))
-                        .px_2()
+                        .pl(gpui_kit::relative(0.19))
                         .w_full()
                         .items_center()
                         .rounded_sm()
