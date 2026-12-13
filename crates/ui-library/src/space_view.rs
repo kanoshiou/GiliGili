@@ -582,6 +582,11 @@ impl SpaceView {
                     value
                 });
                 let _ = view.update_in(cx, |view, window, cx| {
+                    let mut response = response;
+                    if let (Load::Ready(current), Ok(next)) = (&mut view.profile, &mut response) {
+                        std::mem::swap(&mut next.previews, &mut current.previews);
+                        next.banner = current.banner.take();
+                    }
                     view.finish_profile(response, window, cx);
                 });
             }
