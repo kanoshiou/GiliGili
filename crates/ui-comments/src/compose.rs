@@ -10,7 +10,7 @@ use app_core::{
 };
 use gpui_kit::{
     AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription,
-    Task, Window,
+    ScrollHandle, Task, Window,
     base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
     component::WindowExt,
 };
@@ -171,6 +171,7 @@ pub(super) struct Composer {
     pub notice: Option<String>,
     pub pictures: Vec<PictureSource>,
     pub picker: Option<Picker>,
+    pub emote_scroll: ScrollHandle,
     pub emotes: Option<Load<Vec<Emote>>>,
     pub users: Option<Load<Vec<SearchItem>>>,
     pub picture_import: Option<PictureImport>,
@@ -232,6 +233,7 @@ impl Composer {
             notice: None,
             pictures: Vec::new(),
             picker: None,
+            emote_scroll: ScrollHandle::new(),
             emotes: None,
             users: None,
             picture_import: None,
@@ -246,6 +248,7 @@ impl Composer {
         self.notice = None;
         self.picker = None;
         self.lookup.take();
+        self.emote_scroll = ScrollHandle::new();
         self.emotes = None;
         self.users = None;
     }

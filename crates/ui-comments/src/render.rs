@@ -67,6 +67,25 @@ const BODY_MAX_WIDTH: Rems = rem(720.);
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
 pub(super) const INLINE_REPLY_LIMIT: usize = 12;
 
+fn nested_picker(
+    frame: Option<&ui::scroll_latch::ScrollFrame<gpui_kit::ElementId>>,
+    id: &'static str,
+    scroll: &gpui_kit::ScrollHandle,
+    height: Rems,
+    content: impl IntoElement,
+) -> Stateful<Div> {
+    let picker = div()
+        .id(id)
+        .max_h(height)
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .child(content);
+    match frame {
+        Some(frame) => frame.chain_vertical_scroll(id.into(), scroll, picker),
+        None => picker,
+    }
+}
+
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_toggle_replies = self.sync_keyboard(window).is_some();
@@ -252,13 +271,13 @@ impl Render for CommentsView {
                                     )
                                 },
                             );
-                            body.child(
-                                div()
-                                    .id("comment-episode-list")
-                                    .max_h(rem(178.))
-                                    .overflow_y_scroll()
-                                    .child(episodes),
-                            )
+                            body.child(nested_picker(
+                                self.scroll.frame.as_ref(),
+                                "comment-episode-list",
+                                &self.scroll.episodes,
+                                rem(178.),
+                                episodes,
+                            ))
                         })
                     })
                     .when(
@@ -1624,11 +1643,15 @@ impl CommentsView {
             Some(Load::Ready(emotes)) if emotes.is_empty() => {
                 ui::notice(self.palette, "暂无可用表情", None).into_any_element()
             }
-            Some(Load::Ready(emotes)) => div()
-                .id("comment-emote-grid")
-                .max_h(rem(172.))
-                .overflow_y_scroll()
-                .child(flow().children(emotes.iter().enumerate().map(|(index, emote)| {
+            Some(Load::Ready(emotes)) => nested_picker(
+                self.scroll.frame.as_ref(),
+                match editor {
+                    Editor::Main => "comment-emote-grid",
+                    Editor::Reply => "reply-emote-grid",
+                },
+                &self.composers[editor].emote_scroll,
+                rem(172.),
+                flow().children(emotes.iter().enumerate().map(|(index, emote)| {
                     let token = emote.clone();
                     div()
                         .id(("emote-choice", index))
@@ -1641,8 +1664,9 @@ impl CommentsView {
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.insert_emote(editor, &token, window, cx)
                         }))
-                })))
-                .into_any_element(),
+                })),
+            )
+            .into_any_element(),
             Some(Load::Failed(error)) => self
                 .retry(
                     "表情加载失败",
@@ -1898,6 +1922,67 @@ mod tests {
         component::{Root, input::Paste},
     };
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn emote_picker_keeps_each_scroll_gesture_in_its_starting_view() {
+        use crate::CommentScroll;
+        use gpui_kit::{ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, point};
+
+        struct Page(CommentScroll, ScrollHandle);
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let frame = self.0.latch.frame();
+                frame.observe(
+                    div()
+                        .size(px(300.))
+                        .id("page")
+                        .overflow_y_scroll()
+                        .track_scroll(self.0.active().target.area())
+                        .child(div().h(px(100.)))
+                        .child(nested_picker(
+                            Some(&frame),
+                            "comment-emote-grid",
+                            &self.1,
+                            rem(100.),
+                            div().h(px(500.)),
+                        ))
+                        .child(div().h(px(500.))),
+                )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let page = ScrollHandle::new();
+        let grid = ScrollHandle::new();
+        let (_, cx) = app.add_window_view(|_, _| Page(CommentScroll::new(page.clone()), grid.clone()));
+        cx.run_until_parked();
+        let mut scroll = |source, phase, dy| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(50.), px(80.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                source,
+                touch_phase: phase,
+                ..Default::default()
+            });
+        };
+        scroll(ScrollSource::Trackpad, TouchPhase::Started, -40.);
+        scroll(ScrollSource::Trackpad, TouchPhase::Moved, -10.);
+        assert_eq!(page.offset().y, px(-50.));
+        assert_eq!(grid.offset().y, px(0.));
+        scroll(ScrollSource::Trackpad, TouchPhase::Ended, 0.);
+        scroll(ScrollSource::Trackpad, TouchPhase::Started, -20.);
+        assert_eq!(grid.offset().y, px(-20.));
+        assert_eq!(page.offset().y, px(-50.));
+        scroll(ScrollSource::Trackpad, TouchPhase::Ended, 0.);
+        scroll(ScrollSource::Wheel, TouchPhase::Moved, 20.);
+        assert_eq!(grid.offset().y, px(0.));
+        assert_eq!(page.offset().y, px(-50.));
+        scroll(ScrollSource::Wheel, TouchPhase::Moved, 10.);
+        assert_eq!(grid.offset().y, px(0.));
+        assert_eq!(page.offset().y, px(-40.));
+    }
 
     #[test]
     fn reply_bounce_moves_the_card_without_resizing_the_row() {

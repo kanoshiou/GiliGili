@@ -215,6 +215,7 @@ impl ScrollBinding {
 struct CommentScroll {
     page: ScrollBinding,
     sidebar: ScrollBinding,
+    episodes: ScrollHandle,
     presentation: CommentsPresentation,
     page_frame: Option<ScrollFrame<ElementId>>,
     frame: Option<ScrollFrame<ElementId>>,
@@ -226,6 +227,7 @@ impl CommentScroll {
         Self {
             page: ScrollBinding::new(Target::Area(page)),
             sidebar: ScrollBinding::new(Target::Area(ScrollHandle::new())),
+            episodes: ScrollHandle::new(),
             presentation: CommentsPresentation::Page,
             page_frame: None,
             frame: None,
