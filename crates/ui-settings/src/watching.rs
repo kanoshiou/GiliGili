@@ -8,9 +8,8 @@ use ui_kit::ui::{
 
 use crate::{
     Card, Section, SettingsView, SettingsVisit,
-    controls::{disclosure_button},
+    controls::disclosure_button,
     danmaku, media,
-    media::StreamPreset,
     playback, segments,
 };
 
@@ -18,7 +17,6 @@ pub(super) type Row = (Card, &'static str, &'static str, AnyElement);
 
 #[derive(Default)]
 pub(super) struct PlaybackPanel {
-    pub(super) preset: StreamPreset,
     expanded: BTreeSet<Detail>,
 }
 
@@ -89,7 +87,7 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
 }
 
 pub(super) struct WatchRows<'a> {
-    pub(super) panel: &'a Entity<PlaybackPanel>,
+    panel: &'a Entity<PlaybackPanel>,
     pub(super) width: f32,
     pub(super) query: &'a str,
     selected: Section,

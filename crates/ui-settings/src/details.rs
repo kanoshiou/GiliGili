@@ -233,7 +233,7 @@ impl SettingsView {
             SettingsDetail::NetworkData(page) => self.network_data_detail(page, cx),
             SettingsDetail::Privacy => div().child(self.cloud_privacy.clone()),
             SettingsDetail::Messages(_) => div().child(self.message_settings.clone()),
-            SettingsDetail::Engine => self.engine_controls(visit.playback.read(cx).preset, cx),
+            SettingsDetail::Engine => self.engine_controls(cx),
             SettingsDetail::DanmakuMotion => section(
                 "运动与交互",
                 None,

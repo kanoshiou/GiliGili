@@ -1140,7 +1140,7 @@ impl DetailView {
         self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
         self.slider.update(cx, |slider, cx| slider.set_value(0., window, cx));
         let api = self.api.clone();
-        let prefs = self.media_prefs.clone();
+        let profile = self.media_prefs.stream.clone();
         if retry.is_none() {
             self.media.clear_streams();
             self.private_playback = cx.global::<Incognito>().is_enabled();
@@ -1206,7 +1206,6 @@ impl DetailView {
                                 None
                             };
                             let account = api.playback_account()?;
-                            let profile = prefs.stream_profile().clone();
                             let selected_cid =
                                 watch.as_ref().and_then(|watch| watch.resume).map_or_else(
                                     || last_part.map_or(cid, |(cid, _)| cid),

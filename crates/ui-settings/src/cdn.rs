@@ -18,7 +18,7 @@ use ui_core::playback::CdnSample;
 
 use crate::{
     SettingsView,
-    preferences::media::MediaPrefs,
+    preferences::media::StreamPrefs,
     ui::settings::{inset_input, SettingRow, RowLayout, SECTION_GAP, section, hint},
 };
 
@@ -42,7 +42,7 @@ enum CdnTarget {
 }
 
 impl CdnTarget {
-    fn endpoints(self, app: &Application, prefs: &MediaPrefs) -> Result<Vec<CdnEndpoint>, RequestError> {
+    fn endpoints(self, app: &Application, prefs: &StreamPrefs) -> Result<Vec<CdnEndpoint>, RequestError> {
         let account = app.playback_account()?;
         let (bvid, cid, episode, track) = match self {
             Self::Recent(sample) => {
@@ -69,11 +69,10 @@ impl CdnTarget {
                 translation: None,
             },
         )?;
-        let profile = prefs.stream_profile();
         let mut selection =
-            catalog.default_selection(profile.video_quality, profile.audio, &profile.codecs);
+            catalog.default_selection(prefs.video_quality, prefs.audio, &prefs.codecs);
         if let Some((quality, codec)) = track
-            && let Some(video) = catalog.video_for_quality(quality, codec, &profile.codecs)
+            && let Some(video) = catalog.video_for_quality(quality, codec, &prefs.codecs)
         {
             selection.video = video;
         }
@@ -206,7 +205,7 @@ impl SettingsView {
             return;
         };
         let api = crate::application(cx);
-        let prefs = self.settings.media.clone();
+        let prefs = self.settings.media.stream.clone();
         let task = cx.spawn(async move |view, cx| {
             let resolve = api.clone();
             let endpoints = cx

@@ -735,9 +735,8 @@ impl LiveView {
     fn request(&mut self, paused: bool, retry: u8, window: &mut Window, cx: &mut Context<Self>) {
         let api = application(cx);
         let room = self.info.as_ref().map_or(self.room, |info| info.id);
-        let prefs = self.prefs.clone();
         self.stop_trace();
-        let quality = self.quality;
+        let quality = self.quality.or_else(|| self.prefs.stream.live.code());
         let audio_only = self.audio_only;
         self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
         self.state = State::Loading {
@@ -753,7 +752,6 @@ impl LiveView {
                     .background_executor()
                     .spawn(async move {
                         let account = api.playback_account()?;
-                        let quality = quality.or_else(|| prefs.stream_profile().live.code());
                         let room = api.streams().live_room(
                             room,
                             quality,

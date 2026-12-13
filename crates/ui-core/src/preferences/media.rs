@@ -1,6 +1,6 @@
 use app_core::system_media::MediaTrackButtons;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use app_core::streams::{
     AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference,
@@ -10,60 +10,8 @@ use media_core::playlist::EndBehavior;
 
 use media_core::playback::{Buffer, HardwareDecode, OutputOptions, SuperResolution, Volume};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NetworkProfile {
-    #[default]
-    Automatic,
-    Regular,
-    Cellular,
-}
-
-impl NetworkProfile {
-    const REGULAR_CHOICE: (Self, &'static str) = (Self::Regular, "仅常规");
-
-    pub const CHOICES: &'static [(Self, &'static str)] = &[
-        #[cfg(target_os = "linux")]
-        (Self::Automatic, "按网络区分"),
-        Self::REGULAR_CHOICE,
-        (Self::Cellular, "仅蜂窝"),
-    ];
-
-    pub fn selected_choice(self) -> (Self, &'static str) {
-        Self::CHOICES
-            .iter()
-            .copied()
-            .find(|(profile, _)| *profile == self)
-            .unwrap_or(Self::REGULAR_CHOICE)
-    }
-
-    fn is_cellular(self) -> bool {
-        match self {
-            Self::Automatic => metered_connection(),
-            Self::Regular => false,
-            Self::Cellular => true,
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn metered_connection() -> bool {
-    std::process::Command::new("nmcli")
-        .args(["--wait", "1", "--terse", "--fields", "METERED", "general", "status"])
-        .env("LC_ALL", "C")
-        .output()
-        .is_ok_and(|result| {
-            result.status.success()
-                && matches!(String::from_utf8_lossy(&result.stdout).trim(), "yes" | "yes (guessed)")
-        })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn metered_connection() -> bool {
-    false
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(from = "StoredStreamPrefs")]
 pub struct StreamPrefs {
     pub video_quality: VideoQualityPreference,
     pub audio: AudioQualityPreference,
@@ -86,6 +34,46 @@ enum SavedLivePreference {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyNetwork {
+    Automatic,
+    Regular,
+    Cellular,
+}
+
+#[derive(Deserialize)]
+struct StoredStreamPrefs {
+    #[serde(flatten)]
+    current: SavedStreamPrefs,
+    network: Option<LegacyNetwork>,
+    regular: Option<SavedStreamPrefs>,
+    cellular: Option<SavedStreamPrefs>,
+}
+
+impl From<StoredStreamPrefs> for StreamPrefs {
+    fn from(stored: StoredStreamPrefs) -> Self {
+        let defaults = match stored.network {
+            Some(LegacyNetwork::Cellular) => {
+                let defaults = Self {
+                    audio: AudioQualityPreference::Fixed(AudioQuality::Kbps64.code()),
+                    live: LiveQualityPreference::Fixed(LiveQuality::Fluent),
+                    ..Self::default()
+                };
+                stored
+                    .cellular
+                    .unwrap_or_default()
+                    .restore(defaults, AudioQuality::Kbps64)
+            }
+            _ => stored
+                .regular
+                .unwrap_or_default()
+                .restore(Self::default(), AudioQuality::Kbps192),
+        };
+        stored.current.restore(defaults, AudioQuality::Kbps192)
+    }
+}
+
+#[derive(Default, Deserialize)]
 struct SavedStreamPrefs {
     video_quality: Option<VideoQualityPreference>,
     audio: Option<SavedAudioPreference>,
@@ -114,16 +102,6 @@ impl SavedStreamPrefs {
             live,
         }
     }
-
-    fn regular<'de, D: Deserializer<'de>>(deserializer: D) -> Result<StreamPrefs, D::Error> {
-        Self::deserialize(deserializer)
-            .map(|saved| saved.restore(StreamPrefs::default(), AudioQuality::Kbps192))
-    }
-
-    fn cellular<'de, D: Deserializer<'de>>(deserializer: D) -> Result<StreamPrefs, D::Error> {
-        Self::deserialize(deserializer)
-            .map(|saved| saved.restore(StreamPrefs::cellular(), AudioQuality::Kbps64))
-    }
 }
 
 impl Default for StreamPrefs {
@@ -138,14 +116,6 @@ impl Default for StreamPrefs {
 }
 
 impl StreamPrefs {
-    fn cellular() -> Self {
-        Self {
-            audio: AudioQualityPreference::Fixed(AudioQuality::Kbps64.code()),
-            live: LiveQualityPreference::Fixed(LiveQuality::Fluent),
-            ..Self::default()
-        }
-    }
-
     fn normalize(&mut self) {
         for &codec in Codec::ALL {
             if !self.codecs.contains(&codec) {
@@ -183,11 +153,8 @@ pub struct PlaybackLayouts {
 #[serde(default)]
 pub struct MediaPrefs {
     pub layouts: PlaybackLayouts,
-    #[serde(deserialize_with = "SavedStreamPrefs::regular")]
-    pub regular: StreamPrefs,
-    #[serde(deserialize_with = "SavedStreamPrefs::cellular")]
-    pub cellular: StreamPrefs,
-    pub network: NetworkProfile,
+    #[serde(flatten)]
+    pub stream: StreamPrefs,
     pub hardware: HardwareDecode,
     pub bangumi_super_resolution: SuperResolution,
     pub cdn_host: Option<String>,
@@ -334,9 +301,7 @@ impl Default for MediaPrefs {
     fn default() -> Self {
         Self {
             layouts: PlaybackLayouts::default(),
-            regular: StreamPrefs::default(),
-            cellular: StreamPrefs::cellular(),
-            network: NetworkProfile::Automatic,
+            stream: StreamPrefs::default(),
             hardware: HardwareDecode::Auto,
             bangumi_super_resolution: SuperResolution::Off,
             cdn_host: None,
@@ -385,14 +350,6 @@ impl MediaPrefs {
         self.live_buffer = Buffer::LIVE;
     }
 
-    pub fn stream_profile(&self) -> &StreamPrefs {
-        if self.network.is_cellular() {
-            &self.cellular
-        } else {
-            &self.regular
-        }
-    }
-
     pub fn output(&self, live: bool, super_resolution: SuperResolution) -> OutputOptions {
         OutputOptions {
             hardware: self.hardware,
@@ -403,8 +360,7 @@ impl MediaPrefs {
     }
 
     pub fn normalize(&mut self) {
-        self.regular.normalize();
-        self.cellular.normalize();
+        self.stream.normalize();
         self.vod_buffer.normalize();
         self.live_buffer.normalize();
         self.live_display.normalize();
@@ -552,51 +508,98 @@ mod tests {
     }
 
     #[test]
-    fn audio_preferences_migrate_legacy_presets_and_round_trip_explicit_quality() {
-        use AudioQualityPreference::{Automatic, Fixed};
+    fn legacy_network_choices_keep_the_selected_stream_preferences() {
+        use app_core::streams::{Codec, VideoQuality, VideoQualityPreference};
 
-        let mut prefs: MediaPrefs = serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
-        assert_eq!(prefs.regular.audio, Automatic);
-        assert_eq!(prefs.cellular.audio, Fixed(AudioQuality::Kbps64.code()));
-
-        let restored: MediaPrefs =
-            serde_json::from_str(r#"{"regular":{"audio":"Kbps192"},"cellular":{"audio":"Kbps192"}}"#)
-                .unwrap();
-        assert_eq!(restored.regular.audio, Automatic);
-        assert_eq!(restored.cellular.audio, Fixed(AudioQuality::Kbps192.code()));
-
-        let restored: MediaPrefs =
-            serde_json::from_str(r#"{"regular":{"audio":"Kbps132"},"cellular":{"audio":"Kbps64"}}"#)
-                .unwrap();
-        assert_eq!(restored.regular.audio, Fixed(AudioQuality::Kbps132.code()));
-        assert_eq!(restored.cellular.audio, Fixed(AudioQuality::Kbps64.code()));
-
-        prefs.regular.audio = Fixed(AudioQuality::Kbps192.code());
-        let saved = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(saved["regular"]["audio"], serde_json::json!({"fixed": 30280}));
-        let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
-        assert_eq!(restored.regular.audio, prefs.regular.audio);
-        assert_eq!(restored.cellular.audio, prefs.cellular.audio);
+        for network in ["automatic", "regular", "cellular"] {
+            let prefs: MediaPrefs = serde_json::from_value(serde_json::json!({
+                "network": network,
+                "regular": {
+                    "video_quality": {"fixed": "P1080"},
+                    "audio": "Kbps132",
+                    "live": "Original",
+                    "codecs": ["Av1", "Avc", "Hevc"]
+                },
+                "cellular": {
+                    "video_quality": {"fixed": "P480"},
+                    "audio": "Kbps192",
+                    "live": "BluRay",
+                    "codecs": ["Hevc", "Av1", "Avc"]
+                }
+            }))
+            .unwrap();
+            let (video, audio, live, codecs) = if network == "cellular" {
+                (
+                    VideoQuality::P480,
+                    AudioQuality::Kbps192,
+                    LiveQuality::BluRay,
+                    [Codec::Hevc, Codec::Av1, Codec::Avc],
+                )
+            } else {
+                (
+                    VideoQuality::P1080,
+                    AudioQuality::Kbps132,
+                    LiveQuality::Original,
+                    [Codec::Av1, Codec::Avc, Codec::Hevc],
+                )
+            };
+            assert_eq!(prefs.stream.video_quality, VideoQualityPreference::Fixed(video));
+            assert_eq!(prefs.stream.audio, AudioQualityPreference::Fixed(audio.code()));
+            assert_eq!(prefs.stream.live, LiveQualityPreference::Fixed(live));
+            assert_eq!(prefs.stream.codecs, codecs);
+            let saved = serde_json::to_value(&prefs).unwrap();
+            for key in ["network", "regular", "cellular"] {
+                assert!(saved.get(key).is_none());
+            }
+            assert_eq!(serde_json::from_value::<MediaPrefs>(saved).unwrap(), prefs);
+        }
     }
 
     #[test]
-    fn live_quality_defaults_and_saved_preferences_survive_restart() {
-        use LiveQualityPreference::{Automatic, Fixed};
+    fn unified_playback_settings_survive_a_full_settings_round_trip() {
+        use crate::preferences::Settings;
+        use app_core::streams::Codec;
 
-        let defaults: MediaPrefs = serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
-        assert_eq!(defaults.regular.live, Automatic);
-        assert_eq!(defaults.cellular.live, Fixed(LiveQuality::Fluent));
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "network": {"retry_count": 1},
+            "media": {
+                "network": "cellular",
+                "cellular": {"codecs": ["Hevc", "Hevc", "Av1"]}
+            }
+        }))
+        .unwrap();
+        settings.normalize();
+        assert_eq!(settings.media.stream.codecs, [Codec::Hevc, Codec::Av1, Codec::Avc]);
+        settings.media.stream.audio = AudioQualityPreference::Automatic;
+        settings.media.stream.live = LiveQualityPreference::Automatic;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(saved["media"].get("network").is_none());
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.network.retry_count, 1);
+        assert_eq!(restored.media, settings.media);
+    }
 
-        let mut prefs: MediaPrefs =
-            serde_json::from_str(r#"{"regular":{"live":"Original"},"cellular":{"live":"BluRay"}}"#)
-                .unwrap();
-        assert_eq!(prefs.regular.live, Fixed(LiveQuality::Original));
-        assert_eq!(prefs.cellular.live, Fixed(LiveQuality::BluRay));
-
-        prefs.regular.live = Automatic;
-        let restored: MediaPrefs = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
-        assert_eq!(restored.regular.live, Automatic);
-        assert_eq!(restored.cellular.live, Fixed(LiveQuality::BluRay));
+    #[test]
+    fn legacy_defaults_are_distinct_from_explicit_quality_choices() {
+        let regular: MediaPrefs = serde_json::from_str(r#"{"regular":{"audio":"Kbps192"}}"#).unwrap();
+        assert_eq!(regular, MediaPrefs::default());
+        let cellular: MediaPrefs = serde_json::from_str(r#"{"network":"cellular"}"#).unwrap();
+        assert_eq!(
+            cellular.stream.audio,
+            AudioQualityPreference::Fixed(AudioQuality::Kbps64.code())
+        );
+        assert_eq!(cellular.stream.live, LiveQualityPreference::Fixed(LiveQuality::Fluent));
+        let explicit: MediaPrefs = serde_json::from_str(
+            r#"{"network":"cellular","cellular":{"audio":{"fixed":30280},"live":"automatic"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            explicit.stream.audio,
+            AudioQualityPreference::Fixed(AudioQuality::Kbps192.code())
+        );
+        assert_eq!(explicit.stream.live, LiveQualityPreference::Automatic);
+        let saved = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(serde_json::from_value::<MediaPrefs>(saved).unwrap(), explicit);
     }
 
     #[test]

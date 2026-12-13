@@ -3,8 +3,6 @@ use gpui_kit::{Context, Div, Stateful, div, prelude::*};
 
 use crate::{
     Card, DataSettings, RESTART, SettingsDetail, SettingsView,
-    controls::{SELECT_WIDTH, choice},
-    preferences::media::NetworkProfile,
     maintenance::{CLEAR_WATCHED, MaintenanceSettings},
     ui::settings::{RowLayout, SECTION_GAP, SettingRow, hint, section},
 };
@@ -126,16 +124,14 @@ fn connection_summary(network: &NetworkPrefs) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Item {
     Http2,
-    PlaybackNetwork,
     Detail(NetworkPage),
     OfflinePath,
 }
 
 impl Item {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 7] = [
         Self::Http2,
         Self::Detail(NetworkPage::Proxy),
-        Self::PlaybackNetwork,
         Self::Detail(NetworkPage::Cache),
         Self::OfflinePath,
         Self::Detail(NetworkPage::LocalBackup),
@@ -146,7 +142,6 @@ impl Item {
     fn location(self) -> (Card, &'static str) {
         match self {
             Self::Http2 => (Card::Network, HTTP2),
-            Self::PlaybackNetwork => (Card::Network, "播放网络策略"),
             Self::Detail(page) => (page.card(), page.title()),
             Self::OfflinePath => (Card::Storage, PATH),
         }
@@ -157,9 +152,6 @@ impl Item {
             return false;
         }
         match self {
-            Self::PlaybackNetwork => {
-                contains(&["常规网络", "蜂窝网络", "仅常规", "仅蜂窝", "按网络区分", "自动切换"], query)
-            }
             Self::Http2 => contains(&["传输协议", "http2"], query),
             Self::Detail(page) => {
                 page.matches(query)
@@ -210,26 +202,6 @@ impl SettingsView {
                             cx,
                         );
                         SettingRow::new(title, toggle).render(cx)
-                    }
-                    Item::PlaybackNetwork => {
-                        let network = choice(
-                            "media-network",
-                            title,
-                            NetworkProfile::CHOICES.iter().copied(),
-                            self.settings.media.network.selected_choice(),
-                            |view, value, window, cx| {
-                                view.edit_settings(window, cx, |settings| settings.media.network = value)
-                            },
-                            cx,
-                        )
-                        .dropdown(SELECT_WIDTH);
-                        SettingRow::new(title, network)
-                            .help(if cfg!(target_os = "linux") {
-                                "按网络区分时，根据 NetworkManager 报告的计量连接自动切换播放预设"
-                            } else {
-                                "选择播放时使用的画质、音质和编码预设"
-                            })
-                            .render(cx)
                     }
                     Item::Detail(page) => {
                         let summary = hint(page.summary(self, cx), cx).truncate();
@@ -336,7 +308,6 @@ mod tests {
             [
                 "网络连接",
                 "网络连接",
-                "网络连接",
                 "缓存与存储",
                 "缓存与存储",
                 "备份与重置",
@@ -363,8 +334,6 @@ mod tests {
     fn searching_inside_a_detail_returns_the_matching_entry() {
         for (query, expected) in [
             ("传输协议", Item::Http2),
-            ("网络策略", Item::PlaybackNetwork),
-            ("按网络区分", Item::PlaybackNetwork),
             ("重试间隔", Item::Detail(NetworkPage::Proxy)),
             ("HTTP 缓存上限", Item::Detail(NetworkPage::Cache)),
             ("缓存路径", Item::OfflinePath),
