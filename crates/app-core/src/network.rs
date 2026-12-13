@@ -23,7 +23,7 @@ impl Default for NetworkPrefs {
     fn default() -> Self {
         Self {
             proxy: None,
-            http2: false,
+            http2: true,
             retry_count: 2,
             retry_delay_ms: 500,
             cache_max_bytes: Self::DEFAULT_CACHE_BYTES,
@@ -144,6 +144,14 @@ impl ProxyEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http2_defaults_to_enabled_unless_explicitly_disabled() -> serde_json::Result<()> {
+        assert!(NetworkPrefs::default().http2);
+        assert!(serde_json::from_str::<NetworkPrefs>("{}")?.http2);
+        assert!(!serde_json::from_str::<NetworkPrefs>(r#"{"http2":false}"#)?.http2);
+        Ok(())
+    }
 
     #[test]
     fn proxy_display_preserves_explicit_ports_and_ipv6_brackets() -> Result<(), &'static str> {
