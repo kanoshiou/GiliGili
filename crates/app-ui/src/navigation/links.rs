@@ -245,7 +245,7 @@ impl MainView {
             }
         }
         self.leave_current(window, cx);
-        let (view, events) = Self::space_view(link, false, window, cx);
+        let (view, events) = Self::space_view(link, None, window, cx);
         self.history
             .push_at(Route::Space { view, _events: Rc::new(events) }, subpage);
         self.show_current(window, cx);

@@ -8,6 +8,7 @@ use app_core::{
     favorites::SubscriptionId,
     links::{LinkTarget, SpaceLink, SpaceSection, VideoId, VideoLink},
     list::ListAction,
+    snapshots::{self, SnapshotStore},
     space::{
         SpaceClient,
         content::{
@@ -22,7 +23,7 @@ use gpui_kit::{
     component::WindowExt,
 };
 
-use ui_core::snapshot::{Load, Read};
+use ui_core::snapshot::{Load, LoadMode, Read};
 use ui_core::accounts::AccountChanges;
 use ui_core::{playback::ListPlayback, preferences::Settings, services::CurrentSettings};
 use ui_kit::ui::{Palette, grid::CardGrid, page::PAGE_INSET as INSET};
@@ -200,9 +201,12 @@ struct ProfileRelations {
 pub struct SpaceView {
     link: SpaceLink,
     mode: Mode,
+    accounts: Option<(Entity<ui_account::AccountView>, Subscription)>,
     viewer: Option<NonZeroU64>,
     account_revision: u64,
     profile: Load<Profile>,
+    dynamic_count: Option<u64>,
+    mine_checked: Option<std::time::Instant>,
     panel: Panel,
     pending_subpage: Option<SpaceSubpage>,
     relations: Option<ProfileRelations>,
@@ -226,8 +230,17 @@ impl SpaceView {
         Self::with_mode(link, Mode::User, window, cx)
     }
 
-    pub fn for_mine(link: SpaceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_mode(link, Mode::Mine, window, cx)
+    pub fn for_mine(
+        link: SpaceLink,
+        accounts: Entity<ui_account::AccountView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::with_mode(link, Mode::Mine, window, cx);
+        let updates = cx.observe(&accounts, |_, _, cx| cx.notify());
+        view.viewer = Some(view.link.uid);
+        view.accounts = Some((accounts, updates));
+        view
     }
 
     fn with_mode(link: SpaceLink, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -240,9 +253,12 @@ impl SpaceView {
         Self {
             link,
             mode,
+            accounts: None,
             viewer: None,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             profile: Load::Loading,
+            dynamic_count: None,
+            mine_checked: None,
             panel: Panel::Home,
             pending_subpage: None,
             relations: None,
@@ -302,6 +318,16 @@ impl SpaceView {
     }
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Mine {
+            if !self.refreshing()
+                && self
+                    .mine_checked
+                    .is_none_or(|time| time.elapsed() >= std::time::Duration::from_secs(30))
+            {
+                self.fetch_mine(LoadMode::Open, window, cx);
+            }
+            return;
+        }
         let client = ui_core::services::application(cx).space_client();
         let viewer = client.as_ref().ok().and_then(|client| client.uid());
         let revision = AccountChanges::revision(cx, Purpose::Main);
@@ -338,8 +364,7 @@ impl SpaceView {
             return;
         }
         self.profile_notice = None;
-        let client = current_client(ui_core::services::application(cx), self.viewer);
-        self.fetch_profile(client, window, cx);
+        self.reload_profile(window, cx);
         match self.panel {
             Panel::Content(_) => self.load_content(cx),
             Panel::Medals(_) => self.load_medals(cx),
@@ -416,6 +441,90 @@ impl SpaceView {
         }
     }
 
+    fn reload_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Mine {
+            self.fetch_mine(LoadMode::Refresh, window, cx);
+        } else {
+            let client = current_client(ui_core::services::application(cx), self.viewer);
+            self.fetch_profile(client, window, cx);
+        }
+    }
+
+    fn fetch_mine(&mut self, mode: LoadMode, window: &mut Window, cx: &mut Context<Self>) {
+        let uid = self.link.uid;
+        let api = ui_core::services::application(cx);
+        let profile = snapshots::mine_profile(uid);
+        let count = snapshots::mine_dynamic_count(uid);
+        let executor = cx.background_executor().clone();
+        let load = cx.background_executor().spawn(async move {
+            let store = api.snapshots();
+            let revision = store.revision();
+            let (cached, fetch) = mine_profile_plan(store, uid, mode);
+            let (dynamic_count, fetch_count) = mode.plan(|| count.read(store));
+            let requests = (fetch || fetch_count).then(|| {
+                let client = current_client(api.clone(), Some(uid));
+                let stats = fetch_count.then(|| {
+                    let api = api.clone();
+                    let client = client.clone();
+                    executor.spawn(async move {
+                        let value = client?.mine_dynamic_count()?;
+                        count.write_at(api.snapshots(), revision, &value);
+                        Ok::<_, RequestError>(value)
+                    })
+                });
+                let details = fetch.then(|| {
+                    executor.spawn(async move {
+                        let value = client?.mine_profile()?;
+                        profile.write_at(api.snapshots(), revision, &value);
+                        Ok(value)
+                    })
+                });
+                (details, stats)
+            });
+            (cached, dynamic_count, requests)
+        });
+        self.profile_request = Some(cx.spawn_in(window, async move |view, cx| {
+            let (cached, dynamic_count, requests) = load.await;
+            if cached.is_some() || dynamic_count.is_some() {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if let Some(value) = cached {
+                        view.profile_notice = None;
+                        view.install_profile(value, window, cx);
+                    }
+                    if dynamic_count.is_some() {
+                        view.dynamic_count = dynamic_count;
+                    }
+                    cx.notify();
+                });
+            }
+            let (details, stats) = requests.unwrap_or_default();
+            if let Some(details) = details {
+                let response = details.await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.finish_profile(response, window, cx);
+                });
+            }
+            let count = if let Some(stats) = stats {
+                Some(stats.await)
+            } else {
+                None
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.profile_request = None;
+                if matches!(view.profile, Load::Ready(_)) {
+                    view.mine_checked = Some(std::time::Instant::now());
+                }
+                match count {
+                    Some(Ok(value)) => view.dynamic_count = Some(value),
+                    Some(Err(_)) => eprintln!("无法读取当前账号的动态数（UID {uid}）"),
+                    None => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn fetch_profile(
         &mut self,
         client: Result<SpaceClient, RequestError>,
@@ -430,19 +539,26 @@ impl SpaceView {
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.profile_request = None;
-                match response {
-                    Ok(profile) => {
-                        view.profile_notice = None;
-                        view.install_profile(profile, window, cx);
-                    }
-                    Err(error) if matches!(view.profile, Load::Ready(_)) => {
-                        view.profile_notice = Some(error)
-                    }
-                    Err(error) => view.profile = Load::Failed(error),
-                }
-                cx.notify();
+                view.finish_profile(response, window, cx);
             });
         }));
+        cx.notify();
+    }
+
+    fn finish_profile(
+        &mut self,
+        response: Result<Profile, RequestError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match response {
+            Ok(profile) => {
+                self.profile_notice = None;
+                self.install_profile(profile, window, cx);
+            }
+            Err(error) if matches!(self.profile, Load::Ready(_)) => self.profile_notice = Some(error),
+            Err(error) => self.profile = Load::Failed(error),
+        }
         cx.notify();
     }
 
@@ -784,8 +900,7 @@ impl SpaceView {
                 cx.subscribe_in(&view, window, |view, _, event: &SpaceAccountEvent, window, cx| {
                     match *event {
                         SpaceAccountEvent::ProfileChanged => {
-                            let client = current_client(ui_core::services::application(cx), view.viewer);
-                            view.fetch_profile(client, window, cx);
+                            view.reload_profile(window, cx);
                         }
                         SpaceAccountEvent::SelectSection(section) => {
                             if matches!(view.panel, Panel::Account) {
@@ -799,6 +914,18 @@ impl SpaceView {
         account.update(cx, |view, cx| view.restore_section(section, window, cx));
         self.panel = Panel::Account;
     }
+}
+
+fn mine_profile_plan(
+    store: &dyn SnapshotStore,
+    uid: NonZeroU64,
+    mode: LoadMode,
+) -> (Option<Profile>, bool) {
+    mode.plan(|| {
+        snapshots::mine_profile(uid)
+            .read(store)
+            .and_then(|value| (value.uid == uid).then_some(value))
+    })
 }
 
 fn current_client(api: Application, viewer: Option<NonZeroU64>) -> Result<SpaceClient, RequestError> {
@@ -834,4 +961,62 @@ fn video_entries(items: &[ContentItem]) -> impl Iterator<Item = Episode> + '_ {
             duration: item.video_metadata.as_ref().and_then(|video| video.duration),
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui_core::snapshot::fixtures::Snapshots;
+
+    #[test]
+    fn mine_snapshot_preserves_preview_links_and_revalidates_only_when_needed() {
+        let uid = NonZeroU64::MIN;
+        let other = uid.checked_add(1).unwrap();
+        let link = VideoLink { id: VideoId::Av(other), part: None, start: None };
+        let profile = Profile {
+            uid,
+            name: "昵称".into(),
+            avatar: None,
+            banner: None,
+            description: String::new(),
+            level: Some(6),
+            following: Some(22),
+            followers: Some(3),
+            tabs: Vec::new(),
+            default_tab: Some(SpaceTab::Home),
+            previews: vec![(
+                ContentKind::Videos,
+                vec![ContentItem {
+                    article_id: None,
+                    title: "视频".into(),
+                    description: String::new(),
+                    image: None,
+                    target: ItemTarget::Link(LinkTarget::Video(link.clone())),
+                    video_metadata: None,
+                    dynamic_video: None,
+                    pictures: Vec::new(),
+                }],
+            )],
+            live: None,
+            reservations: Vec::new(),
+            medals_visible: false,
+        };
+        for (store, stale) in [(Snapshots::default(), false), (Snapshots::stale(), true)] {
+            let snapshot = snapshots::mine_profile(uid);
+            snapshot.write(&store, &profile);
+            snapshots::mine_dynamic_count(uid).write(&store, &1);
+            let (cached, fetch) = mine_profile_plan(&store, uid, LoadMode::Open);
+            assert_eq!(fetch, stale);
+            let cached = cached.unwrap();
+            assert!(
+                matches!(&cached.previews[0].1[0].target, ItemTarget::Link(LinkTarget::Video(video)) if video == &link)
+            );
+            assert_eq!(snapshots::mine_dynamic_count(uid).read(&store).into_value(), Some(1));
+            assert!(snapshots::mine_dynamic_count(other).read(&store).into_value().is_none());
+            assert!(matches!(mine_profile_plan(&store, uid, LoadMode::Refresh), (None, true)));
+            assert!(matches!(mine_profile_plan(&store, other, LoadMode::Open), (None, true)));
+            snapshots::mine_profile(other).write(&store, &profile);
+            assert!(matches!(mine_profile_plan(&store, other, LoadMode::Open), (None, true)));
+        }
+    }
 }

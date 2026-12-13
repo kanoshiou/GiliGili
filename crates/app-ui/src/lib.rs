@@ -685,6 +685,7 @@ impl MainView {
             return;
         }
         let subpage = subpage.or_else(|| match page {
+            Page::Mine(MineTab::Profile) => Some(Subpage::Space(space_view::SpaceSubpage::Home)),
             Page::Mine(tab) => mine::MineSubpage::default_for(tab).map(Subpage::Mine),
             _ => None,
         });
@@ -975,13 +976,13 @@ impl MainView {
 
     fn space_view(
         link: SpaceLink,
-        mine: bool,
+        mine: Option<Entity<account_view::AccountView>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<SpaceView>, Subscription) {
         let space = cx.new(|cx| {
-            if mine {
-                SpaceView::for_mine(link, window, cx)
+            if let Some(accounts) = mine {
+                SpaceView::for_mine(link, accounts, window, cx)
             } else {
                 SpaceView::new(link, window, cx)
             }
@@ -2089,12 +2090,6 @@ impl Render for MainView {
             cx.defer_in(window, |view, window, cx| view.apply_theme(window, cx));
         }
 
-        let mine = self
-            .history
-            .current()
-            .mine_tab()
-            .map(|tab| mine::Layout::new(tab, width, scale));
-        let width = mine.as_ref().map_or(width, |layout| layout.detail_width(width));
         let titlebar = (!player_fullscreen).then(|| desktop::titlebar(window, cx)).flatten();
         let (playback_toolbar, title_placement) = if !player_fullscreen
             && matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. })
@@ -2207,10 +2202,6 @@ impl Render for MainView {
             }
             Route::Favorites { view, .. } => self.favorites_surface(view, width, palette, cx),
             Route::Archived(_) => unreachable!(),
-        };
-        let content = match mine {
-            Some(layout) => self.mine_workspace(layout, content, palette, cx).into_any_element(),
-            None => content,
         };
         let active = self.history.destination();
         let hide_chrome = self.current_page().is_some_and(|state| state.chrome_hidden.get());

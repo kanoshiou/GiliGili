@@ -9,15 +9,14 @@ use app_core::{
 };
 use gpui_kit::{
     Anchor, App, Axis, Context, CursorStyle, Div, ElementId, Empty, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, StyleRefinement, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
     assets::IconName,
     base::{ResizeHandleState, animation::ease_out_cubic},
     canvas,
     component::{
-        Disableable, Icon, Selectable, WindowExt,
+        Disableable, Icon, Selectable,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
-        popover::{Popover, PopoverState},
     },
     div,
     prelude::*,
@@ -33,13 +32,8 @@ pub(crate) use titlebar::TOP_HEIGHT;
 pub(crate) use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab};
 
 use super::{Destination, PrimaryNavigationPosition};
-use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
-
-use ui_core::accounts::AccountChanges;
 use crate::{
-    MainView, NavigatePrimary,
-    account_view::{self, AccountView},
-    application, messages_view,
+    MainView, NavigatePrimary, account_view, messages_view,
     preferences::NavigationLayout,
     ui::{
         self, Palette,
@@ -48,7 +42,6 @@ use crate::{
 };
 
 pub(crate) use ui_kit::ui::page::PAGE_INSET as INSET;
-pub(crate) use ui_kit::ui::page::content_width;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR: f32 = 144.;
 const MIN_SIDEBAR: f32 = 128.;
@@ -534,8 +527,15 @@ impl MainView {
             } else {
                 Anchor::LeftCenter
             };
-            self.account_popover("navigation-accounts", button, anchor, MouseButton::Right, palette)
-                .into_any_element()
+            account_view::switcher(
+                self.account_view.clone(),
+                button,
+                anchor,
+                MouseButton::Right,
+                scale,
+                palette,
+            )
+            .into_any_element()
         } else {
             button.into_any_element()
         };
@@ -561,32 +561,6 @@ impl MainView {
         }
     }
 
-    pub(crate) fn account_popover(
-        &self,
-        id: &'static str,
-        trigger: Button,
-        anchor: Anchor,
-        mouse_button: MouseButton,
-        palette: Palette,
-    ) -> Popover {
-        let accounts = self.account_view.clone();
-        let refresh = accounts.clone();
-        let scale = self.settings.scale();
-        Popover::new(id)
-            .anchor(anchor)
-            .offset(px(6. * scale))
-            .mouse_button(mouse_button)
-            .trigger_style(StyleRefinement::default().w_full())
-            .trigger(trigger)
-            .p_1()
-            .on_open_change(move |open, _, cx| {
-                if *open {
-                    refresh.update(cx, AccountView::refresh_memberships);
-                }
-            })
-            .content(move |_, window, cx| account_menu(accounts.read(cx), scale, palette, window, cx))
-    }
-
     fn message_badge(count: u64, compact: bool, scale: f32, palette: Palette) -> Div {
         let max_count = if compact { 9 } else { 99 };
         let height = if compact { 12. } else { 16. };
@@ -597,7 +571,7 @@ impl MainView {
             .min_w(px(height * scale))
             .px(px(if compact { 2. } else { 4. } * scale))
             .rounded(px(4.))
-            .bg(rgb(palette.accent))
+            .bg(rgb(palette.primary_fill()))
             .text_size(px(if compact { 9. } else { 11. } * scale))
             .line_height(px(height * scale))
             .text_center()
@@ -608,179 +582,6 @@ impl MainView {
                 count.to_string()
             })
     }
-}
-
-fn account_menu(
-    accounts: &AccountView,
-    scale: f32,
-    palette: Palette,
-    window: &Window,
-    cx: &Context<PopoverState>,
-) -> Div {
-    let viewport = window.viewport_size();
-    let title = |label: &'static str| {
-        div()
-            .px_2()
-            .py_1()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(palette.muted))
-            .child(label)
-    };
-    let button = |id: ElementId| {
-        Button::new(id)
-            .ghost()
-            .flex_none()
-            .w_full()
-            .min_h(px(34. * scale))
-            .px_2()
-    };
-    let action = |id: &'static str, icon, label: &'static str| {
-        button(id.into()).accessibility_label(label).child(
-            div()
-                .flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap_2()
-                .child(Icon::new(icon).size(px(16. * scale)))
-                .child(div().truncate().child(label)),
-        )
-    };
-    let mut menu = div()
-        .max_w(px(288. * scale).min((viewport.width - px(40.)).max(px(1.))))
-        .flex()
-        .flex_col()
-        .child(title("切换当前账号（全部用途）"));
-    if let Ok(saved) = accounts.snapshot() {
-        let main = saved.selected(Purpose::Main);
-        let mut split = saved.assignments().filter(|&(_, identity)| identity != main).peekable();
-        let is_split = split.peek().is_some();
-        let choices = saved.accounts.iter().map(|account| {
-            (
-                Identity::Saved(account.mid),
-                ("switch-account", account.mid.get()).into(),
-                account.name.as_str(),
-            )
-        });
-        let rows = choices
-            .chain([(Identity::Guest, "switch-guest".into(), "匿名 / 游客模式")])
-            .map(|(identity, id, name)| {
-                let selected = !is_split && identity == main;
-                let profile = accounts.summary(identity);
-                let avatar = profile.and_then(|profile| profile.avatar.as_ref());
-                let membership = account_view::membership_label(profile);
-                button(id)
-                    .accessibility_label(
-                        if selected {
-                            format!("{name}，当前全部用途")
-                        } else {
-                            name.to_owned()
-                        } + &membership
-                            .as_ref()
-                            .map_or_else(String::new, |label| format!("，{label}")),
-                    )
-                    .on_click(cx.listener(move |state, _, window, cx| {
-                        state.dismiss(window, cx);
-                        let result = application(cx).accounts().and_then(|store| {
-                            AccountChanges::switch(store.as_ref(), None, identity, cx)
-                        });
-                        if let Err(error) = result {
-                            window.push_notification(format!("无法切换账号：{error}"), cx);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .w_full()
-                            .min_w_0()
-                            .child(div().flex_none().w(px(14. * scale)).when(selected, |check| {
-                                check.child(
-                                    Icon::new(IconName::Check)
-                                        .size(px(14. * scale))
-                                        .text_color(rgb(palette.accent)),
-                                )
-                            }))
-                            .child(account_view::avatar(avatar, px(24. * scale), palette))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().truncate().child(name.to_owned()))
-                                    .children(membership.map(|membership| {
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(rgb(palette.muted))
-                                            .child(membership)
-                                    })),
-                            ),
-                    )
-            });
-        menu = menu
-            .child(
-                div()
-                    .id("account-choices")
-                    .max_h(viewport.height * 0.4)
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .children(rows),
-            )
-            .when(is_split, |menu| {
-                menu.child(
-                    div()
-                        .mt_1()
-                        .pt_1()
-                        .pb_1()
-                        .border_t_1()
-                        .border_color(rgb(palette.border))
-                        .child(title("当前分流状态"))
-                        .children(split.map(|(purpose, identity)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .px_2()
-                                .py_0p5()
-                                .text_xs()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(rgb(palette.muted))
-                                        .child(purpose.label()),
-                                )
-                                .child(div().min_w_0().truncate().child(saved.label(identity)))
-                        })),
-                )
-            });
-    } else {
-        menu = menu.child(title("无法读取已保存账号"));
-    }
-    menu.child(
-        div()
-            .mt_1()
-            .pt_1()
-            .border_t_1()
-            .border_color(rgb(palette.border))
-            .child(action("add-account", IconName::Plus, "添加新账号…").on_click(cx.listener(
-                |state, _, window, cx| {
-                    state.dismiss(window, cx);
-                    account_view::open_add_account(window, cx);
-                },
-            )))
-            .child(action("manage-accounts", IconName::Settings, "管理账号与用途").on_click(
-                cx.listener(|state, _, window, cx| {
-                    state.dismiss(window, cx);
-                    window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
-                }),
-            )),
-    )
 }
 
 fn nav_button(
@@ -830,7 +631,9 @@ fn nav_button(
         .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
         .rounded(px(if bottom { 0. } else { 4. }))
         .when(selected, |button| {
-            button.bg(palette.selection_fill()).text_color(rgb(palette.accent))
+            button
+                .bg(palette.selection_fill())
+                .text_color(rgb(palette.chrome_accent()))
                 .when(palette.has_wallpaper(), |button| button.font_weight(FontWeight::SEMIBOLD))
         })
         .tooltip_show_delay(std::time::Duration::from_millis(400))
@@ -842,7 +645,7 @@ fn nav_button(
 fn bottom_marker(scale: f32, palette: Palette) -> Div {
     div()
         .absolute()
-        .bg(rgb(palette.accent))
+        .bg(rgb(palette.primary_fill()))
         .top(px(4. * scale))
         .left_1_2()
         .ml(px(-12. * scale))

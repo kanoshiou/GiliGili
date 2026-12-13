@@ -143,7 +143,7 @@ impl From<StoredNavigationPrefs> for NavigationPrefs {
             destinations: stored.destinations,
             home_views,
             startup: stored.startup,
-            mine_start: stored.mine_start,
+            mine_start: stored.mine_start.primary(),
         };
         prefs.normalize_placements(film_visible);
         prefs
@@ -929,6 +929,25 @@ mod tests {
         let restored: Settings = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.dynamics, settings.dynamics);
         assert_eq!(restored.dynamics.keywords, ["旧关键词"]);
+    }
+
+    #[test]
+    fn mine_start_migrates_removed_destinations_and_keeps_visible_tabs() {
+        use super::MineTab;
+        assert_eq!(
+            MineTab::all().map(MineTab::label).collect::<Vec<_>>(),
+            ["主页", "观看记录", "稍后再看", "收藏", "订阅", "离线"]
+        );
+        for tab in MineTab::all().chain([MineTab::Connections, MineTab::Blacklist]) {
+            let prefs: NavigationPrefs =
+                serde_json::from_value(serde_json::json!({"mine_start": tab})).unwrap();
+            let expected = if MineTab::all().any(|item| item == tab) {
+                tab
+            } else {
+                MineTab::Profile
+            };
+            assert_eq!(prefs.mine_start, expected);
+        }
     }
 
     #[test]

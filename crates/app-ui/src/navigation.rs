@@ -219,7 +219,7 @@ pub struct History {
     current: usize,
     next_visit_id: u64,
     previous_destination: Option<Destination>,
-    retained_home: HashMap<HomeTab, Rc<crate::PageState>>,
+    retained_pages: HashMap<Page, Rc<crate::PageState>>,
     live_tab: Option<LiveTab>,
     dynamics_tab: Option<crate::dynamics_view::FeedTab>,
 }
@@ -263,7 +263,7 @@ impl History {
             current: 0,
             next_visit_id: 0,
             previous_destination: None,
-            retained_home: HashMap::new(),
+            retained_pages: HashMap::new(),
             live_tab: None,
             dynamics_tab: None,
         };
@@ -284,7 +284,7 @@ impl History {
     }
 
     pub(crate) fn replace_current(&mut self, route: Route) {
-        let route = self.retain_home(route);
+        let route = self.retain_page(route);
         self.routes[self.current].route = route;
     }
 
@@ -335,10 +335,7 @@ impl History {
     }
 
     pub(crate) fn retained_page(&self, page: Page) -> Option<&Rc<crate::PageState>> {
-        let Page::Home(tab) = page else {
-            return None;
-        };
-        self.retained_home.get(&tab)
+        self.retained_pages.get(&page)
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
@@ -355,9 +352,9 @@ impl History {
                 _ => None,
             })
             .chain(
-                self.retained_home
+                self.retained_pages
                     .iter()
-                    .map(|(tab, state)| (Page::Home(*tab), state.as_ref())),
+                    .map(|(page, state)| (*page, state.as_ref())),
             )
     }
 
@@ -404,7 +401,7 @@ impl History {
         {
             browse.borrow_mut().select_tab(tab);
         }
-        let route = self.retain_home(route);
+        let route = self.retain_page(route);
         self.routes.truncate(self.current + 1);
         if self.routes.len() == MAX_VISITS
             && let Some(oldest) = self.routes.pop_front()
@@ -423,11 +420,11 @@ impl History {
         }
     }
 
-    fn retain_home(&mut self, route: Route) -> Route {
-        let Route::List(page @ Page::Home(tab), state) = route else {
+    fn retain_page(&mut self, route: Route) -> Route {
+        let Route::List(page @ (Page::Home(_) | Page::Mine(MineTab::Profile)), state) = route else {
             return route;
         };
-        let state = self.retained_home.entry(tab).or_insert(state).clone();
+        let state = self.retained_pages.entry(page).or_insert(state).clone();
         Route::List(page, state)
     }
 }
@@ -667,6 +664,20 @@ mod tests {
         history.push(home(HomeTab::Recommend));
         assert_tab(&history, 0);
         assert!(history.route_at_offset(1).is_none());
+    }
+
+    #[test]
+    fn mine_reuses_only_the_profile_across_tab_changes() {
+        let profile = Page::Mine(MineTab::Profile);
+        let library = Page::Mine(MineTab::Library(Library::History));
+        let route = |page| PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+        let first = route(profile);
+        let mut history = History::new(first.clone());
+        history.push(route(library));
+        history.push(route(profile));
+        assert!(history.current().same_view(&first));
+        assert!(history.retained_page(library).is_none());
+        assert_eq!(history.pages().filter(|(page, _)| *page == profile).count(), 1);
     }
 
     #[test]

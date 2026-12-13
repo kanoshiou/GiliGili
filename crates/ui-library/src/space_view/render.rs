@@ -106,7 +106,11 @@ impl SpaceView {
                         let subpage = SpaceSubpage::for_tab(kind, &tab.sections);
                         underline_tab(
                             ("space-tab", kind as usize),
-                            kind.label(),
+                            if self.mode == Mode::Mine && kind == SpaceTab::Home {
+                                "概览"
+                            } else {
+                                kind.label()
+                            },
                             selected == Some(kind),
                             self.palette,
                         )
@@ -114,6 +118,19 @@ impl SpaceView {
                             cx.emit(SpaceEvent::SelectSubpage(subpage.clone()));
                         }))
                     }))
+                    .when(self.mode == Mode::Mine && profile.medals_visible, |row| {
+                        row.child(
+                            underline_tab(
+                                "mine-medals",
+                                "粉丝勋章",
+                                matches!(self.panel, Panel::Medals(_)),
+                                self.palette,
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Medals))
+                            })),
+                        )
+                    })
                     .when(own, |row| {
                         let section = self
                             .account
@@ -141,8 +158,133 @@ impl SpaceView {
             .child(about)
     }
 
+    fn mine_header(
+        &self,
+        profile: &Profile,
+        accounts: &gpui_kit::Entity<ui_account::AccountView>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let scale = self.layout.scale;
+        let palette = self.palette;
+        let summary = accounts
+            .read(cx)
+            .summary(app_core::accounts::Identity::Saved(profile.uid));
+        let balance = |value: Option<app_core::space::account::CoinBalance>| {
+            value.map_or_else(|| "—".to_owned(), |value| value.to_string())
+        };
+        let name = Button::new("mine-account")
+            .ghost()
+            .px_1()
+            .max_w_full()
+            .accessibility_label(format!("切换账号 · {}", profile.name))
+            .tooltip("切换账号")
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(profile.name.clone()),
+            )
+            .child(Icon::new(IconName::ChevronDown).size(px(14. * scale)).flex_none());
+        let identity = div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .flex_1()
+            .gap_3()
+            .child(ui_account::avatar(profile.avatar.as_ref(), px(52. * scale), palette))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().min_w_0().max_w_full().child(ui_account::switcher(
+                                accounts.clone(),
+                                name,
+                                Anchor::TopLeft,
+                                gpui_kit::MouseButton::Left,
+                                scale,
+                                palette,
+                            )))
+                            .children(profile.level.map(|level| {
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(rgb(palette.accent))
+                                    .child(format!("LV{level}"))
+                            }))
+                            .children(ui_account::membership_label(summary).map(|_| {
+                                div()
+                                    .flex_none()
+                                    .rounded_md()
+                                    .px_1()
+                                    .bg(rgb(palette.info.tint))
+                                    .text_color(rgb(palette.info.ink))
+                                    .text_xs()
+                                    .child("大会员")
+                            })),
+                    )
+                    .child(
+                        self.muted(format!(
+                            "硬币 {}  ·  B币 {}",
+                            balance(summary.and_then(|s| s.coin_balance)),
+                            balance(summary.and_then(|s| s.bcoin_balance))
+                        ))
+                        .pl_1()
+                        .truncate(),
+                    ),
+            );
+        let metric = |id: &'static str, label: &'static str, count: Option<u64>| {
+            Button::new(id)
+                .ghost()
+                .h(px(50. * scale))
+                .min_w(px(54. * scale))
+                .accessibility_label(count.map_or_else(|| label.to_owned(), |n| format!("{label} {n}")))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(self.heading(count.map_or_else(|| "—".to_owned(), ui::abbreviated_count)))
+                        .child(self.muted(label).text_xs()),
+                )
+        };
+        let metrics = self.flow().gap_1()
+            .child(metric("mine-dynamics", "动态", self.dynamic_count)
+                .selected(matches!(&self.panel, Panel::Content(content) if content.tab == SpaceTab::Dynamics))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab: SpaceTab::Dynamics, kind: ContentKind::Dynamics }));
+                })))
+            .children([
+                ("mine-following", "关注", profile.following, OwnRelationsTab::Following),
+                ("mine-fans", "粉丝", profile.followers, OwnRelationsTab::Fans),
+            ].map(|(id, label, count, tab)| metric(id, label, count).on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Relations(tab))))))
+            .child(self.header_actions(profile.uid, window, cx));
+        self.card()
+            .p(px(HEADER_PADDING * scale))
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .when(self.layout.width / scale < NARROW_HEADER_WIDTH, |row| {
+                row.flex_col().items_stretch()
+            })
+            .child(identity)
+            .child(metrics)
+    }
+
     fn header(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
         let scale = self.layout.scale;
+        if let Some((accounts, _)) = &self.accounts {
+            return self.mine_header(profile, accounts, window, cx);
+        }
         let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
         let metrics = self.header_metrics(profile, window, cx);
         self.card()
@@ -695,6 +837,13 @@ impl SpaceView {
                                 self.palette,
                             )),
                         ))
+                    } else if kind == ContentKind::Favorites {
+                        Some(
+                            div()
+                                .w_full()
+                                .h(cover_height)
+                                .child(ui::collection_cover(item.image.as_ref(), self.palette)),
+                        )
                     } else {
                         item.image.as_ref().map(|image| {
                             div()

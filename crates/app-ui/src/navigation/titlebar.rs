@@ -21,7 +21,7 @@ use crate::{
     Back, Forward, MainView, Search, Settings,
     incognito::Incognito,
     live_view::RoomStatus,
-    navigation::{Destination, HomeTab, Page, Route},
+    navigation::{Destination, HomeTab, MineTab, Page, Route},
     ui::{self, Palette},
 };
 
@@ -333,6 +333,26 @@ impl MainView {
                 }
                 _ => TitleBarCenter::Plain,
             };
+        if let Some(active) = self
+            .history
+            .current()
+            .mine_tab()
+            .filter(|tab| *tab != MineTab::Blacklist)
+        {
+            spec.center = TitleBarCenter::Tabs(
+                MineTab::all()
+                    .map(|tab| {
+                        ToolbarTab::new(
+                            tab.label(),
+                            tab == active.primary(),
+                            cx.listener(move |view, _, window, cx| {
+                                view.open_page(Page::Mine(tab), window, cx);
+                            }),
+                        )
+                    })
+                    .collect(),
+            );
+        }
         spec
     }
 
@@ -437,11 +457,11 @@ impl MainView {
                     TOOLBAR_BUTTON,
                 )
                 .custom(ui::browse::ghost_colors(
-                    if enabled { palette.accent } else { palette.muted },
+                    if enabled { palette.chrome_accent() } else { palette.muted },
                     palette,
                     cx,
                 ))
-                .when(enabled, |button| button.bg(palette.accent_fill(0.14)))
+                .when(enabled, |button| button.bg(palette.soft_fill(0.14)))
                 .toggled(enabled)
                 .on_click(cx.listener(move |view, _, window, cx| {
                     let mode = cx.global::<Incognito>().toggled();

@@ -142,7 +142,7 @@ impl MainView {
             InactiveRoute::Article(source, anchor) => Self::article_route(source, anchor, window, cx),
             InactiveRoute::Dynamics(screen) => Self::dynamics_route(screen, window, cx),
             InactiveRoute::Space(link) => {
-                let (view, events) = Self::space_view(link, false, window, cx);
+                let (view, events) = Self::space_view(link, None, window, cx);
                 Route::Space { view, _events: Rc::new(events) }
             }
             InactiveRoute::Favorites(mine, visit) => {

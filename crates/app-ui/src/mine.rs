@@ -4,37 +4,27 @@ mod blacklist;
 pub(crate) use blacklist::Blacklist;
 use blacklist::BlacklistTab;
 
-use app_core::{RequestError, accounts::Purpose, links::SpaceLink};
+use app_core::{
+    RequestError,
+    accounts::{Identity, Purpose},
+    links::SpaceLink,
+};
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, Entity, FontWeight, MouseButton, Subscription, Window,
-    assets::IconName,
-    component::{
-        Icon,
-        button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
-        popover::Popover,
-    },
-    div,
-    prelude::*,
-    px, rgb,
+    AnyElement, App, Context, Entity, Subscription, Window, component::button::Button, div, prelude::*,
 };
 
 use ui_core::accounts::AccountChanges;
 use crate::{
-    MainView, PageContent, PageState, account_view,
+    MainView, PageContent, PageState,
     favorites_view::{FavoritesTab, Location},
     library_view::LibraryList,
-    navigation::{
-        Library, MineTab, Page, Route, Subpage,
-        chrome::{INSET, content_width},
-    },
+    navigation::{Library, MineTab, Page, Route, Subpage},
     offline_view::{CachePage, OfflineTab},
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     space_view::SpaceView,
     ui::{
         self, AuthGateEmptyState, Palette,
         page::{PageHeader, PageLayout, library_body_width},
-        secondary_sidebar,
     },
 };
 
@@ -64,31 +54,6 @@ impl MineSubpage {
             MineTab::Blacklist => Self::Blacklist(BlacklistTab::default()),
             _ => return None,
         })
-    }
-}
-
-pub(crate) struct Layout {
-    tab: MineTab,
-    sidebar: Option<f32>,
-    scale: f32,
-}
-
-impl Layout {
-    pub(crate) fn new(tab: MineTab, width: f32, scale: f32) -> Self {
-        Self {
-            tab,
-            sidebar: secondary_sidebar::width(
-                content_width(width, scale),
-                None,
-                secondary_sidebar::MIN_WIDTH,
-            ),
-            scale,
-        }
-    }
-
-    pub(crate) fn detail_width(&self, width: f32) -> f32 {
-        self.sidebar
-            .map_or(width, |sidebar| width - (sidebar + INSET) * self.scale)
     }
 }
 
@@ -230,10 +195,28 @@ impl MainView {
             .as_ref()
             .is_none_or(|page| page.revision != revision || (entering && page.view.is_err()));
         if replace {
-            let view = crate::application(cx).space_client().map(|client| {
-                client.uid().map(|uid| match tab {
+            let identity = self
+                .account_view
+                .read(cx)
+                .snapshot()
+                .map(|saved| saved.selected(Purpose::Main))
+                .or_else(|_| {
+                    app_core::accounts::LoginTarget::selected(&crate::application(cx), Purpose::Main)
+                        .map(|target| target.identity)
+                        .map_err(RequestError::Retryable)
+                });
+            let view = identity.map(|identity| {
+                let Identity::Saved(uid) = identity else {
+                    return None;
+                };
+                Some(match tab {
                     MineTab::Profile => {
-                        let (view, events) = Self::space_view(SpaceLink::home(uid), true, window, cx);
+                        let (view, events) = Self::space_view(
+                            SpaceLink::home(uid),
+                            Some(self.account_view.clone()),
+                            window,
+                            cx,
+                        );
                         let updates = cx.observe(&view, |view, sender, cx| {
                             if view.mine_profile().as_ref() == Some(&sender) {
                                 cx.notify();
@@ -407,171 +390,5 @@ impl MainView {
         )
         .render()
         .into_any_element()
-    }
-
-    pub(crate) fn mine_workspace(
-        &self,
-        layout: Layout,
-        content: AnyElement,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let scale = layout.scale;
-        let inset = px(INSET * scale);
-        let account = self.mine_account_card(scale, palette, cx);
-        let navigation = if let Some(width) = layout.sidebar {
-            secondary_sidebar::panel(width, scale, cx)
-                .mt(inset)
-                .child(account)
-                .child(
-                    div()
-                        .id("mine-sections")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .pb(inset)
-                        .child(self.mine_nav_group("个人片库", MineTab::library(), layout.tab, palette, cx))
-                        .child(self.mine_nav_group(
-                            "个人空间",
-                            MineTab::PERSONAL_SPACE,
-                            layout.tab,
-                            palette,
-                            cx,
-                        )),
-                )
-        } else {
-            let weak = cx.weak_entity();
-            let tabs = MineTab::all().collect::<Vec<_>>();
-            div()
-                .flex()
-                .flex_col()
-                .px(inset)
-                .pt_3()
-                .gap_2()
-                .flex_none()
-                .child(account)
-                .child(
-                    Button::new("mine-tab-picker")
-                        .secondary()
-                        .outline()
-                        .label(layout.tab.label())
-                        .icon(IconName::ChevronDown)
-                        .accessibility_label("我的页面")
-                        .w_full()
-                        .justify_between()
-                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                            tabs.iter().fold(menu, |menu, &tab| {
-                                let weak = weak.clone();
-                                menu.item(
-                                    PopupMenuItem::new(tab.label())
-                                        .checked(tab == layout.tab)
-                                        .icon(tab.icon())
-                                        .on_click(move |_, window, cx| {
-                                            let _ = weak.update(cx, |view, cx| {
-                                                view.open_page(Page::Mine(tab), window, cx);
-                                            });
-                                        }),
-                                )
-                            })
-                        }),
-                )
-        };
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .when(layout.sidebar.is_some(), |pane| pane.pl(inset))
-            .when(layout.sidebar.is_none(), |pane| pane.flex_col())
-            .child(navigation)
-            .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(content))
-    }
-
-    fn mine_nav_group(
-        &self,
-        label: &'static str,
-        tabs: impl IntoIterator<Item = MineTab>,
-        current: MineTab,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let scale = self.settings.scale();
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pt_3()
-            .border_t_1()
-            .border_color(palette.panel_border())
-            .child(
-                div()
-                    .px(px(9. * scale))
-                    .text_xs()
-                    .text_color(rgb(palette.muted))
-                    .child(label),
-            )
-            .children(tabs.into_iter().map(|tab| {
-                secondary_sidebar::item(
-                    tab.label(),
-                    tab.icon(),
-                    tab.label(),
-                    tab == current,
-                    palette,
-                    scale,
-                    cx,
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_page(Page::Mine(tab), window, cx);
-                }))
-            }))
-    }
-
-    fn mine_account_card(&self, scale: f32, palette: Palette, cx: &Context<Self>) -> Popover {
-        let (name, profile) = self.main_account(cx);
-        let avatar = profile.and_then(|profile| profile.avatar.as_ref());
-        let level = profile.and_then(|profile| profile.level);
-        let label = format!("切换账号 · {name}");
-        let button = Button::new("mine-account")
-            .ghost()
-            .w_full()
-            .h(px(46. * scale))
-            .px_2()
-            .rounded_md()
-            .bg(palette.surface_fill())
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(account_view::avatar(avatar, px(28. * scale), palette))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(name),
-                    )
-                    .children(level.map(|level| {
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette.accent))
-                            .child(format!("LV{level}"))
-                    }))
-                    .child(
-                        Icon::new(IconName::ChevronDown)
-                            .size(px(14. * scale))
-                            .text_color(rgb(palette.muted))
-                            .flex_none(),
-                    ),
-            );
-        self.account_popover("mine-accounts", button, Anchor::TopLeft, MouseButton::Left, palette)
     }
 }

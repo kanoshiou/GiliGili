@@ -189,20 +189,24 @@ pub enum MineTab {
 }
 
 impl MineTab {
-    pub fn library() -> impl Iterator<Item = Self> {
-        Library::ALL.into_iter().map(Self::Library)
-    }
-
     pub fn all() -> impl Iterator<Item = Self> {
-        Self::library().chain(Self::PERSONAL_SPACE)
+        std::iter::once(Self::Profile).chain(Library::ALL.into_iter().map(Self::Library))
     }
 
-    pub const PERSONAL_SPACE: [Self; 3] = [Self::Profile, Self::Connections, Self::Blacklist];
+    pub fn primary(self) -> Self {
+        match self {
+            Self::Connections | Self::Blacklist => Self::Profile,
+            tab => tab,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Library(Library::Favorites) => "收藏",
+            Self::Library(Library::Subscriptions) => "订阅",
+            Self::Library(Library::Offline) => "离线",
             Self::Library(item) => item.label(),
-            Self::Profile => "我的主页",
+            Self::Profile => "主页",
             Self::Connections => "关注与粉丝",
             Self::Blacklist => "屏蔽与黑名单",
         }
