@@ -158,7 +158,6 @@ fn stepper_input(
                 .relative()
                 .min_w_0()
                 .h(CONTROL_HEIGHT)
-                .debug_selector(move || format!("{id}-value"))
                 .child(
                     div()
                         .invisible()
@@ -168,15 +167,15 @@ fn stepper_input(
                         .child(if value.is_empty() { "0".into() } else { value }),
                 )
                 .child(
-                    inset_input(state, cx)
-                        .accessibility_id(id)
-                        .absolute()
-                        .inset_0()
-                        .px_0()
-                        .text_sm()
-                        .text_center()
-                        .appearance(false)
-                        .disabled(busy),
+                    div().absolute().inset_0().child(
+                        inset_input(state, cx)
+                            .accessibility_id(id)
+                            .px_0()
+                            .text_sm()
+                            .text_center()
+                            .appearance(false)
+                            .disabled(busy),
+                    ),
                 ),
         )
         .child(hint(unit, cx).flex_none().debug_selector(move || format!("{id}-unit")))
@@ -349,14 +348,20 @@ mod tests {
 
     const ENTRY_WIDTH: f32 = 600.;
 
-    struct Durations(Vec<Entity<InputState>>);
+    const CASES: [(&str, &str, &str, &str); 3] = [
+        ("retry", "retry-unit", "550", "ms"),
+        ("zero", "zero-unit", "0", "秒"),
+        ("decimal", "decimal-unit", "0.25", "秒"),
+    ];
+
+    struct Durations([Entity<InputState>; CASES.len()]);
 
     impl Render for Durations {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .w(px(86.))
-                .children(self.0.iter().zip(["zero", "decimal"]).map(|(input, id)| {
-                    stepper_input(input, "秒", id, false, cx).debug_selector(move || id.into())
+                .children(self.0.iter().zip(CASES).map(|(input, (id, _, _, unit))| {
+                    stepper_input(input, unit, id, false, cx).debug_selector(move || id.into())
                 }))
         }
     }
@@ -365,25 +370,32 @@ mod tests {
     fn stepper_centers_value_and_unit_together() {
         let mut app = TestAppContext::build(TestDispatcher::new(0), None);
         app.update(gpui_kit::init);
+        let mut fields = None;
         let (_, cx) = app.add_window_view(|window, cx| {
-            let inputs = ["0", "0.25"].map(|value| {
+            let inputs = CASES.map(|(_, _, value, _)| {
                 cx.new(|cx| {
                     let mut input = InputState::new(window, cx);
                     input.set_value(value, window, cx);
                     input
                 })
             });
-            let view = cx.new(|_| Durations(inputs.to_vec()));
+            fields = Some(inputs.clone());
+            let view = cx.new(|_| Durations(inputs));
             Root::new(view, window, cx)
         });
         cx.run_until_parked();
-        for (id, value_id, unit_id) in [
-            ("zero", "zero-value", "zero-unit"),
-            ("decimal", "decimal-value", "decimal-unit"),
-        ] {
+        for (input, (id, unit_id, _, _)) in fields.unwrap().into_iter().zip(CASES) {
             let row = cx.debug_bounds(id).unwrap();
-            let number = cx.debug_bounds(value_id).unwrap();
             let unit = cx.debug_bounds(unit_id).unwrap();
+            let (number, text) = cx.update(|_, cx| {
+                let state = input.read(cx);
+                (state.input_bounds(), state.row_bounds(0).unwrap())
+            });
+            assert!(
+                text.top() >= row.top() && text.bottom() <= row.bottom(),
+                "{id}: {text:?} {row:?}"
+            );
+            assert!((text.center().y - unit.center().y).abs() <= px(1.));
             let gap = unit.left() - number.right();
             assert!(gap >= px(0.) && gap <= px(5.), "{gap:?}");
             assert!(((number.left() + unit.right()) / 2. - row.center().x).abs() <= px(1.));
