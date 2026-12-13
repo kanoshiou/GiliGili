@@ -16,13 +16,13 @@ use super::{Format, MAX_JSON_BYTES, read_bounded};
 
 const PROPFIND_BODY: &str = r#"<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>"#;
 const MAX_PROPFIND_BYTES: usize = 64 * 1024;
-const INVALID_ADDRESS: &str = "请输入有效的 HTTP 或 HTTPS WebDAV 地址。";
+const INVALID_ADDRESS: &str = WebDavPrefs::INVALID_ADDRESS;
 
 pub struct WebDav;
 
 impl BackupTransfer for WebDav {
     fn check(&self, prefs: &WebDavPrefs) -> Result<(), String> {
-        let directory = destination(prefs, false)?;
+        let directory = prefs.directory_url()?;
         let method = Method::from_bytes(b"PROPFIND")
             .map_err(|error| format!("无法构建 WebDAV 目录查询请求。{error}"))?;
         let response = request(
@@ -43,39 +43,23 @@ impl BackupTransfer for WebDav {
     }
 
     fn upload(&self, prefs: &WebDavPrefs, bytes: &[u8]) -> Result<(), String> {
-        let destination = destination(prefs, true)?;
+        let destination = backup_url(prefs)?;
         request(prefs, Method::PUT, &destination, Some("application/json"), bytes)?;
         Ok(())
     }
 
     fn download(&self, prefs: &WebDavPrefs) -> Result<Vec<u8>, String> {
-        let destination = destination(prefs, true)?;
+        let destination = backup_url(prefs)?;
         let response = request(prefs, Method::GET, &destination, None, &[])?;
         read_bounded(response, MAX_JSON_BYTES)
     }
 }
 
-fn destination(prefs: &WebDavPrefs, file: bool) -> Result<Url, String> {
-    let mut destination = Url::parse(prefs.address.trim()).map_err(|_| INVALID_ADDRESS)?;
-    if !matches!(destination.scheme(), "http" | "https") || destination.host().is_none() {
-        return Err(INVALID_ADDRESS.to_owned());
-    }
-    if destination.query().is_some() || destination.fragment().is_some() {
-        return Err("WebDAV 地址不能包含查询参数或片段。".to_owned());
-    }
-    destination.set_password(None).map_err(|_| INVALID_ADDRESS)?;
-    destination.set_username("").map_err(|_| INVALID_ADDRESS)?;
-    let mut path = destination.path_segments_mut().map_err(|_| INVALID_ADDRESS)?;
-    path.pop_if_empty();
-    for segment in prefs.directory.trim().split('/').filter(|part| !part.is_empty()) {
-        if matches!(segment, "." | "..") || segment.contains(['\\', '\0']) {
-            return Err("WebDAV 目录路径有误。".to_owned());
-        }
-        path.push(segment);
-    }
-    path.push(if file { Format::Settings.filename() } else { "" });
-    drop(path);
-    Ok(destination)
+fn backup_url(prefs: &WebDavPrefs) -> Result<Url, String> {
+    prefs
+        .directory_url()?
+        .join(Format::Settings.filename())
+        .map_err(|_| INVALID_ADDRESS.to_owned())
 }
 
 fn request(

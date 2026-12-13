@@ -101,6 +101,10 @@ impl<S: BackupSettings + Send + 'static> LocalData<S> for LocalFiles {
         error_log::record(event, detail);
     }
 
+    fn error_log_directory(&self) -> io::Result<std::path::PathBuf> {
+        data_dir().map_err(io::Error::other)
+    }
+
     fn error_log_size(&self) -> io::Result<u64> {
         error_log::size()
     }

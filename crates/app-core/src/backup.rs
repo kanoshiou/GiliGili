@@ -6,6 +6,8 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use url::Url;
+
 use crate::Application;
 
 #[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -15,6 +17,40 @@ pub struct WebDavPrefs {
     pub username: String,
     pub password: String,
     pub directory: String,
+}
+
+impl WebDavPrefs {
+    pub const INVALID_ADDRESS: &str = "请输入有效的 HTTP 或 HTTPS WebDAV 地址。";
+
+    pub fn validate_for_save(&self) -> Result<(), String> {
+        if self == &Self::default() {
+            return Ok(());
+        }
+        self.directory_url().map(|_| ())
+    }
+
+    pub fn directory_url(&self) -> Result<Url, String> {
+        let mut destination = Url::parse(self.address.trim()).map_err(|_| Self::INVALID_ADDRESS)?;
+        if !matches!(destination.scheme(), "http" | "https") || destination.host().is_none() {
+            return Err(Self::INVALID_ADDRESS.to_owned());
+        }
+        if destination.query().is_some() || destination.fragment().is_some() {
+            return Err("WebDAV 地址不能包含查询参数或片段。".to_owned());
+        }
+        destination.set_password(None).map_err(|_| Self::INVALID_ADDRESS)?;
+        destination.set_username("").map_err(|_| Self::INVALID_ADDRESS)?;
+        let mut path = destination.path_segments_mut().map_err(|_| Self::INVALID_ADDRESS)?;
+        path.pop_if_empty();
+        for segment in self.directory.trim().split('/').filter(|part| !part.is_empty()) {
+            if matches!(segment, "." | "..") || segment.contains(['\\', '\0']) {
+                return Err("WebDAV 目录路径有误。".to_owned());
+            }
+            path.push(segment);
+        }
+        path.push("");
+        drop(path);
+        Ok(destination)
+    }
 }
 
 pub trait BackupTransfer: Send + Sync {
@@ -104,6 +140,8 @@ pub trait LocalData<S>: Send + Sync {
     fn run_pending_reset(&self) -> Result<bool, String>;
 
     fn record_error(&self, event: &str, detail: &str);
+
+    fn error_log_directory(&self) -> io::Result<std::path::PathBuf>;
 
     fn error_log_size(&self) -> io::Result<u64>;
 
@@ -210,5 +248,31 @@ impl Application {
     ) -> Result<Box<dyn PreparedImport<S>>, String> {
         let bytes = self.backup.download(prefs)?;
         local.prepare_backup(Format::Settings, BackupInput::Bytes(&bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn webdav_save_accepts_clearing_or_a_valid_directory_without_connecting() {
+        let mut prefs = WebDavPrefs::default();
+        assert!(prefs.validate_for_save().is_ok());
+        prefs.username = "user".into();
+        assert!(prefs.validate_for_save().is_err());
+        for address in ["invalid", "file:///local", "https://example.org/?key=value"] {
+            prefs.address = address.into();
+            assert!(prefs.validate_for_save().is_err());
+        }
+        prefs.address = "https://example.org/dav".into();
+        prefs.directory = "../backup".into();
+        assert!(prefs.validate_for_save().is_err());
+        prefs.directory = "/my backups/".into();
+        assert!(prefs.validate_for_save().is_ok());
+        assert_eq!(
+            prefs.directory_url().unwrap().as_str(),
+            "https://example.org/dav/my%20backups/"
+        );
     }
 }
