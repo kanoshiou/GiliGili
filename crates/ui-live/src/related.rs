@@ -15,6 +15,7 @@ use gpui_kit::{
 use http::HeaderValue;
 
 use ui_core::accounts::VideoIdentity;
+use ui_core::feed::{BrowseIdentity, Reader};
 use ui_core::playback::PlaybackSurface;
 
 use ui_core::actions::OpenContentLink;
@@ -65,16 +66,20 @@ impl Source {
         }
     }
 
-    fn query(self, api: &Application) -> Result<Query, RequestError> {
+    fn query(self, api: &Application, identity: BrowseIdentity) -> Result<Query, RequestError> {
         match self {
             Self::Area { parent, child } => {
                 let to_id = |id: NonZeroU64| {
                     NonZeroU32::try_from(id)
                         .map_err(|_| RequestError::InvalidResponse("直播分区编号超出范围。".into()))
                 };
-                Ok(Query::Area { parent: to_id(parent)?, child: to_id(child)? })
+                Ok(Query::Area {
+                    parent: to_id(parent)?,
+                    child: to_id(child)?,
+                    cookie: identity.cookie(api)?,
+                })
             }
-            Self::Hot => Ok(Query::Hot),
+            Self::Hot => Ok(Query::Hot(identity.reader(api)?)),
             Self::Following => {
                 Ok(Query::Following(VideoIdentity::required(api)?.account().cookie.clone()))
             }
@@ -84,8 +89,12 @@ impl Source {
 
 #[derive(Clone)]
 enum Query {
-    Area { parent: NonZeroU32, child: NonZeroU32 },
-    Hot,
+    Area {
+        parent: NonZeroU32,
+        child: NonZeroU32,
+        cookie: Option<HeaderValue>,
+    },
+    Hot(Reader),
     Following(HeaderValue),
 }
 
@@ -93,8 +102,12 @@ impl Query {
     fn page(&self, api: &Application, page: NonZeroU32) -> Result<LiveRoomPage, RequestError> {
         let directory = api.live_directory();
         match self {
-            Self::Area { parent, child } => directory.live_area_rooms(*parent, Some(*child), page),
-            Self::Hot => directory.live_hot(page),
+            Self::Area { parent, child, cookie } => {
+                directory.live_area_rooms(*parent, Some(*child), page, cookie.as_ref())
+            }
+            Self::Hot(reader) => {
+                directory.live_hot(page, reader.session.as_ref(), reader.buvid.as_ref())
+            }
             Self::Following(cookie) => directory.live_following(page, cookie),
         }
     }
@@ -119,6 +132,13 @@ enum RelatedState {
 }
 
 impl LiveView {
+    pub(super) fn refresh_nearby_rooms(&mut self, cx: &mut Context<Self>) {
+        if self.related.tab == Tab::Nearby {
+            self.related.request = None;
+            self.load_related_rooms(false, cx);
+        }
+    }
+
     pub(super) fn refresh_followed_rooms(&mut self, cx: &mut Context<Self>) {
         if self.related.tab == Tab::Following {
             self.load_related_rooms(true, cx);
@@ -145,6 +165,7 @@ impl LiveView {
         }
 
         let api = ui_core::services::application(cx);
+        let identity = BrowseIdentity::recommendations(cx);
         self.related.request = Some(RelatedRequest {
             room,
             source,
@@ -154,7 +175,7 @@ impl LiveView {
                     let query = executor
                         .spawn({
                             let api = api.clone();
-                            async move { source.query(&api) }
+                            async move { source.query(&api, identity) }
                         })
                         .await;
                     let result = match query {

@@ -26,6 +26,7 @@ use gpui_kit::{
 };
 
 use ui_core::accounts::VideoIdentity;
+use ui_core::feed::{BrowseIdentity, Reader};
 use ui_core::content_links::room_from_url;
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
@@ -65,9 +66,19 @@ struct AreaSelection {
 }
 
 impl Scope {
-    fn load(self, api: &Application, page: NonZeroU32) -> Result<Option<LiveRoomPage>, RequestError> {
+    fn load(
+        self,
+        api: &Application,
+        page: NonZeroU32,
+        identity: BrowseIdentity,
+    ) -> Result<Option<LiveRoomPage>, RequestError> {
         match self {
-            Self::Hot => api.live_directory().live_hot(page).map(Some),
+            Self::Hot => {
+                let reader = identity.reader(api)?;
+                api.live_directory()
+                    .live_hot(page, reader.session.as_ref(), reader.buvid.as_ref())
+                    .map(Some)
+            }
             Self::Following => {
                 let Some(identity) = VideoIdentity::selected(api)? else {
                     return Ok(None);
@@ -76,9 +87,10 @@ impl Scope {
                     .live_following(page, identity.account().cookie)
                     .map(Some)
             }
-            Self::Area(AreaSelection { parent, child }) => {
-                api.live_directory().live_area_rooms(parent, child, page).map(Some)
-            }
+            Self::Area(AreaSelection { parent, child }) => api
+                .live_directory()
+                .live_area_rooms(parent, child, page, identity.cookie(api)?.as_ref())
+                .map(Some),
         }
     }
 }
@@ -90,6 +102,7 @@ pub(crate) struct LiveBrowse {
     areas: SnapshotRead<Vec<LiveArea>>,
     list: RoomList,
     main_account_revision: u64,
+    recommendations: BrowseIdentity,
 }
 
 #[derive(Default)]
@@ -110,6 +123,7 @@ impl LiveBrowse {
     pub(crate) fn new(cx: &gpui_kit::App) -> Self {
         Self {
             main_account_revision: AccountChanges::revision(cx, Purpose::Main),
+            recommendations: BrowseIdentity::recommendations(cx),
             ..Self::default()
         }
     }
@@ -220,21 +234,28 @@ impl MainView {
 
     pub(crate) fn refresh_live_browse_account(&mut self, cx: &mut Context<Self>) {
         let revision = AccountChanges::revision(cx, Purpose::Main);
+        let recommendations = BrowseIdentity::recommendations(cx);
         for (_, page) in self.history.pages() {
             if let PageContent::Live(state) = &page.content {
                 let mut state = state.borrow_mut();
                 let previous = std::mem::replace(&mut state.main_account_revision, revision);
-                if revision != previous && state.tab == LiveTab::Following {
+                let changed =
+                    std::mem::replace(&mut state.recommendations, recommendations) != recommendations;
+                if changed {
+                    state.areas = SnapshotRead::default();
+                    state.area = None;
+                }
+                if (revision != previous && state.tab == LiveTab::Following)
+                    || (changed && state.tab != LiveTab::Following)
+                {
                     state.list = RoomList::default();
                     page.reset_scroll();
                 }
             }
         }
-        if let Some(page) = self.current_page()
-            && let PageContent::Live(state) = &page.content
-            && matches!(state.borrow().list.load, AppendPage::Available(NonZeroU32::MIN))
-        {
-            Self::load_live_rooms(page, cx);
+        if let Some(page) = self.live_page() {
+            let tab = page.live().borrow().tab;
+            self.enter_live_browse(tab, cx);
         }
     }
 
@@ -271,10 +292,17 @@ impl MainView {
     fn load_live_areas(page: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let api = crate::application(cx);
         let mut state = page.live().borrow_mut();
-        let (hydrated, fetch) =
-            state
-                .areas
-                .begin(mode, || LIVE_AREAS.read(api.snapshots()), |areas| areas);
+        let reader = BrowseIdentity::recommendations(cx).reader(&api);
+        let snapshot = LIVE_AREAS.for_reader(reader.as_ref().ok().and_then(Reader::uid));
+        let (hydrated, fetch) = state.areas.begin(
+            mode,
+            || {
+                reader.as_ref().map_or(app_core::snapshots::SnapshotLookup::Miss, |_| {
+                    snapshot.read(api.snapshots())
+                })
+            },
+            |areas| areas,
+        );
         if hydrated {
             state.sync_area_selection();
             cx.notify();
@@ -289,12 +317,12 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request.live_directory().live_areas() })
+                .spawn(async move { request.live_directory().live_areas(reader?.cookie().as_ref()) })
                 .await;
             let Some(page) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
                 if let Ok(areas) = &result {
-                    LIVE_AREAS.write_at(api.snapshots(), revision, areas);
+                    snapshot.write_at(api.snapshots(), revision, areas);
                 }
                 let mut state = page.live().borrow_mut();
                 if state.areas.finish(result) {
@@ -331,11 +359,12 @@ impl MainView {
             return;
         };
         let retain = head && !state.list.rooms.is_empty();
+        let identity = BrowseIdentity::recommendations(cx);
         let api = crate::application(cx);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { scope.load(&api, page_number) })
+                .spawn(async move { scope.load(&api, page_number, identity) })
                 .await;
             let Some(visit) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {

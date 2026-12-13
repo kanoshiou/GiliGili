@@ -53,6 +53,7 @@ impl MainView {
         }
         self.stop_feed_preview(window, cx);
         let api = application(cx);
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         let frame = cx.new(|_| VideoFrame::default());
         let request = (!cx.reduce_motion()).then(|| {
             let card = card.clone();
@@ -67,7 +68,7 @@ impl MainView {
                 let source = cx
                     .background_executor()
                     .spawn(async move {
-                        let source = preview_source(&api, &card)?;
+                        let source = preview_source(&api, &card, identity)?;
                         Ok::<_, RequestError>((source, card.title))
                     })
                     .await;
@@ -144,19 +145,28 @@ impl MainView {
     }
 }
 
-fn preview_source(api: &Application, card: &Card) -> Result<Source, RequestError> {
+fn preview_source(
+    api: &Application,
+    card: &Card,
+    identity: ui_core::feed::BrowseIdentity,
+) -> Result<Source, RequestError> {
     let bvid = card
         .bvid()
         .ok_or_else(|| RequestError::Unavailable("该视频没有可用的预览。".into()))?;
+    let account = identity.playback_account(api)?;
     let cid = match card.cid {
         Some(cid) => cid,
         None => api
             .catalog()
-            .detail(&VideoId::Bv(bvid.clone()))?
+            .detail_for_playback(
+                &VideoId::Bv(bvid.clone()),
+                account.cookie.as_ref(),
+                account.authenticated,
+            )?
             .parts()
             .first()
             .map(|part| part.cid)
             .ok_or_else(|| RequestError::Unavailable("该视频没有可用的分 P。".into()))?,
     };
-    api.preview_source(&bvid, cid, VideoPreview::Hover)
+    api.preview_source(&bvid, cid, VideoPreview::Hover, &account)
 }

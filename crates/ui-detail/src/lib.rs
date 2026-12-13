@@ -514,6 +514,8 @@ pub struct DetailView {
     interactions: InteractionPrefs,
     video_prefs: VideoPrefs,
     related_filters: Filters,
+    recommendations: ui_core::feed::BrowseIdentity,
+    metadata_identity: ui_core::feed::BrowseIdentity,
     tools: VideoTools,
     content_width: f32,
     content_height: f32,
@@ -696,8 +698,8 @@ impl DetailView {
         let sponsor = cx.observe(&ui_core::sponsor::connection(cx), Self::sponsor_changed);
         let cloud_history = watch_sync::global(cx).clone();
         let watched_events = [
-            cx.observe_global::<Incognito>(Self::watched_context_changed),
-            cx.observe_global::<AccountChanges>(Self::watched_context_changed),
+            cx.observe_global::<Incognito>(Self::browse_context_changed),
+            cx.observe_global::<AccountChanges>(Self::browse_context_changed),
             cx.observe_global::<WatchedCleared>(Self::watched_context_changed),
             cx.observe(&cloud_history, |view, _, cx| view.collection_sync_changed(cx)),
         ];
@@ -792,6 +794,8 @@ impl DetailView {
             interactions: InteractionPrefs::default(),
             video_prefs: VideoPrefs::default(),
             related_filters: Filters::default(),
+            recommendations: ui_core::feed::BrowseIdentity::recommendations(cx),
+            metadata_identity: ui_core::feed::BrowseIdentity::playback(cx),
             tools: VideoTools::default(),
             content_height: 720.,
             content_width: f32::from(window.viewport_size().width),

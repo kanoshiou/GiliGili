@@ -153,10 +153,18 @@ impl Preview {
         cx: &mut Context<Self>,
     ) -> State {
         let api = application(cx);
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
             let source = cx
                 .background_executor()
-                .spawn(async move { api.preview_source(&bvid, cid, VideoPreview::QuickLook) })
+                .spawn(async move {
+                    api.preview_source(
+                        &bvid,
+                        cid,
+                        VideoPreview::QuickLook,
+                        &identity.playback_account(&api)?,
+                    )
+                })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 let State::Loading { intent, .. } = view.state else {

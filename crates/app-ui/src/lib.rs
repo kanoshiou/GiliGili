@@ -444,6 +444,9 @@ impl MainView {
             _follow_snapshot_changes: cx
                 .observe_global::<FollowSnapshotChanged>(Self::follow_snapshot_changed),
             _incognito: cx.observe_global::<Incognito>(|view, cx| {
+                view.stop_card_previews(None, cx);
+                view.home_accounts_changed(cx);
+                view.refresh_live_browse_account(cx);
                 view.refresh_pgc_privacy(cx);
                 cx.notify();
             }),

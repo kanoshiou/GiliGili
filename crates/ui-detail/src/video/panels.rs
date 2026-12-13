@@ -586,13 +586,14 @@ impl DetailView {
             return;
         };
         let api = self.api.clone();
+        let identity = ui_core::feed::BrowseIdentity::recommendations(cx);
         let filters = self.related_filters.clone();
         let local = ui_core::feed::local_blocks(cx);
         self.tools.related = Some(Load::Loading);
         self.tools.related_request = Some(cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
-                .spawn(async move { super::related_videos(&api, &bvid, &filters, &local?) })
+                .spawn(async move { super::related_videos(&api, &bvid, identity, &filters, &local?) })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.related_request.take();

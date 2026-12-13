@@ -236,6 +236,13 @@ impl<T> Snapshot<T> {
         }
     }
 
+    pub fn for_reader(mut self, uid: Option<NonZeroU64>) -> Self {
+        if self.scope == SnapshotScope::Public {
+            self.scope = reader_scope(uid);
+        }
+        self
+    }
+
     const fn public(key: &'static str, schema_version: u32, policy: SnapshotPolicy) -> Self {
         Self::new(SnapshotScope::Public, key, schema_version, policy)
     }
@@ -434,6 +441,28 @@ mod tests {
         assert_eq!(snapshot.policy.classify(fresh, ()), SnapshotLookup::Stale(()));
         assert_eq!(snapshot.policy.classify(max - tick, ()), SnapshotLookup::Stale(()));
         assert_eq!(snapshot.policy.classify(max, ()), SnapshotLookup::Miss);
+    }
+
+    #[test]
+    fn browse_snapshots_keep_guest_and_selected_accounts_separate() {
+        let uid = NonZeroU64::MIN;
+        let other = NonZeroU64::new(2).unwrap();
+        fn check<T>(snapshot: Snapshot<T>, uid: NonZeroU64, other: NonZeroU64) {
+            assert_eq!(snapshot.for_reader(None).scope, SnapshotScope::Public);
+            assert_eq!(snapshot.for_reader(Some(uid)).scope, SnapshotScope::Account(uid));
+            assert_eq!(snapshot.for_reader(Some(other)).scope, SnapshotScope::Account(other));
+        }
+        check(ranking(RankCategory::All), uid, other);
+        check(classics(), uid, other);
+        check(featured(BrowseKind::Film), uid, other);
+        check(index_filters(IndexCategory::Anime), uid, other);
+        check(index_page(IndexCategory::Anime), uid, other);
+        check(SCHEDULE, uid, other);
+        check(LIVE_AREAS, uid, other);
+        assert_eq!(
+            account_profile(uid).for_reader(Some(other)).scope,
+            SnapshotScope::Account(uid)
+        );
     }
 
     #[test]

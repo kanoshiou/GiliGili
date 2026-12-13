@@ -202,12 +202,14 @@ pub struct LiveView {
     chat_width: Option<f32>,
     timer: Entity<shutdown::Timer>,
     _timer_events: Subscription,
+    _browse_changes: [Subscription; 2],
     _input_events: [Subscription; 5],
 }
 
 #[derive(Clone, Copy)]
 struct LiveAccounts {
     main: u64,
+    recommendations: ui_core::feed::BrowseIdentity,
     playback: u64,
     history: u64,
 }
@@ -216,6 +218,7 @@ impl LiveAccounts {
     fn current(cx: &gpui_kit::App) -> Self {
         Self {
             main: AccountChanges::revision(cx, Purpose::Main),
+            recommendations: ui_core::feed::BrowseIdentity::recommendations(cx),
             playback: AccountChanges::revision(cx, Purpose::Playback),
             history: AccountChanges::revision(cx, Purpose::History),
         }
@@ -316,6 +319,10 @@ impl LiveView {
             chat_width: None,
             timer,
             _timer_events: timer_events,
+            _browse_changes: [
+                cx.observe_global::<ui_core::incognito::Incognito>(Self::browse_changed),
+                cx.observe_global::<AccountChanges>(Self::browse_changed),
+            ],
             _input_events: input_events,
         }
     }
@@ -401,7 +408,16 @@ impl LiveView {
         presentation
     }
 
+    fn browse_changed(&mut self, cx: &mut Context<Self>) {
+        let next = ui_core::feed::BrowseIdentity::recommendations(cx);
+        if self.accounts.recommendations != next {
+            self.accounts.recommendations = next;
+            self.refresh_nearby_rooms(cx);
+        }
+    }
+
     pub fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_changed(cx);
         let next = LiveAccounts::current(cx);
         let previous = std::mem::replace(&mut self.accounts, next);
         if self.waiting_for_activation() {

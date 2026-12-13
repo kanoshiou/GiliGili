@@ -15,7 +15,7 @@ use std::{
 use crate::bilibili::network::ResponseRead;
 
 use super::{
-    API, Api, Flag, RequestError, SITE, api_error, http_error,
+    Api, Flag, RequestError, SITE, api_error, http_error,
     pgc::{FollowStatus, SeasonLink},
     sized_cover_url,
 };
@@ -35,9 +35,10 @@ impl Api {
     fn pgc_index_cards<'a>(
         &self,
         query: impl IntoIterator<Item = (&'a str, &'a str)>,
+        cookie: Option<&HeaderValue>,
     ) -> Result<CardPage, RequestError> {
         let response: IndexResponse = self
-            .get_envelope("/pgc/season/index/result", SITE, query, None)?
+            .get_envelope("/pgc/season/index/result", SITE, query, cookie)?
             .into_data()?;
         let items = response.list.unwrap_or_default();
         Ok(CardPage {
@@ -46,13 +47,18 @@ impl Api {
         })
     }
 
-    fn pgc_timeline(&self, timeline: Timeline) -> Result<Vec<TimelineDay>, RequestError> {
+    fn pgc_timeline(
+        &self,
+        timeline: Timeline,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<TimelineDay>, RequestError> {
         let response: TimelineResponse = self
-            .transport
-            .get(format!("{API}/pgc/web/timeline"))
-            .header("Referer", SITE)
-            .header("Accept", "application/json")
-            .query_pairs([("types", timeline.code()), ("before", "6"), ("after", "6")])
+            .envelope_request(
+                "/pgc/web/timeline",
+                SITE,
+                [("types", timeline.code()), ("before", "6"), ("after", "6")],
+                cookie,
+            )
             .call()
             .map_err(http_error)?
             .read_json()
@@ -65,7 +71,12 @@ impl Api {
 }
 
 impl SeasonDirectory for Api {
-    fn pgc_recommendations(&self, kind: BrowseKind, page: NonZeroU32) -> Result<CardPage, RequestError> {
+    fn pgc_recommendations(
+        &self,
+        kind: BrowseKind,
+        page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<CardPage, RequestError> {
         let page = page.to_string();
         let query = [
             ("st", "1"),
@@ -85,17 +96,28 @@ impl SeasonDirectory for Api {
             ("type", "1"),
             ("page", page.as_str()),
         ];
-        self.pgc_index_cards(query.into_iter().chain(
-            (kind == BrowseKind::Film).then(|| category_query(IndexCategory::Film(FilmCategory::All))),
-        ))
+        self.pgc_index_cards(
+            query.into_iter().chain(
+                (kind == BrowseKind::Film)
+                    .then(|| category_query(IndexCategory::Film(FilmCategory::All))),
+            ),
+            cookie,
+        )
     }
 
-    fn pgc_index_filters(&self, category: IndexCategory) -> Result<IndexFilters, RequestError> {
-        let response: IndexConditions = self.get(
-            "/pgc/season/index/condition",
-            SITE,
-            &[("type", "0"), category_query(category)],
-        )?;
+    fn pgc_index_filters(
+        &self,
+        category: IndexCategory,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<IndexFilters, RequestError> {
+        let response: IndexConditions = self
+            .get_envelope(
+                "/pgc/season/index/condition",
+                SITE,
+                [("type", "0"), category_query(category)],
+                cookie,
+            )?
+            .into_data()?;
         Ok(response.into_filters())
     }
 
@@ -104,14 +126,18 @@ impl SeasonDirectory for Api {
         category: IndexCategory,
         filters: &IndexFilters,
         page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
     ) -> Result<CardPage, RequestError> {
         let page = page.to_string();
-        self.pgc_index_cards(filter_query(filters).chain([
-            ("type", "0"),
-            category_query(category),
-            ("page", page.as_str()),
-            ("pagesize", "21"),
-        ]))
+        self.pgc_index_cards(
+            filter_query(filters).chain([
+                ("type", "0"),
+                category_query(category),
+                ("page", page.as_str()),
+                ("pagesize", "21"),
+            ]),
+            cookie,
+        )
     }
 
     fn pgc_follows(
@@ -155,10 +181,10 @@ impl SeasonDirectory for Api {
         self.season_watch_history(after, cookie)
     }
 
-    fn pgc_schedule(&self) -> Result<Vec<AirDay>, RequestError> {
+    fn pgc_schedule(&self, cookie: Option<&HeaderValue>) -> Result<Vec<AirDay>, RequestError> {
         let mut days = BTreeMap::new();
         for timeline in [Timeline::Anime, Timeline::ChineseAnimation] {
-            for day in self.pgc_timeline(timeline)? {
+            for day in self.pgc_timeline(timeline, cookie)? {
                 let entry = days.entry(day.date_ts).or_insert_with(|| AirDay {
                     timestamp: day.date_ts,
                     date: day.date,

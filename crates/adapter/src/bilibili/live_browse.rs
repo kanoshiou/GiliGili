@@ -1,3 +1,4 @@
+use app_core::accounts::{Session, Buvid};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     str::FromStr,
@@ -43,9 +44,15 @@ impl From<WireLiveSubarea> for LiveSubarea {
     }
 }
 
-impl LiveDirectory for Api {
-    fn live_hot(&self, page: NonZeroU32) -> Result<LiveRoomPage, RequestError> {
-        let query = sign_app_query([
+fn hot_request<'a>(
+    transport: &'a super::network::Transport,
+    page: NonZeroU32,
+    session: Option<&Session>,
+    buvid: Option<&Buvid>,
+) -> Result<super::network::Request<'a>, RequestError> {
+    let access_key = session.and_then(Session::access_key);
+    let query = sign_app_query(
+        [
             ("actionKey", "appkey"),
             ("build", "8430300"),
             ("c_locale", "zh_CN"),
@@ -64,18 +71,39 @@ impl LiveDirectory for Api {
             ("scale", "2"),
             ("statistics", r#"{"appId":1,"platform":3,"version":"8.43.0","abtest":""}"#),
             ("version", "8.43.0"),
-        ])?;
-        let response = self
-            .transport
+        ]
+        .into_iter()
+        .chain(access_key.map(|key| ("access_key", key))),
+    )?;
+    let mut request = transport
             .get(format!("{LIVE_API}/xlive/app-interface/v2/index/feed"))
+            .no_redirect()
             .header(header::ACCEPT, "application/json")
             .header(header::REFERER, LIVE_SITE)
             .header(header::USER_AGENT, "Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/8430300 channel/master innerVer/8430300 osVer/15 network/2")
             .header("app-key", "android")
             .header("env", "prod")
-            .query_pairs(query)
-            .call()
-            .map_err(http_error)?;
+            .query_pairs(query);
+    if let Some(buvid) = buvid {
+        request = request.header("buvid", buvid.as_str());
+    }
+    if access_key.is_none()
+        && let Some(session) = session
+    {
+        request = request.header(header::COOKIE, session.cookie_header(buvid));
+    }
+    Ok(request)
+}
+
+impl LiveDirectory for Api {
+    fn live_hot(
+        &self,
+        page: NonZeroU32,
+        session: Option<&Session>,
+        buvid: Option<&Buvid>,
+    ) -> Result<LiveRoomPage, RequestError> {
+        let request = hot_request(&self.transport, page, session, buvid)?;
+        let response = request.call().map_err(http_error)?;
         let data: HotRoomList = Envelope::read(response)?.into_data()?;
         let rooms = data
             .card_list
@@ -122,9 +150,9 @@ impl LiveDirectory for Api {
         })
     }
 
-    fn live_areas(&self) -> Result<Vec<LiveArea>, RequestError> {
+    fn live_areas(&self, cookie: Option<&HeaderValue>) -> Result<Vec<LiveArea>, RequestError> {
         let areas: Vec<WireLiveArea> =
-            self.authenticated_get(LIVE_API, "/room/v1/Area/getList", LIVE_SITE, &[], None)?;
+            self.authenticated_get(LIVE_API, "/room/v1/Area/getList", LIVE_SITE, &[], cookie)?;
         Ok(areas.into_iter().map(Into::into).collect())
     }
 
@@ -133,6 +161,7 @@ impl LiveDirectory for Api {
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
         page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoomPage, RequestError> {
         const PAGE_SIZE: u32 = 30;
         let data: AreaRoomList = self.authenticated_get(
@@ -149,7 +178,7 @@ impl LiveDirectory for Api {
                 ("page_size", &PAGE_SIZE.to_string()),
                 ("tag_version", "1"),
             ],
-            None,
+            cookie,
         )?;
         let rooms = data.list.unwrap_or_default();
         Ok(LiveRoomPage {
@@ -241,5 +270,46 @@ impl Room {
                 .map(Into::into),
             first_frame: self.system_cover.as_deref().and_then(image_url).map(Into::into),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::accounts::{Account, Cookies, LoginMethod};
+
+    #[test]
+    fn live_hot_selects_app_cookie_or_guest_credentials() {
+        let transport = super::super::network::Transport::new(&Default::default()).unwrap();
+        let build = |session: Option<&Session>, buvid: Option<&Buvid>| {
+            hot_request(&transport, NonZeroU32::MIN, session, buvid)
+                .unwrap()
+                .build_without_redirects()
+        };
+        let session = |method, key| {
+            Session::new(
+                Account { mid: NonZeroU64::MIN, method, name: String::new() },
+                Cookies::parse("SESSDATA=fixture").unwrap(),
+                key,
+            )
+        };
+        let has_key = |request: &reqwest::blocking::Request| {
+            request.url().query_pairs().any(|(key, _)| key == "access_key")
+        };
+        let guest = build(None, None);
+        assert!(!has_key(&guest));
+        assert!(!guest.headers().contains_key(header::COOKIE));
+        assert!(!guest.headers().contains_key("buvid"));
+
+        let buvid = Buvid::parse("fixture").unwrap();
+        let app = build(Some(&session(LoginMethod::App, Some("key".into()))), Some(&buvid));
+        assert!(has_key(&app));
+        assert!(!app.headers().contains_key(header::COOKIE));
+        assert_eq!(app.headers()["buvid"], "fixture");
+
+        let web = build(Some(&session(LoginMethod::Cookie, None)), Some(&buvid));
+        assert!(!has_key(&web));
+        assert!(web.headers()[header::COOKIE].is_sensitive());
+        assert_eq!(web.headers()[header::COOKIE], "SESSDATA=fixture; buvid3=fixture");
     }
 }

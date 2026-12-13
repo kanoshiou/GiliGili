@@ -59,11 +59,18 @@ impl Panel {
                 };
                 let (bvid, cid) = (detail.bvid.clone(), part.cid);
                 let api = ui_core::services::application(cx);
+                let identity = ui_core::feed::BrowseIdentity::playback(cx);
                 self.scrub = Scrub::Loading {
                     _task: cx.spawn(async move |view, cx| {
                         let board = cx
                             .background_executor()
-                            .spawn(async move { api.timeline().video_storyboard(&bvid, cid) })
+                            .spawn(async move {
+                                api.timeline().video_storyboard(
+                                    &bvid,
+                                    cid,
+                                    identity.cookie(&api).ok()?.as_ref(),
+                                )
+                            })
                             .await;
                         let _ = view.update(cx, |view, cx| {
                             view.panel.scrub = board.map_or(Scrub::Unavailable, |board| {

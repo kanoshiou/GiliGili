@@ -1,5 +1,6 @@
 use crate::RequestError;
 use http::HeaderValue;
+use crate::accounts::{Session, Buvid};
 use std::num::{NonZeroU32, NonZeroU64};
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -32,7 +33,12 @@ pub struct LiveRoomCard {
 }
 
 pub trait LiveDirectory {
-    fn live_hot(&self, page: NonZeroU32) -> Result<LiveRoomPage, RequestError>;
+    fn live_hot(
+        &self,
+        page: NonZeroU32,
+        session: Option<&Session>,
+        buvid: Option<&Buvid>,
+    ) -> Result<LiveRoomPage, RequestError>;
 
     fn live_following(
         &self,
@@ -40,12 +46,13 @@ pub trait LiveDirectory {
         cookie: &HeaderValue,
     ) -> Result<LiveRoomPage, RequestError>;
 
-    fn live_areas(&self) -> Result<Vec<LiveArea>, RequestError>;
+    fn live_areas(&self, cookie: Option<&HeaderValue>) -> Result<Vec<LiveArea>, RequestError>;
 
     fn live_area_rooms(
         &self,
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
         page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoomPage, RequestError>;
 }

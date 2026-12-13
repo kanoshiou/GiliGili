@@ -395,6 +395,12 @@ pub(super) struct Request<'a> {
 }
 
 impl Request<'_> {
+    #[cfg(test)]
+    pub(super) fn build_without_redirects(self) -> reqwest::blocking::Request {
+        assert!(matches!(self.route, Route::Fixed(_)));
+        self.builder.build().unwrap()
+    }
+
     pub(super) fn no_redirect(mut self) -> Self {
         if matches!(self.route, Route::FollowRedirects) {
             self.route = Route::Fixed(Cow::Borrowed(&self.transport.direct));

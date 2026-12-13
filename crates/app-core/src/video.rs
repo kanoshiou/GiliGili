@@ -131,9 +131,14 @@ impl Relation {
 }
 
 pub trait VideoActions {
-    fn video_tags(&self, bvid: &Bvid) -> Result<Vec<Tag>, RequestError>;
+    fn video_tags(&self, bvid: &Bvid, cookie: Option<&HeaderValue>) -> Result<Vec<Tag>, RequestError>;
 
-    fn video_online_total(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<String, RequestError>;
+    fn video_online_total(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<String, RequestError>;
 
     fn video_relation(
         &self,

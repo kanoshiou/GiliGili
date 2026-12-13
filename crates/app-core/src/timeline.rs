@@ -1,3 +1,4 @@
+use http::HeaderValue;
 use std::num::NonZeroU64;
 
 use url::Url;
@@ -69,9 +70,19 @@ pub trait Timeline {
         aid: NonZeroU64,
     ) -> Result<Option<Heatmap>, RequestError>;
 
-    fn video_chapters(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<Vec<Chapter>, RequestError>;
+    fn video_chapters(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<Chapter>, RequestError>;
 
-    fn video_storyboard(&self, bvid: &Bvid, cid: NonZeroU64) -> Option<Storyboard>;
+    fn video_storyboard(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Option<Storyboard>;
 
     fn sprite_image(&self, sheet: &Url) -> Result<Vec<u8>, RequestError>;
 }

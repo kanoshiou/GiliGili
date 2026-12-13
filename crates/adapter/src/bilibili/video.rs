@@ -1,3 +1,4 @@
+use http::HeaderValue;
 pub(super) use app_core::video::{Staff, VideoAccount, VideoStats, VideoTarget};
 mod insights;
 
@@ -191,13 +192,13 @@ impl Api {
 }
 
 impl VideoActions for Api {
-    fn video_tags(&self, bvid: &Bvid) -> Result<Vec<Tag>, RequestError> {
+    fn video_tags(&self, bvid: &Bvid, cookie: Option<&HeaderValue>) -> Result<Vec<Tag>, RequestError> {
         let tags = self
             .get_envelope::<Vec<TagEntry>>(
                 "/x/web-interface/view/detail/tag",
                 &format!("{SITE}video/{bvid}/"),
                 [("bvid", bvid.as_str())],
-                None,
+                cookie,
             )?
             .checked()?
             .unwrap_or_default();
@@ -212,7 +213,12 @@ impl VideoActions for Api {
             .collect())
     }
 
-    fn video_online_total(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<String, RequestError> {
+    fn video_online_total(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<String, RequestError> {
         #[derive(Deserialize)]
         struct OnlineTotal {
             total: String,
@@ -222,6 +228,7 @@ impl VideoActions for Api {
             "/x/player/online/total",
             &format!("{SITE}video/{bvid}/"),
             &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
+            cookie,
         )?;
         if data.total.trim().is_empty() {
             return Err(RequestError::InvalidResponse("哔哩哔哩返回的同时在看人数为空。".into()));

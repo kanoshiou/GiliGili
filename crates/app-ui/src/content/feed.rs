@@ -24,7 +24,7 @@ use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
 use ui_core::{
     accounts::AccountChanges,
-    feed::{Reader, local_blocks},
+    feed::{BrowseIdentity, Reader, local_blocks},
     snapshot::{LoadMode, Read, SnapshotRead},
 };
 use crate::{
@@ -73,64 +73,64 @@ impl Feed {
 
     fn start(self, operation: LoadKind, cx: &gpui_kit::App) -> FeedRequest {
         let api = crate::application(cx);
+        let identity = BrowseIdentity::recommendations(cx);
         FeedRequest {
             started: Instant::now(),
             task: cx
                 .background_executor()
-                .spawn(async move { self.response(&api, operation) }),
+                .spawn(async move { self.response(&api, operation, identity) }),
         }
     }
 
-    fn response(self, api: &Application, operation: LoadKind) -> Result<FeedResponse, RequestError> {
-        let snapshot = self.snapshot().filter(|_| !matches!(operation, LoadKind::More(_)));
-        if snapshot.is_some()
-            && let Self::Ranking(category) = self
-            && let Ok(cards) = api.feeds().ranking_cards(category, None)
-        {
-            return Ok(FeedResponse { page: CardPage { cards, next: None }, snapshot });
-        }
-        self.fetch(api, operation).map(|page| FeedResponse {
-            page,
-            snapshot: snapshot.filter(|_| !matches!(self, Self::Ranking(_))),
-        })
+    fn response(
+        self,
+        api: &Application,
+        operation: LoadKind,
+        identity: BrowseIdentity,
+    ) -> Result<FeedResponse, RequestError> {
+        let reader = identity.reader(api)?;
+        let snapshot = self
+            .snapshot()
+            .filter(|_| !matches!(operation, LoadKind::More(_)))
+            .map(|snapshot| snapshot.for_reader(reader.uid()));
+        let page = self.fetch(api, operation, &reader)?;
+        Ok(FeedResponse { page, snapshot })
     }
 
-    fn fetch(self, api: &Application, operation: LoadKind) -> Result<CardPage, RequestError> {
+    fn fetch(
+        self,
+        api: &Application,
+        operation: LoadKind,
+        reader: &Reader,
+    ) -> Result<CardPage, RequestError> {
+        let cookie = reader.cookie();
+        let cookie = cookie.as_ref();
         let unpaged = |cards| CardPage { cards, next: None };
         let page = match operation {
             LoadKind::More(page) => page,
             _ => 1,
         };
         match self {
-            Self::Recommended(source) => {
-                let reader = Reader::selected(api, Purpose::Recommendations)?;
-                api.feeds().recommendations(
-                    source,
-                    match operation {
-                        LoadKind::Initial => PageRequest::Initial,
-                        LoadKind::Refresh(index) => PageRequest::Refresh(index),
-                        LoadKind::More(index) => PageRequest::More(index),
-                    },
-                    reader.cookie().as_ref(),
-                    reader.session.as_ref().and_then(|session| session.access_key()),
-                    reader.buvid.as_ref(),
-                )
-            }
-            Self::Popular => api.feeds().popular_page(page),
-            Self::Ranking(category) => {
-                let reader = Reader::selected(api, Purpose::Recommendations)?;
-                api.feeds()
-                    .ranking_cards(category, reader.cookie().as_ref())
-                    .map(unpaged)
-            }
+            Self::Recommended(source) => api.feeds().recommendations(
+                source,
+                match operation {
+                    LoadKind::Initial => PageRequest::Initial,
+                    LoadKind::Refresh(index) => PageRequest::Refresh(index),
+                    LoadKind::More(index) => PageRequest::More(index),
+                },
+                cookie,
+                reader.session.as_ref().and_then(|session| session.access_key()),
+                reader.buvid.as_ref(),
+            ),
+            Self::Popular => api.feeds().popular_page(page, cookie),
+            Self::Ranking(category) => api.feeds().ranking_cards(category, cookie).map(unpaged),
             Self::Weekly { number, uid } => {
-                let reader = Reader::selected(api, Purpose::Recommendations)?;
                 if reader.uid() != uid {
                     return Err(RequestError::Retryable("推荐账号已切换，请重新加载。".into()));
                 }
-                api.feeds().weekly(number, reader.cookie().as_ref()).map(unpaged)
+                api.feeds().weekly(number, cookie).map(unpaged)
             }
-            Self::Classics => api.feeds().classics(page),
+            Self::Classics => api.feeds().classics(page, cookie),
         }
     }
 }
@@ -417,14 +417,14 @@ impl Weekly {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct AccountRevision {
     main: u64,
-    recommendations: u64,
+    recommendations: BrowseIdentity,
 }
 
 impl AccountRevision {
     fn read(cx: &gpui_kit::App) -> Self {
         Self {
             main: AccountChanges::revision(cx, Purpose::Main),
-            recommendations: AccountChanges::revision(cx, Purpose::Recommendations),
+            recommendations: BrowseIdentity::recommendations(cx),
         }
     }
 }
@@ -575,7 +575,8 @@ impl HomeFeeds {
 }
 
 fn recommendation_account(cx: &gpui_kit::App) -> Option<Account> {
-    Reader::selected(&crate::application(cx), Purpose::Recommendations)
+    BrowseIdentity::recommendations(cx)
+        .reader(&crate::application(cx))
         .ok()?
         .session
         .map(|session| session.account().clone())
@@ -622,7 +623,8 @@ impl MainView {
         if previous.recommendations != revision.recommendations {
             self.home_feeds.recommendation_account = recommendation_account(cx);
             self.sync_recommendations(true, cx);
-            for affected in [HomeTab::Ranking, HomeTab::Weekly] {
+            self.reset_pgc_browse(cx);
+            for affected in [HomeTab::Popular, HomeTab::Ranking, HomeTab::Weekly, HomeTab::Classics] {
                 let Some(page) = self.history.home_page(affected) else {
                     continue;
                 };
@@ -694,7 +696,10 @@ impl MainView {
         };
         let unloaded = home.unloaded_feed(tab).is_some();
         drop(home);
-        if let Some(snapshot) = feed.snapshot() {
+        if let Some(snapshot) = feed.snapshot()
+            && let Ok(reader) = BrowseIdentity::recommendations(cx).reader(&crate::application(cx))
+        {
+            let snapshot = snapshot.for_reader(reader.uid());
             if unloaded {
                 Self::open_home_snapshot(page, feed, snapshot, cx);
             } else {
@@ -743,6 +748,7 @@ impl MainView {
         let api = crate::application(cx);
         let revision = api.snapshots().revision();
         let target = Rc::downgrade(page);
+        let identity = BrowseIdentity::recommendations(cx);
         let request_api = api.clone();
         let request = cx
             .background_executor()
@@ -751,7 +757,7 @@ impl MainView {
                 if !fetch {
                     return Ok(None);
                 }
-                feed.response(&request_api, LoadKind::Initial).map(Some)
+                feed.response(&request_api, LoadKind::Initial, identity).map(Some)
             });
         state.revalidation = Some(cx.spawn(async move |view, cx| {
             let result = request.await;
@@ -874,7 +880,7 @@ impl MainView {
 
     fn load_weekly_issues(page: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let api = crate::application(cx);
-        let reader = match Reader::selected(&api, Purpose::Recommendations) {
+        let reader = match BrowseIdentity::recommendations(cx).reader(&api) {
             Ok(reader) => reader,
             Err(error) => {
                 if page.feed().borrow_mut().weekly.finish(Err(error)) {

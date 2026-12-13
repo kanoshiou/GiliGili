@@ -194,7 +194,6 @@ pub trait Assets {
 }
 
 pub trait Catalog: Assets {
-    fn detail(&self, id: &VideoId) -> Result<VideoDetail, RequestError>;
     fn detail_for_playback(
         &self,
         id: &VideoId,

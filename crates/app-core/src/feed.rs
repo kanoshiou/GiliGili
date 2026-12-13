@@ -237,9 +237,9 @@ pub trait Feeds {
         buvid: Option<&Buvid>,
     ) -> Result<Page, RequestError>;
 
-    fn popular_page(&self, page: u32) -> Result<Page, RequestError>;
+    fn popular_page(&self, page: u32, cookie: Option<&HeaderValue>) -> Result<Page, RequestError>;
 
-    fn classics(&self, page: u32) -> Result<Page, RequestError>;
+    fn classics(&self, page: u32, cookie: Option<&HeaderValue>) -> Result<Page, RequestError>;
 
     fn ranking_cards(
         &self,
@@ -251,7 +251,11 @@ pub trait Feeds {
 
     fn weekly(&self, number: u32, cookie: Option<&HeaderValue>) -> Result<Vec<Card>, RequestError>;
 
-    fn related_cards(&self, bvid: &Bvid) -> Result<Vec<Card>, RequestError>;
+    fn related_cards(
+        &self,
+        bvid: &Bvid,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<Card>, RequestError>;
 }
 
 pub trait FeedActions {

@@ -223,7 +223,7 @@ impl Application {
             (_, Some(aid)) => aid,
             _ => self
                 .catalog()
-                .detail(id)?
+                .detail_for_playback(id, Some(account.cookie), true)?
                 .aid()
                 .ok_or_else(|| RequestError::InvalidResponse("缺少视频编号。".into()))?,
         };

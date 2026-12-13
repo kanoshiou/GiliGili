@@ -1,3 +1,4 @@
+use http::HeaderValue;
 use std::num::NonZeroU64;
 
 use app_core::interactive::{
@@ -131,23 +132,34 @@ impl From<WireChoice> for Choice {
 }
 
 impl InteractiveVideo for Api {
-    fn interaction(&self, bvid: Bvid, cid: NonZeroU64) -> Result<(Graph, Node), RequestError> {
+    fn interaction(
+        &self,
+        bvid: Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<(Graph, Node), RequestError> {
         let referer = format!("{SITE}video/{bvid}/");
         let info: PlayerInfo = self.get(
             "/x/player/v2",
             &referer,
             &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
+            cookie,
         )?;
         let version = info
             .interaction
             .and_then(|info| info.graph_version)
             .ok_or_else(|| RequestError::Unavailable("哔哩哔哩未提供此视频的互动剧情。".into()))?;
         let graph = Graph { bvid, version };
-        let node = self.interaction_node(&graph, None)?;
+        let node = self.interaction_node(&graph, None, cookie)?;
         Ok((graph, node))
     }
 
-    fn interaction_node(&self, graph: &Graph, edge: Option<NonZeroU64>) -> Result<Node, RequestError> {
+    fn interaction_node(
+        &self,
+        graph: &Graph,
+        edge: Option<NonZeroU64>,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Node, RequestError> {
         let referer = format!("{SITE}video/{}/", graph.bvid);
         let version = graph.version.to_string();
         let edge_id = edge.map(|id| id.to_string());
@@ -155,7 +167,7 @@ impl InteractiveVideo for Api {
         if let Some(edge_id) = edge_id.as_deref() {
             query.push(("edge_id", edge_id));
         }
-        let node: WireNode = self.get("/x/stein/edgeinfo_v2", &referer, &query)?;
+        let node: WireNode = self.get("/x/stein/edgeinfo_v2", &referer, &query, cookie)?;
         if edge.is_some_and(|edge| node.edge_id != edge) {
             return Err(RequestError::Retryable("哔哩哔哩返回了其他互动节点。".into()));
         }

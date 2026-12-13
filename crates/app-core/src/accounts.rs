@@ -103,8 +103,10 @@ impl Purpose {
         match self {
             Self::Main => "用于个人资料、动态、私信、关注、收藏和视频互动。",
             Self::History => "用于查看、搜索和管理平台观看记录。",
-            Self::Recommendations => "用于首页推荐、站内搜索和搜索提示。可选择匿名。",
-            Self::Playback => "用于获取视频和直播的播放地址及可用画质。",
+            Self::Recommendations => {
+                "用于首页、相关推荐、番剧影视浏览、直播发现和站内搜索。可选择匿名。"
+            }
+            Self::Playback => "用于视频和直播取流、视频预览、章节和互动剧情。",
         }
     }
 }

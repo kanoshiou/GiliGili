@@ -128,10 +128,14 @@ impl DetailView {
         self.playback = Playback::Resolving(Start::default());
         window.focus(&self.focus, cx);
         let api = self.api.clone();
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.interactive().interaction(bvid, cid) })
+                .spawn(async move {
+                    api.interactive()
+                        .interaction(bvid, cid, identity.cookie(&api)?.as_ref())
+                })
                 .await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
@@ -244,11 +248,18 @@ impl DetailView {
         let graph = current.graph.clone();
         self.pause_interaction();
         let api = self.api.clone();
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let (graph, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = api.interactive().interaction_node(&graph, Some(destination.edge));
+                    let result = identity.cookie(&api).and_then(|cookie| {
+                        api.interactive().interaction_node(
+                            &graph,
+                            Some(destination.edge),
+                            cookie.as_ref(),
+                        )
+                    });
                     (graph, result)
                 })
                 .await;

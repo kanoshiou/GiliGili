@@ -633,7 +633,12 @@ impl IndexFilters {
 }
 
 pub trait SeasonDirectory {
-    fn pgc_recommendations(&self, kind: BrowseKind, page: NonZeroU32) -> Result<CardPage, RequestError>;
+    fn pgc_recommendations(
+        &self,
+        kind: BrowseKind,
+        page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<CardPage, RequestError>;
 
     fn pgc_watch_page(
         &self,
@@ -641,13 +646,18 @@ pub trait SeasonDirectory {
         cookie: &HeaderValue,
     ) -> Result<PgcWatchPage, RequestError>;
 
-    fn pgc_index_filters(&self, category: IndexCategory) -> Result<IndexFilters, RequestError>;
+    fn pgc_index_filters(
+        &self,
+        category: IndexCategory,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<IndexFilters, RequestError>;
 
     fn pgc_index_page(
         &self,
         category: IndexCategory,
         filters: &IndexFilters,
         page: NonZeroU32,
+        cookie: Option<&HeaderValue>,
     ) -> Result<CardPage, RequestError>;
 
     fn pgc_follows(
@@ -659,5 +669,5 @@ pub trait SeasonDirectory {
         status: Option<FollowStatus>,
     ) -> Result<FollowPage, RequestError>;
 
-    fn pgc_schedule(&self) -> Result<Vec<AirDay>, RequestError>;
+    fn pgc_schedule(&self, cookie: Option<&HeaderValue>) -> Result<Vec<AirDay>, RequestError>;
 }

@@ -254,14 +254,20 @@ impl Feeds for Api {
         })
     }
 
-    fn popular_page(&self, page: u32) -> Result<Page, RequestError> {
+    fn popular_page(&self, page: u32, cookie: Option<&HeaderValue>) -> Result<Page, RequestError> {
         let page = page.max(1);
-        let data: Value = self
-            .public_envelope(
-                super::PublicEndpoint::Popular,
-                [("pn", page.to_string()), ("ps", POPULAR_SIZE.to_string())],
-            )?
-            .into_data()?;
+        let query = [("pn", page.to_string()), ("ps", POPULAR_SIZE.to_string())];
+        let data: Value = if let Some(cookie) = cookie {
+            feed_data(self.feed_get(
+                super::PublicEndpoint::Popular.path(),
+                query,
+                SITE,
+                Some(cookie),
+            )?)?
+        } else {
+            self.public_envelope(super::PublicEndpoint::Popular, query)?
+                .into_data()?
+        };
         let rows = array(&data["list"])?;
         let has_more = !rows.is_empty()
             && data["no_more"]
@@ -273,7 +279,7 @@ impl Feeds for Api {
         })
     }
 
-    fn classics(&self, page: u32) -> Result<Page, RequestError> {
+    fn classics(&self, page: u32, cookie: Option<&HeaderValue>) -> Result<Page, RequestError> {
         let page = page.max(1);
         let data = self.wbi_feed(
             "/x/web-interface/popular/precious",
@@ -283,7 +289,7 @@ impl Feeds for Api {
                 ("web_location", "333.934".into()),
             ],
             "https://www.bilibili.com/v/popular/history",
-            None,
+            cookie,
         )?;
         let rows = array(&data["list"])?;
         Ok(Page {
@@ -344,12 +350,16 @@ impl Feeds for Api {
         Ok(array(&data["list"])?.iter().filter_map(video_card).collect())
     }
 
-    fn related_cards(&self, bvid: &Bvid) -> Result<Vec<Card>, RequestError> {
+    fn related_cards(
+        &self,
+        bvid: &Bvid,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<Card>, RequestError> {
         let data = feed_data(self.feed_get(
             "/x/web-interface/archive/related",
             [("bvid", bvid.to_string())],
             &format!("{SITE}video/{bvid}/"),
-            None,
+            cookie,
         )?)?;
         let mut seen = HashSet::new();
         Ok(array(&data)?

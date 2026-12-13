@@ -1304,11 +1304,20 @@ mod tests {
             self.0.clone().map(|items| PgcWatchPage { items, next: None })
         }
 
-        fn pgc_recommendations(&self, _: BrowseKind, _: NonZeroU32) -> Result<CardPage, RequestError> {
+        fn pgc_recommendations(
+            &self,
+            _: BrowseKind,
+            _: NonZeroU32,
+            _: Option<&HeaderValue>,
+        ) -> Result<CardPage, RequestError> {
             unreachable!()
         }
 
-        fn pgc_index_filters(&self, _: IndexCategory) -> Result<IndexFilters, RequestError> {
+        fn pgc_index_filters(
+            &self,
+            _: IndexCategory,
+            _: Option<&HeaderValue>,
+        ) -> Result<IndexFilters, RequestError> {
             unreachable!()
         }
 
@@ -1317,6 +1326,7 @@ mod tests {
             _: IndexCategory,
             _: &IndexFilters,
             _: NonZeroU32,
+            _: Option<&HeaderValue>,
         ) -> Result<CardPage, RequestError> {
             unreachable!()
         }
@@ -1332,7 +1342,7 @@ mod tests {
             unreachable!()
         }
 
-        fn pgc_schedule(&self) -> Result<Vec<AirDay>, RequestError> {
+        fn pgc_schedule(&self, _: Option<&HeaderValue>) -> Result<Vec<AirDay>, RequestError> {
             unreachable!()
         }
     }

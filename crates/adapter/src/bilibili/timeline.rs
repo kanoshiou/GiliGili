@@ -1,3 +1,4 @@
+use http::HeaderValue;
 use std::num::NonZeroU64;
 
 use app_core::timeline::{Chapter, Heatmap, SpriteGrid, Storyboard, Timeline};
@@ -37,21 +38,33 @@ impl Timeline for Api {
         response.into_heatmap().map_err(map_error)
     }
 
-    fn video_chapters(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<Vec<Chapter>, RequestError> {
+    fn video_chapters(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<Chapter>, RequestError> {
         let data: Value = self.get(
             "/x/player/v2",
             &format!("{SITE}video/{bvid}/"),
             &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
+            cookie,
         )?;
         Ok(chapters(&data))
     }
 
-    fn video_storyboard(&self, bvid: &Bvid, cid: NonZeroU64) -> Option<Storyboard> {
+    fn video_storyboard(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Option<Storyboard> {
         let shot: VideoShot = self
             .get(
                 "/x/player/videoshot",
                 &format!("{SITE}video/{bvid}/"),
                 &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
+                cookie,
             )
             .ok()?;
         let source = timeline_asset_url(&shot.pvdata)?;

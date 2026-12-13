@@ -1,6 +1,14 @@
 mod library;
 
-use std::{borrow::Cow, cell::RefCell, num::NonZeroU32, ops::Range, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    num::{NonZeroU32, NonZeroU64},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 use app_core::{
     Application, RequestError,
@@ -27,6 +35,7 @@ use gpui_kit::{
     px, relative, rems, rgb, white,
 };
 
+use ui_core::feed::{BrowseIdentity, Reader};
 use ui_core::snapshot::{AppendPage, LoadMode, Read, SnapshotRead};
 use crate::{
     MainView, PageContent, PageState, PlaybackLink,
@@ -310,23 +319,36 @@ enum CardRequest {
 }
 
 impl CardRequest {
-    fn read_snapshot(&self, store: &dyn SnapshotStore) -> SnapshotLookup<CardPage> {
+    fn read_snapshot(
+        &self,
+        store: &dyn SnapshotStore,
+        uid: Option<NonZeroU64>,
+    ) -> SnapshotLookup<CardPage> {
         match self {
-            Self::Recommendations(kind) => snapshots::featured(*kind).read(store),
+            Self::Recommendations(kind) => snapshots::featured(*kind).for_reader(uid).read(store),
             Self::Index(category, filters) if filters.is_default() => snapshots::index_page(*category)
+                .for_reader(uid)
                 .read(store)
                 .and_then(|snapshot| snapshot.for_query(filters)),
             _ => SnapshotLookup::Miss,
         }
     }
 
-    fn write_snapshot(&self, store: &dyn SnapshotStore, revision: u64, page: &CardPage) {
+    fn write_snapshot(
+        &self,
+        store: &dyn SnapshotStore,
+        uid: Option<NonZeroU64>,
+        revision: u64,
+        page: &CardPage,
+    ) {
         match self {
             Self::Recommendations(kind) => {
-                snapshots::featured(*kind).write_at(store, revision, page);
+                snapshots::featured(*kind)
+                    .for_reader(uid)
+                    .write_at(store, revision, page);
             }
             Self::Index(category, filters) if filters.is_default() => {
-                snapshots::index_page(*category).write_at(
+                snapshots::index_page(*category).for_reader(uid).write_at(
                     store,
                     revision,
                     &IndexPageSnapshot::new(filters.clone(), page.clone()),
@@ -336,11 +358,20 @@ impl CardRequest {
         }
     }
 
-    fn fetch(&self, api: &Application, page: NonZeroU32) -> Result<CardPage, RequestError> {
+    fn fetch(
+        &self,
+        api: &Application,
+        page: NonZeroU32,
+        reader: &Reader,
+    ) -> Result<CardPage, RequestError> {
+        let cookie = reader.cookie();
         match self {
-            Self::Recommendations(kind) => api.season_directory().pgc_recommendations(*kind, page),
+            Self::Recommendations(kind) => {
+                api.season_directory().pgc_recommendations(*kind, page, cookie.as_ref())
+            }
             Self::Index(category, filters) => {
-                api.season_directory().pgc_index_page(*category, filters, page)
+                api.season_directory()
+                    .pgc_index_page(*category, filters, page, cookie.as_ref())
             }
         }
     }
@@ -590,6 +621,26 @@ impl MainView {
         }
     }
 
+    pub(crate) fn reset_pgc_browse(&self, cx: &mut Context<Self>) {
+        for (_, page) in self.history.pages() {
+            if let PageContent::Pgc(state) = &page.content {
+                let mut state = state.borrow_mut();
+                state.recommendations = PagedCards::default();
+                state.index.filters = SnapshotRead::default();
+                state.index.cards = PagedCards::default();
+                state.schedule = Schedule::default();
+                if state.mode != Mode::Cards(CardList::Follows) {
+                    page.reset_scroll();
+                }
+            }
+        }
+        if let Some(kind) = self.history.current().pgc_kind()
+            && let Some(page) = self.pgc_page()
+        {
+            Self::enter_pgc(page, kind, cx);
+        }
+    }
+
     pub(crate) fn refresh_pgc_account(&mut self, cx: &mut Context<Self>) {
         self.pgc_library.reset_account();
         self.ensure_pgc_follows(false, cx);
@@ -651,10 +702,11 @@ impl MainView {
         };
         let target = Rc::downgrade(visit);
         let api = crate::application(cx);
+        let identity = BrowseIdentity::recommendations(cx);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { request.fetch(&api, page) })
+                .spawn(async move { request.fetch(&api, page, &identity.reader(&api)?) })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
@@ -699,7 +751,13 @@ impl MainView {
         }
 
         let api = crate::application(cx);
-        let (cached, fetch) = mode.plan(|| request.read_snapshot(api.snapshots()));
+        let reader = BrowseIdentity::recommendations(cx).reader(&api);
+        let uid = reader.as_ref().ok().and_then(Reader::uid);
+        let (cached, fetch) = mode.plan(|| {
+            reader
+                .as_ref()
+                .map_or(SnapshotLookup::Miss, |_| request.read_snapshot(api.snapshots(), uid))
+        });
         if (state.cards(list).head.is_none() || state.cards(list).query_changed)
             && let Some(page) = cached
         {
@@ -717,7 +775,8 @@ impl MainView {
             let (request, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = request.fetch(&request_api, NonZeroU32::MIN);
+                    let result =
+                        reader.and_then(|reader| request.fetch(&request_api, NonZeroU32::MIN, &reader));
                     (request, result)
                 })
                 .await;
@@ -736,7 +795,7 @@ impl MainView {
                 cards.refresh = None;
                 match result {
                     Ok(page) => {
-                        request.write_snapshot(api.snapshots(), revision, &page);
+                        request.write_snapshot(api.snapshots(), uid, revision, &page);
                         if cards.replace_head(page, retain.then(|| &mut grid_reveal.get_mut().covers)) {
                             cx.notify();
                         }
@@ -767,12 +826,18 @@ impl MainView {
         let api = crate::application(cx);
         let mut state = visit.pgc().borrow_mut();
         let category = state.index_category(kind);
-        let snapshot = snapshots::index_filters(category);
-        let (hydrated, fetch) =
-            state
-                .index
-                .filters
-                .begin(mode, || snapshot.read(api.snapshots()), |filters| filters);
+        let reader = BrowseIdentity::recommendations(cx).reader(&api);
+        let snapshot =
+            snapshots::index_filters(category).for_reader(reader.as_ref().ok().and_then(Reader::uid));
+        let (hydrated, fetch) = state.index.filters.begin(
+            mode,
+            || {
+                reader
+                    .as_ref()
+                    .map_or(SnapshotLookup::Miss, |_| snapshot.read(api.snapshots()))
+            },
+            |filters| filters,
+        );
         let has_filters = state.index.filters.ready().is_some();
         drop(state);
         if has_filters {
@@ -791,7 +856,11 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request.season_directory().pgc_index_filters(category) })
+                .spawn(async move {
+                    request
+                        .season_directory()
+                        .pgc_index_filters(category, reader?.cookie().as_ref())
+                })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
@@ -834,11 +903,17 @@ impl MainView {
     fn load_pgc_schedule(visit: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let api = crate::application(cx);
         let mut state = visit.pgc().borrow_mut();
-        let (hydrated, fetch) =
-            state
-                .schedule
-                .days
-                .begin(mode, || snapshots::SCHEDULE.read(api.snapshots()), |days| days);
+        let reader = BrowseIdentity::recommendations(cx).reader(&api);
+        let snapshot = snapshots::SCHEDULE.for_reader(reader.as_ref().ok().and_then(Reader::uid));
+        let (hydrated, fetch) = state.schedule.days.begin(
+            mode,
+            || {
+                reader
+                    .as_ref()
+                    .map_or(SnapshotLookup::Miss, |_| snapshot.read(api.snapshots()))
+            },
+            |days| days,
+        );
         if hydrated {
             state.schedule.sync_selection();
             cx.notify();
@@ -853,14 +928,14 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request.season_directory().pgc_schedule() })
+                .spawn(async move { request.season_directory().pgc_schedule(reader?.cookie().as_ref()) })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
             };
             let _ = view.update(cx, |_, cx| {
                 if let Ok(days) = &result {
-                    snapshots::SCHEDULE.write_at(api.snapshots(), revision, days);
+                    snapshot.write_at(api.snapshots(), revision, days);
                 }
                 let mut state = target.pgc().borrow_mut();
                 let PgcBrowse { schedule, grid_reveal, mode, .. } = &mut *state;
@@ -1782,8 +1857,15 @@ mod tests {
         };
         let request = CardRequest::Recommendations(BrowseKind::Anime);
         let store = Snapshots::default();
-        request.write_snapshot(&store, 0, &first());
-        let (cached, fetch) = LoadMode::Open.plan(|| request.read_snapshot(&store));
+        let owner = Some(std::num::NonZeroU64::MIN);
+        request.write_snapshot(&store, owner, 0, &first());
+        for other in [None, Some(std::num::NonZeroU64::MAX)] {
+            assert!(matches!(
+                request.read_snapshot(&store, other),
+                app_core::snapshots::SnapshotLookup::Miss
+            ));
+        }
+        let (cached, fetch) = LoadMode::Open.plan(|| request.read_snapshot(&store, owner));
         assert!(!fetch);
         let mut cards = PagedCards::default();
         assert!(cards.replace_head(cached.unwrap(), None));
@@ -1794,8 +1876,8 @@ mod tests {
         assert!(matches!(cards.status, AppendPage::Finished));
 
         let store = Snapshots::stale();
-        request.write_snapshot(&store, 0, &first());
-        let (cached, fetch) = LoadMode::Open.plan(|| request.read_snapshot(&store));
+        request.write_snapshot(&store, None, 0, &first());
+        let (cached, fetch) = LoadMode::Open.plan(|| request.read_snapshot(&store, None));
         assert!(cached.is_some() && fetch);
         let (cached, fetch) = LoadMode::Refresh.plan::<CardPage>(|| panic!());
         assert!(cached.is_none() && fetch);
@@ -1822,14 +1904,14 @@ mod tests {
         };
         let store = Snapshots::default();
         let request = CardRequest::Index(IndexCategory::Anime, filters("1"));
-        request.write_snapshot(&store, 0, &CardPage { cards: Vec::new(), has_next: false });
+        request.write_snapshot(&store, None, 0, &CardPage { cards: Vec::new(), has_next: false });
         assert!(matches!(
-            request.read_snapshot(&store),
+            request.read_snapshot(&store, None),
             app_core::snapshots::SnapshotLookup::Fresh(_)
         ));
         let changed = CardRequest::Index(IndexCategory::Anime, filters("2"));
         assert!(matches!(
-            changed.read_snapshot(&store),
+            changed.read_snapshot(&store, None),
             app_core::snapshots::SnapshotLookup::Miss
         ));
     }

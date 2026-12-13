@@ -48,13 +48,14 @@ use panels::{Panel, PanelLayout};
 pub(super) fn related_videos(
     api: &Application,
     bvid: &Bvid,
+    identity: ui_core::feed::BrowseIdentity,
     filters: &Filters,
     local: &BTreeMap<NonZeroU64, String>,
 ) -> Result<Vec<VideoCard>, RequestError> {
     let blocked = platform_blocks(api)?;
     Ok(api
         .feeds()
-        .related_cards(bvid)?
+        .related_cards(bvid, identity.cookie(api)?.as_ref())?
         .into_iter()
         .filter_map(|card| {
             let blocked = card
@@ -579,6 +580,27 @@ impl DetailView {
             )
     }
 
+    pub(super) fn browse_context_changed(&mut self, cx: &mut Context<Self>) {
+        self.watched_context_changed(cx);
+        let recommendations = ui_core::feed::BrowseIdentity::recommendations(cx);
+        let playback = ui_core::feed::BrowseIdentity::playback(cx);
+        if self.recommendations != recommendations {
+            self.recommendations = recommendations;
+            self.episode_queue.cancel_related();
+            self.reset_related_videos();
+        }
+        if self.metadata_identity != playback {
+            self.metadata_identity = playback;
+            self.tools.online_viewers = None;
+            self.tools.tags = None;
+            self.tools.tags_request = None;
+            if matches!(self.tools.panel, Some(Panel::Details)) {
+                self.load_video_tags(cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn sync_online_viewers(&mut self, visible: bool, cx: &mut Context<Self>) {
         let selection = match &self.detail {
             Load::Ready(video)
@@ -597,6 +619,7 @@ impl DetailView {
             self.tools.online_viewers = None;
             return;
         };
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         if self
             .tools
             .online_viewers
@@ -617,7 +640,13 @@ impl DetailView {
                     let request_bvid = bvid.clone();
                     let api = api.clone();
                     let result = executor
-                        .spawn(async move { api.video_actions().video_online_total(&request_bvid, cid) })
+                        .spawn(async move {
+                            api.video_actions().video_online_total(
+                                &request_bvid,
+                                cid,
+                                identity.cookie(&api)?.as_ref(),
+                            )
+                        })
                         .await;
                     match result {
                         Ok(total) => {
@@ -659,11 +688,14 @@ impl DetailView {
         };
         self.tools.tags = Some(Load::Loading);
         let api = self.api.clone();
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         self.tools.tags_request = Some(cx.spawn(async move |view, cx| {
-            let tags = cx
-                .background_executor()
-                .spawn(async move { api.video_actions().video_tags(&bvid) })
-                .await;
+            let tags =
+                cx.background_executor()
+                    .spawn(async move {
+                        api.video_actions().video_tags(&bvid, identity.cookie(&api)?.as_ref())
+                    })
+                    .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.tags = Some(tags.into());
                 view.tools.tags_request = None;

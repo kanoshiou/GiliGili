@@ -103,6 +103,15 @@ enum PublicEndpoint {
     Popular,
 }
 
+impl PublicEndpoint {
+    fn path(self) -> &'static str {
+        match self {
+            Self::VideoDetail => "/x/web-interface/view",
+            Self::Popular => "/x/web-interface/popular",
+        }
+    }
+}
+
 impl Api {
     pub(super) fn web_post(
         &self,
@@ -206,11 +215,7 @@ impl Api {
         endpoint: PublicEndpoint,
         query: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
     ) -> Result<Envelope<T>, RequestError> {
-        let path = match endpoint {
-            PublicEndpoint::VideoDetail => "/x/web-interface/view",
-            PublicEndpoint::Popular => "/x/web-interface/popular",
-        };
-        let mut url = Origin::Api.with_path(path);
+        let mut url = Origin::Api.with_path(endpoint.path());
         url.query_pairs_mut().extend_pairs(query);
         let key = cache::key(Kind::Network, &url, SITE);
         let (generation, cached) = self.cache.lookup(key);
@@ -253,8 +258,9 @@ impl Api {
         endpoint: &str,
         referer: &str,
         query: &[(&str, &str)],
+        cookie: Option<&HeaderValue>,
     ) -> Result<T, RequestError> {
-        self.get_envelope(endpoint, referer, query.iter().copied(), None)?
+        self.get_envelope(endpoint, referer, query.iter().copied(), cookie)?
             .into_data()
     }
 
@@ -326,10 +332,6 @@ impl app_core::Catalog for Api {
         self.cache.set_persist_enabled(enabled);
     }
 
-    fn detail(&self, id: &VideoId) -> Result<VideoDetail, RequestError> {
-        self.detail_for_playback(id, None, false)
-    }
-
     fn detail_for_playback(
         &self,
         id: &VideoId,
@@ -347,7 +349,7 @@ impl app_core::Catalog for Api {
         let response = if cookie.is_none() && !authenticated {
             self.public_envelope(PublicEndpoint::VideoDetail, [query])?
         } else {
-            self.get_envelope("/x/web-interface/view", SITE, [query], cookie)?
+            self.get_envelope(PublicEndpoint::VideoDetail.path(), SITE, [query], cookie)?
         };
         let data: Detail = response.into_data()?;
         data.into_video(id, authenticated)

@@ -188,11 +188,12 @@ impl Panel {
     fn fetch_detail(&mut self, window: &Window, cx: &mut Context<Gallery>) {
         let api = ui_core::services::application(cx);
         let id = self.cover.link.id.clone();
+        let identity = ui_core::feed::BrowseIdentity::playback(cx);
         let task = cx.spawn_in(window, async move |gallery, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.catalog().detail(&id).and_then(|detail| {
+                    identity.detail(&api, &id).and_then(|detail| {
                         if detail.matches_id(&id) {
                             Ok(detail)
                         } else {

@@ -88,6 +88,7 @@ impl MainView {
         let frame = cx.new(|_| VideoFrame::default());
         let task = self.live_preview_can_play(window, cx).then(|| {
             let api = application(cx);
+            let identity = ui_core::feed::BrowseIdentity::playback(cx);
             let id = frame.entity_id();
             let title = title.to_owned();
             cx.spawn_in(window, async move |view, cx| {
@@ -100,7 +101,9 @@ impl MainView {
                 if !eligible {
                     return;
                 }
-                let source = executor.spawn(async move { preview_source(&api, room) }).await;
+                let source = executor
+                    .spawn(async move { preview_source(&api, room, identity) })
+                    .await;
                 let Some(source) = source else { return };
                 let updates = update_in_owner_window(&view, cx, |view, window, cx| {
                     if !view.live_preview_is(id) || !view.live_preview_can_play(window, cx) {
@@ -237,9 +240,13 @@ fn hover_snapshot(card: &LiveRoomCard) -> Option<&str> {
     card.first_frame.as_deref().filter(|&url| url != cover)
 }
 
-fn preview_source(api: &Application, room: NonZeroU64) -> Option<Source> {
-    let account = api
-        .playback_account()
+fn preview_source(
+    api: &Application,
+    room: NonZeroU64,
+    identity: ui_core::feed::BrowseIdentity,
+) -> Option<Source> {
+    let account = identity
+        .playback_account(api)
         .map_err(|_| eprintln!("无法读取直播间 {room} 悬停预览的播放账号"))
         .ok()?;
     let stream = api

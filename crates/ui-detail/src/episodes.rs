@@ -832,6 +832,8 @@ impl DetailView {
         };
         let bvid = video.detail.bvid.clone();
         let api = self.api.clone();
+        let identity = ui_core::feed::BrowseIdentity::recommendations(cx);
+        let playback = ui_core::feed::BrowseIdentity::playback(cx);
         let filters = self.related_filters.clone();
         let local = ui_core::feed::local_blocks(cx);
         let seen = self.episode_queue.related_seen.clone();
@@ -840,7 +842,9 @@ impl DetailView {
         self.episode_queue.related_request = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor();
             let entries = executor
-                .spawn(async move { super::video::related_videos(&client, &bvid, &filters, &local?) })
+                .spawn(async move {
+                    super::video::related_videos(&client, &bvid, identity, &filters, &local?)
+                })
                 .await;
             let result = match entries {
                 Ok(entries) => {
@@ -853,8 +857,9 @@ impl DetailView {
                         let id = VideoId::Bv(bvid);
                         let client = api.clone();
                         let candidate = id.clone();
-                        let detail =
-                            executor.spawn(async move { client.catalog().detail(&candidate) }).await;
+                        let detail = executor
+                            .spawn(async move { playback.detail(&client, &candidate) })
+                            .await;
                         if detail.is_ok_and(|detail| detail.part(None).is_ok()) {
                             found = Some(VideoLink { id, part: None, start: Some(Duration::ZERO) });
                             break;

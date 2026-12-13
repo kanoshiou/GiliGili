@@ -1,3 +1,4 @@
+use http::HeaderValue;
 use std::{collections::HashMap, num::NonZeroU64};
 
 use crate::{RequestError, links::Bvid};
@@ -264,7 +265,17 @@ fn identifier_len(source: &str) -> usize {
 }
 
 pub trait InteractiveVideo {
-    fn interaction(&self, bvid: Bvid, cid: NonZeroU64) -> Result<(Graph, Node), RequestError>;
+    fn interaction(
+        &self,
+        bvid: Bvid,
+        cid: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<(Graph, Node), RequestError>;
 
-    fn interaction_node(&self, graph: &Graph, edge: Option<NonZeroU64>) -> Result<Node, RequestError>;
+    fn interaction_node(
+        &self,
+        graph: &Graph,
+        edge: Option<NonZeroU64>,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Node, RequestError>;
 }

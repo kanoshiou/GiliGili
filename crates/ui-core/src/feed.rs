@@ -10,7 +10,82 @@ use app_core::{
 use gpui_kit::App;
 use http::HeaderValue;
 
-use crate::services::LocalHistory;
+use crate::{incognito::Incognito, services::LocalHistory};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrowseIdentity {
+    #[default]
+    Anonymous,
+    Selected {
+        purpose: Purpose,
+        revision: u64,
+    },
+}
+
+impl BrowseIdentity {
+    pub fn recommendations(cx: &App) -> Self {
+        Self::current(cx, Purpose::Recommendations)
+    }
+
+    pub fn playback(cx: &App) -> Self {
+        Self::current(cx, Purpose::Playback)
+    }
+
+    fn current(cx: &App, purpose: Purpose) -> Self {
+        Self::for_purpose(
+            purpose,
+            crate::accounts::AccountChanges::revision(cx, purpose),
+            *cx.global::<Incognito>(),
+        )
+    }
+
+    fn for_purpose(purpose: Purpose, revision: u64, mode: Incognito) -> Self {
+        if mode.is_enabled() {
+            Self::Anonymous
+        } else {
+            Self::Selected { purpose, revision }
+        }
+    }
+
+    pub fn reader(self, api: &Application) -> Result<Reader, RequestError> {
+        self.resolve(|purpose| Reader::selected(api, purpose))
+    }
+
+    fn resolve(
+        self,
+        selected: impl FnOnce(Purpose) -> Result<Reader, RequestError>,
+    ) -> Result<Reader, RequestError> {
+        match self {
+            Self::Anonymous => Ok(Reader { session: None, buvid: None }),
+            Self::Selected { purpose, .. } => selected(purpose),
+        }
+    }
+
+    pub fn cookie(self, api: &Application) -> Result<Option<HeaderValue>, RequestError> {
+        Ok(self.reader(api)?.cookie())
+    }
+
+    pub fn playback_account(
+        self,
+        api: &Application,
+    ) -> Result<app_core::accounts::PlaybackAccount, RequestError> {
+        let reader = self.reader(api)?;
+        Ok(app_core::accounts::PlaybackAccount::from_session(
+            reader.session,
+            reader.buvid,
+        ))
+    }
+
+    pub fn detail(
+        self,
+        api: &Application,
+        id: &app_core::links::VideoId,
+    ) -> Result<app_core::VideoDetail, RequestError> {
+        let account = self.playback_account(api)?;
+        api.catalog()
+            .detail_for_playback(id, account.cookie.as_ref(), account.authenticated)
+    }
+}
 
 #[derive(Clone)]
 pub struct Reader {
@@ -78,4 +153,52 @@ pub fn local_blocks(cx: &App) -> Result<BTreeMap<NonZeroU64, String>, RequestErr
         .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
         .map_err(RequestError::Retryable)?;
     Ok(blocked.into_iter().map(|entry| (entry.uid, entry.label())).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use app_core::accounts::{Account, Cookies, LoginMethod};
+    use super::*;
+
+    #[test]
+    fn incognito_never_opens_the_account_store() {
+        for mode in [Incognito::Temporary, Incognito::Persistent] {
+            for purpose in [Purpose::Recommendations, Purpose::Playback] {
+                let identity = BrowseIdentity::for_purpose(purpose, 1, mode);
+                let reader = identity.resolve(|_| unreachable!()).unwrap();
+                assert!(reader.session.is_none() && reader.cookie().is_none() && reader.buvid.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn readers_follow_the_selected_purpose_and_keep_guest_access_separate() {
+        for purpose in [Purpose::Recommendations, Purpose::Playback] {
+            let identity = BrowseIdentity::for_purpose(purpose, 1, Incognito::Off);
+            assert_ne!(identity, BrowseIdentity::for_purpose(purpose, 2, Incognito::Off));
+            let reader = identity
+                .resolve(|selected| {
+                    assert_eq!(selected, purpose);
+                    let account = Account {
+                        mid: NonZeroU64::MIN,
+                        name: String::new(),
+                        method: LoginMethod::Cookie,
+                    };
+                    let cookies = Cookies::parse("SESSDATA=example").unwrap();
+                    Ok(Reader {
+                        session: Some(Session::new(account, cookies, None)),
+                        buvid: None,
+                    })
+                })
+                .unwrap();
+            assert_eq!(reader.uid(), Some(NonZeroU64::MIN));
+            assert!(reader.cookie().unwrap().is_sensitive());
+            let guest = identity
+                .resolve(|_| Ok(Reader { session: None, buvid: Buvid::parse("guest") }))
+                .unwrap();
+            assert_eq!(guest.uid(), None);
+            assert_eq!(guest.cookie().unwrap(), "buvid3=guest");
+            assert!(identity.resolve(|_| Err(RequestError::SignIn(String::new()))).is_err());
+        }
+    }
 }

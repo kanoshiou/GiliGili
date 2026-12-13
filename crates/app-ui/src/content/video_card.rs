@@ -40,12 +40,13 @@ impl MainView {
                     return;
                 }
                 let id = id.clone();
+                let identity = ui_core::feed::BrowseIdentity::playback(cx);
                 let api = crate::application(cx);
                 cx.spawn_in(window, async move |view, cx| {
                     let result = cx
                         .background_executor()
                         .spawn(async move {
-                            let detail = api.catalog().detail(&id)?;
+                            let detail = identity.detail(&api, &id)?;
                             VideoCreator::known(detail.owner_id, &detail.owner).ok_or_else(|| {
                                 RequestError::Unavailable("无法识别该视频的 UP 主。".into())
                             })

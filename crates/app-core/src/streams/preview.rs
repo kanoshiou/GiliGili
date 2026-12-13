@@ -38,8 +38,8 @@ impl Application {
         bvid: &Bvid,
         cid: NonZeroU64,
         preview: VideoPreview,
+        account: &crate::accounts::PlaybackAccount,
     ) -> Result<Source, RequestError> {
-        let account = self.playback_account()?;
         let catalog = self.streams().stream_catalog(
             bvid,
             cid,
