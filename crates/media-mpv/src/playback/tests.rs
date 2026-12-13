@@ -5,6 +5,7 @@ use std::{
 };
 
 use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start, Update};
+use media_core::source::LocalMedia;
 
 use super::*;
 
@@ -117,6 +118,34 @@ fn video() -> tempfile::NamedTempFile {
         video.write_all(&[128; 384]).unwrap();
     }
     video
+}
+
+#[test]
+fn cached_video_with_volume_gain_starts_at_the_requested_position() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let mut options = video_options(true);
+    let position = Duration::from_secs(2);
+    options.start.position = Some(position);
+    let source = Source::Local(LocalMedia {
+        tracks: LocalTracks::Video {
+            parts: vec![(video.path().to_owned(), 8_000)],
+            audio: None,
+        },
+        volume: Some(TrackVolume {
+            measured_i: -15.,
+            measured_tp: -1.,
+            target_i: -18.,
+            target_tp: -1.,
+        }),
+    });
+    let (player, mut updates) = backend.start(source, String::new(), options, "GiliGili test").unwrap();
+    let first = next_matching(&mut updates, |update| update.frame.is_some());
+    let status = first.status.unwrap();
+    assert!(status.phase == Phase::Paused);
+    assert_eq!(status.confirmed_position, Some(position));
+    drop(player);
+    backend.wait_for_stopped_players();
 }
 
 #[test]
