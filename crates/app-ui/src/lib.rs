@@ -5,6 +5,7 @@ mod browse_nav;
 mod content;
 mod desktop;
 mod keyboard_view;
+mod shortcut_guide;
 mod live_browse;
 mod mine;
 mod navigation;
@@ -203,6 +204,7 @@ struct WindowStartup {
 }
 
 struct MainView {
+    guide: shortcut_guide::ShortcutGuide,
     focus: FocusHandle,
     grid_focus: FocusHandle,
     gallery: Option<Entity<Gallery>>,
@@ -232,7 +234,7 @@ struct MainView {
     settings: Settings,
     sidebar: Sidebar,
     appearance_observer: (AnyWindowHandle, Subscription),
-    window_events: Option<[Subscription; 5]>,
+    window_events: Option<[Subscription; 6]>,
     _shared_settings: Subscription,
     _follow_snapshot_changes: Subscription,
     _incognito: Subscription,
@@ -412,6 +414,7 @@ impl MainView {
         };
         let mut view = Self {
             focus,
+            guide: Default::default(),
             grid_focus: cx.focus_handle().tab_stop(true),
             gallery: None,
             lightbox: None,
@@ -1437,6 +1440,7 @@ impl MainView {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> R,
     ) -> R {
+        self.clear_guide(cx);
         transition.run(
             &mut (self, window, cx),
             |(view, window, cx), departure, entry| {
@@ -1644,6 +1648,7 @@ impl MainView {
             window.focus(self.page_focus(), cx);
         }
         self.window_events = Some([
+            self.observe_guide(window, cx),
             cx.on_focus_lost(window, |view, window, cx| {
                 if let Some(focus) = window.focus_lost_restore_target(cx) {
                     window.focus(&focus, cx);
@@ -1652,6 +1657,7 @@ impl MainView {
                 }
             }),
             cx.on_focus_out(&self.focus, window, |view, _, _, cx| {
+                view.clear_guide(cx);
                 view.cancel_history_swipe(cx);
             }),
             cx.observe_global_in::<preferences::changes::DataRestored>(window, |view, window, cx| {
@@ -1677,6 +1683,7 @@ impl MainView {
             cx.observe_window_activation(window, |view, window, cx| {
                 cx.notify();
                 if !window.is_window_active() {
+                    view.clear_guide(cx);
                     view.cancel_sidebar_drag(cx);
                     view.cancel_history_swipe(cx);
                     view.cancel_browse_resize();
@@ -2248,7 +2255,10 @@ impl Render for MainView {
                         return;
                     }
                     let MouseButton::Navigate(direction) = event.button else {
-                        let _ = view.update(cx, |view, cx| view.cancel_history_swipe(cx));
+                        let _ = view.update(cx, |view, cx| {
+                            view.clear_guide(cx);
+                            view.cancel_history_swipe(cx);
+                        });
                         return;
                     };
                     let direction = match direction {
@@ -2314,7 +2324,10 @@ impl Render for MainView {
                 view.cover_press.take();
                 view.stop_card_previews(Some(window), cx);
             }))
-            .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, _, cx| {
+            .capture_key_down(cx.listener(|view, _, _, cx| view.clear_guide(cx)))
+            .capture_key_up(cx.listener(Self::guide_key_up))
+            .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
+                view.guide_modifiers(event.modifiers, window, cx);
                 if event.modifiers.modified() {
                     view.cancel_history_swipe(cx);
                 }
@@ -2346,7 +2359,7 @@ impl Render for MainView {
                 view.open_command_palette(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ShortcutHelp, window, cx| {
-                view.open_shortcut_help(window, cx);
+                view.shortcut_help_action(window, cx);
             }))
             .on_action(cx.listener(|view, action: &shortcuts::CyclePlayerRegion, window, cx| {
                 view.cycle_player_region(action.0, window, cx);

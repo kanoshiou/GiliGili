@@ -178,20 +178,15 @@ impl MainView {
         }
     }
 
-    pub(crate) fn open_shortcut_help(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.has_active_dialog(cx) {
-            return;
-        }
-        let tabs = self.toolbar_tabs(cx).len();
-        let os = cx.platform_info().os;
-        let route = self.history.current();
-        let comment_replies = shortcuts::has_context(window, COMMENT_REPLIES_CONTEXT);
-        let in_player = |action| match route {
+    pub(crate) fn player_shortcut_available(&self, action: Shortcut, window: &Window, cx: &App) -> bool {
+        match self.history.current() {
             Route::Detail { view, .. } => view.read(cx).shortcut_available(action, window, cx),
             Route::Live { view, .. } => view.read(cx).shortcut_available(action, window, cx),
             _ => false,
-        };
-        let application_available = |action: Shortcut| {
+        }
+    }
+
+    pub(crate) fn application_shortcut_available(&self, action: Shortcut, cx: &Context<Self>) -> bool {
             if let Some(position) = action.primary_position() {
                 return position.destination(&self.settings.navigation).is_some();
             }
@@ -202,7 +197,17 @@ impl MainView {
                 Shortcut::RefreshPage => self.page_can_refresh(cx),
                 _ => true,
             }
-        };
+        }
+
+    pub(crate) fn open_shortcut_help(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let tabs = self.toolbar_tabs(cx).len();
+        let os = cx.platform_info().os;
+        let route = self.history.current();
+        let comment_replies = shortcuts::has_context(window, COMMENT_REPLIES_CONTEXT);
+        let in_player = |action| self.player_shortcut_available(action, window, cx);
         let fixed_available = |scope| match scope {
             FixedScope::System => false,
             FixedScope::Settings => shortcuts::has_context(window, "Settings"),
@@ -295,7 +300,7 @@ impl MainView {
         add_group(
             "应用与导航",
             application_shortcuts()
-                .filter(|(action, _, _)| application_available(*action))
+                .filter(|(action, _, _)| self.application_shortcut_available(*action, cx))
                 .map(configured)
                 .collect(),
         );

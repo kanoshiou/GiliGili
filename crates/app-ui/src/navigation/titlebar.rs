@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use ui_core::playback::PlaybackTitlePlacement;
+use ui_core::shortcuts::Shortcut;
 use ui_core::{
     actions::{FocusSettingsSearch, OpenSettings},
     navigation::{SettingsCategory, SettingsSection as Section},
@@ -26,7 +27,7 @@ use crate::{
 };
 
 use super::{TheaterView, theater};
-use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, icon_button, toolbar_tabs_menu};
+use ui_kit::ui::toolbar::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, hinted_icon_button, icon_button, toolbar_tabs_menu};
 
 pub(crate) const TOP_HEIGHT: f32 = 48.;
 const TOOLBAR_INSET: f32 = 8.;
@@ -392,7 +393,7 @@ impl MainView {
                 } else {
                     (IconName::Search, "搜索设置")
                 };
-                icon_button(id, icon, label, TOOLBAR_BUTTON)
+                hinted_icon_button(id, icon, label, self.guide.settings_search.clone().filter(|_| !expanded), cx)
                     .when_some(self.current_settings_visit(), |button, visit| {
                         button.track_focus(visit.search_trigger())
                     })
@@ -417,7 +418,7 @@ impl MainView {
                         view.open_settings(OpenSettings::Section(Section::Content), window, cx);
                     }))
             }
-            TitleBarAction::Search => icon_button(id, IconName::Search, "搜索", TOOLBAR_BUTTON)
+            TitleBarAction::Search => hinted_icon_button(id, IconName::Search, "搜索", self.guide.hints.get(Shortcut::Search), cx)
                 .tooltip_with_action("搜索", &Search, Some("Global"))
                 .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
             TitleBarAction::Refresh => {
@@ -426,7 +427,7 @@ impl MainView {
                 } else {
                     "当前页面无需刷新"
                 };
-                icon_button(
+                hinted_icon_button(
                     id,
                     if refresh.refreshed {
                         IconName::Check
@@ -434,7 +435,7 @@ impl MainView {
                         IconName::RefreshCw
                     },
                     label,
-                    TOOLBAR_BUTTON,
+                    self.guide.hints.get(Shortcut::RefreshPage).filter(|_| refresh.can_refresh && !refresh.refreshing), cx,
                 )
                 .when(refresh.can_refresh, |button| {
                     button.tooltip_with_action(label, &crate::RefreshPage, Some("Global"))
@@ -483,7 +484,7 @@ impl MainView {
         self.title_bar_spec(palette, window, cx).render(
             sidebar,
             titlebar,
-            &self.settings,
+            self,
             palette,
             window,
             cx,
@@ -646,13 +647,13 @@ impl TitleBarSpec {
         self,
         sidebar: Option<f32>,
         titlebar: bool,
-        settings: &Settings,
+        main: &MainView,
         palette: Palette,
         window: &Window,
         cx: &Context<MainView>,
     ) -> (Stateful<Div>, PlaybackTitlePlacement) {
         let Self { mut center, actions, can_back, can_forward, .. } = self;
-        let requested_scale = settings.scale();
+        let requested_scale = main.settings.scale();
         let title_search = center.is_search();
         let titlebar_controls = titlebar && cfg!(target_os = "windows");
         let viewport = f32::from(window.viewport_size().width);
@@ -816,7 +817,13 @@ impl TitleBarSpec {
                                 .gap(px(SEGMENT_INSET * scale))
                                 .rounded(px(8. * scale))
                                 .bg(palette.segmented_background())
-                                .children(tabs.into_iter().map(|tab| tab.segment(scale, palette)))
+                                .children(tabs.into_iter().enumerate().map(|(index, tab)| {
+                                    let hint = main.guide.tabs.iter().find(|(i, _)| *i == index);
+                                    tab.segment(scale, palette).when_some(hint, |tab, (_, key)| {
+                                        tab.gap(px(2. * scale)).text_size(px(12. * scale))
+                                            .child(ui::keycaps::hint_cap(key.clone(), scale * 0.9, cx))
+                                    })
+                                }))
                                 .into_any_element()
                         }),
                 )
@@ -825,7 +832,7 @@ impl TitleBarSpec {
         };
         let history_button = |id, icon, label, direction, action: &dyn Action| {
             ToolbarButton::icon(
-                icon_button(id, icon, label, TOOLBAR_BUTTON)
+                hinted_icon_button(id, icon, label, main.guide.hints.get(if direction < 0 { Shortcut::Back } else { Shortcut::Forward }), cx)
                     .tooltip_with_action(label, action, Some("Global"))
                     .disabled(if direction < 0 { !can_back } else { !can_forward })
                     .on_click(

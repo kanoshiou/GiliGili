@@ -497,6 +497,20 @@ impl MainView {
         } else {
             messages_view::count_label(destination.label(), unread)
         };
+        let position = PrimaryNavigationPosition::of(destination, &self.settings.navigation);
+        let hint = match destination {
+            Destination::Settings => self.guide.hints.get(crate::shortcuts::Shortcut::PlayerSettings),
+            Destination::Search => self.guide.hints.get(crate::shortcuts::Shortcut::Search),
+            _ => position.and_then(|position| self.guide.hints.primary(position)),
+        };
+        let (icon, trailing) = match hint {
+            Some(key) if bottom || compact_badge => (
+                div().size(icon_size).flex().items_center().justify_center()
+                    .child(ui::keycaps::hint_cap(key, scale, cx)).into_any_element(),
+                None,
+            ),
+            key => (icon, key),
+        };
         let button = nav_button(
             ("navigate", destination as usize),
             icon,
@@ -507,7 +521,7 @@ impl MainView {
             palette,
         )
         .when_some(
-            PrimaryNavigationPosition::of(destination, &self.settings.navigation),
+            position,
             |button, position| {
                 button.tooltip_with_action(
                     destination.label(),
@@ -544,6 +558,10 @@ impl MainView {
             .when(bottom, |item| item.flex_1().min_w_0().h_full())
             .when(!bottom, |item| item.w_full().flex_none())
             .child(button)
+            .children(trailing.map(|key| {
+                div().absolute().right(px(10. * scale)).top_0().h_full().flex().items_center()
+                    .child(ui::keycaps::hint_cap(key, scale, cx))
+            }))
             .children((selected && bottom).then(|| bottom_marker(scale, palette)))
             .children((unread > 0).then(|| {
                 Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale }, palette)
