@@ -10,7 +10,7 @@ mod data;
 mod desktop;
 mod details;
 mod diagnostics;
-pub use details::SettingsDetail;
+pub use details::{SettingsBreadcrumb, SettingsDetail};
 mod dynamics;
 mod feed;
 mod keywords;
@@ -133,9 +133,11 @@ impl SettingsView {
             .child(ui::scroll_area(
                 &visit.scroll,
                 div().id("settings-options").min_w_0().w_full().child(if shortcut_page {
-                    reading_column()
-                        .pb(px(INSET * scale))
-                        .child(self.shortcut_cards(palette, cx))
+                    reading_column().pb(px(INSET * scale)).child(
+                        self.shortcut_cards(palette, cx)
+                            .id(Card::ShortcutGroups.heading())
+                            .anchor_scroll(visit.anchor_for(Card::ShortcutGroups)),
+                    )
                 } else {
                     self.settings_options(visit, &query, row_width, reading_column(), palette, cx)
                 }),
@@ -215,11 +217,11 @@ impl SettingsView {
                     || card.matches_location(query)
                     || card == Card::Display && appearance::matches_display(title, query)
                     || title == messages::UNREAD_BADGES
-                        && crate::preferences::message_badge::BadgeSource::ALL
-                            .into_iter()
-                            .any(|source| {
+                        && crate::preferences::message_badge::BadgeSource::ALL.into_iter().any(
+                            |source| {
                                 source.label().contains(query) || source.short_label().contains(query)
-                            })
+                            },
+                        )
                     || content::matches(card, title, query)
                     || watching::matches_setting(card, title, query)
             } else {
@@ -656,9 +658,17 @@ impl SettingsView {
             )
             .children(cards.into_iter().map(|(card, rows)| {
                 let note = card.note().map(|text| hint(text, cx).into_any_element());
-                section(card.heading(), note, rows, cx).id(card.heading())
+                section(card.heading(), note, rows, cx)
+                    .id(card.heading())
+                    .anchor_scroll(visit.anchor_for(card))
             }))
-            .when(show_cloud, |column| column.child(self.cloud_settings(cx)))
+            .when(show_cloud, |column| {
+                column.child(
+                    self.cloud_settings(cx)
+                        .id(Card::Cloud.heading())
+                        .anchor_scroll(visit.anchor_for(Card::Cloud)),
+                )
+            })
     }
 
     fn video_favorite_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {

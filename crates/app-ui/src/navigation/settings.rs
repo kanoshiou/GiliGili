@@ -28,7 +28,13 @@ impl MainView {
             SettingsEvent::OpenDetail(detail) => {
                 self.open_subpage(Subpage::Settings(detail), window, cx)
             }
-            SettingsEvent::Back => self.travel(-1, window, cx),
+            SettingsEvent::Breadcrumb(target) => {
+                self.select_settings_section(target.section(), window, cx);
+                if let Some(visit) = self.current_settings_visit() {
+                    visit.follow_breadcrumb(target, window, cx);
+                    cx.notify();
+                }
+            }
         }
     }
 

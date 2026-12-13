@@ -1,10 +1,10 @@
 use std::time::Duration;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Context, Div, EventEmitter, ScrollHandle,
+    Animation, AnimationExt, AnyElement, Context, FontWeight, Div, EventEmitter, ScrollHandle,
     assets::IconName,
     component::{
-        Sizable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
     },
     div,
     prelude::*,
@@ -38,6 +38,21 @@ pub enum SettingsDetail {
     Sponsor,
     Interaction,
     Shortcuts(crate::shortcuts::Group),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SettingsBreadcrumb {
+    Category(Section),
+    Group(SettingsDetail),
+}
+
+impl SettingsBreadcrumb {
+    pub fn section(self) -> Section {
+        match self {
+            Self::Category(section) => section,
+            Self::Group(detail) => detail.section(),
+        }
+    }
 }
 
 impl SettingsDetail {
@@ -104,15 +119,38 @@ impl SettingsDetail {
         [parent.section().category().label(), parent.heading(), self.title()]
     }
 
-    fn canvas(
+    fn canvas<V: EventEmitter<SettingsEvent> + 'static>(
         self,
         scale: f32,
         scroll: &ScrollHandle,
         body: impl IntoElement,
-        back: Button,
-        cx: &App,
+        cx: &Context<V>,
     ) -> AnyElement {
         let [category, group, title] = self.breadcrumb();
+        let link = |id: &'static str, label: &'static str, target: SettingsBreadcrumb| {
+            Button::new(id)
+                .small()
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .hover_foreground(cx.theme().ring)
+                        .active(cx.theme().ring.alpha(0.1)),
+                )
+                .px_1()
+                .min_w_0()
+                .accessibility_label(label)
+                .when(matches!(target, SettingsBreadcrumb::Category(_)), |button| {
+                    button.icon(IconName::ChevronLeft)
+                })
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(label)
+                        .debug_selector(move || id.to_owned()),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::Breadcrumb(target))))
+        };
         let bar = reading_column(scale).flex_none().mb(SECTION_GAP).child(
             div()
                 .flex()
@@ -121,22 +159,20 @@ impl SettingsDetail {
                 .pb_2()
                 .border_b_1()
                 .border_color(ui::settings::control_border(cx))
-                .child(back.ghost().small().icon(IconName::ChevronLeft).label(category))
+                .child(link(
+                    "breadcrumb-category",
+                    category,
+                    SettingsBreadcrumb::Category(self.section()),
+                ))
                 .child(hint("/", cx))
-                .when(!matches!(self, Self::Engine | Self::Interaction | Self::Sponsor), |bar| {
-                    bar.child(
-                        hint(group, cx)
-                            .min_w_0()
-                            .truncate()
-                            .debug_selector(|| "breadcrumb-group".into()),
-                    )
-                    .child(hint("/", cx))
-                })
+                .child(link("breadcrumb-group", group, SettingsBreadcrumb::Group(self)))
+                .child(hint("/", cx))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child(title)
                         .debug_selector(|| "breadcrumb-title".into()),
                 ),
@@ -223,14 +259,7 @@ impl SettingsView {
                     .map(|error| hint(error.clone(), cx).text_color(rgb(palette.danger.ink))),
             )
             .child(content);
-        detail.canvas(
-            self.settings.scale(),
-            &visit.detail_scroll,
-            body,
-            Button::new("settings-parent")
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Back))),
-            cx,
-        )
+        detail.canvas(self.settings.scale(), &visit.detail_scroll, body, cx)
     }
 }
 
@@ -275,7 +304,82 @@ mod tests {
         }
     }
 
+    struct NavigationPage(std::rc::Rc<SettingsVisit>);
+    impl EventEmitter<SettingsEvent> for NavigationPage {}
+    impl Render for NavigationPage {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let visit = &self.0;
+            let page = div().flex().flex_col().w(px(600.)).h(px(300.));
+            if let Some(detail) = visit.detail.get() {
+                return page.child(detail.canvas(1., &visit.detail_scroll, div(), cx));
+            }
+            page.child(ui::scroll_area(
+                &visit.scroll,
+                div().id("options").child(
+                    div().child(div().h(px(400.))).child(
+                        div()
+                            .id("filters")
+                            .h(px(500.))
+                            .anchor_scroll(visit.anchor_for(Card::Filters)),
+                    ),
+                ),
+            ))
+        }
+    }
+
+    #[test]
+    fn breadcrumb_clicks_return_to_the_group_or_the_top() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true)
+        });
+        let mut owner = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let page = cx.new(|cx| {
+                NavigationPage(SettingsVisit::new(Section::Content, ScrollHandle::new(), window, cx))
+            });
+            owner = Some(page.clone());
+            cx.subscribe_in(&page, window, move |_, sender, event: &SettingsEvent, window, cx| {
+                if let SettingsEvent::Breadcrumb(target) = event {
+                    sender.update(cx, |page, cx| {
+                        page.0.detail.set(None);
+                        page.0.follow_breadcrumb(*target, window, cx);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            Root::new(page, window, cx)
+        });
+        let page = owner.unwrap();
+        for (selector, offset) in [("breadcrumb-group", -400.), ("breadcrumb-category", 0.)] {
+            cx.update(|_, cx| {
+                page.update(cx, |page, cx| {
+                    page.0.detail.set(Some(SettingsDetail::Filter(Filter::Video)));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let title = cx.debug_bounds("breadcrumb-title").unwrap().center();
+            cx.simulate_click(title, gpui_kit::Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|_, cx| assert!(page.read(cx).0.detail.get().is_some()));
+            let point = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_click(point, gpui_kit::Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let visit = &page.read(cx).0;
+                assert!(visit.detail.get().is_none());
+                assert_eq!(visit.scroll.offset().y, px(offset));
+            });
+        }
+    }
+
     struct PrivacyPage(ScrollHandle);
+    impl EventEmitter<SettingsEvent> for PrivacyPage {}
     impl Render for PrivacyPage {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let form = PrivacyForm::new(
@@ -290,13 +394,7 @@ mod tests {
                 .w(px(780.))
                 .h(px(380.))
                 .debug_selector(|| "viewport".into())
-                .child(SettingsDetail::Privacy.canvas(
-                    1.,
-                    &self.0,
-                    body,
-                    Button::new("back").child(div().size_1().debug_selector(|| "back".into())),
-                    cx,
-                ))
+                .child(SettingsDetail::Privacy.canvas(1., &self.0, body, cx))
         }
     }
 
@@ -310,7 +408,7 @@ mod tests {
         let page = app.update(|cx| cx.new(|_| PrivacyPage(ScrollHandle::new())));
         let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
         cx.run_until_parked();
-        let back = cx.debug_bounds("back").unwrap();
+        let back = cx.debug_bounds("breadcrumb-category").unwrap();
         let group = cx.debug_bounds("breadcrumb-group").unwrap();
         let title = cx.debug_bounds("breadcrumb-title").unwrap();
         assert!(back.right() < group.left() && group.right() < title.left());
@@ -323,7 +421,7 @@ mod tests {
         });
         cx.run_until_parked();
         let last = cx.debug_bounds(PrivacyKey::LessonVideo.label()).unwrap();
-        assert_eq!(cx.debug_bounds("back").unwrap(), back);
+        assert_eq!(cx.debug_bounds("breadcrumb-category").unwrap(), back);
         assert!(last.origin.y > back.bottom() && last.bottom() <= viewport.bottom());
         cx.update(|_, cx| assert!(page.read(cx).0.offset().y < px(0.)));
     }

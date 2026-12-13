@@ -1,9 +1,12 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use app_core::feed::Source;
 use gpui_kit::{
     App, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
-    ScrollHandle, Subscription, Window,
+    ScrollAnchor, ScrollHandle, Subscription, Window,
     base::input::{InputEvent, InputState},
     div,
     prelude::*,
@@ -33,7 +36,7 @@ pub enum SettingsEvent {
     SetIncognito(Incognito),
     ChooseRecommendationSource(Option<Source>),
     OpenDetail(crate::SettingsDetail),
-    Back,
+    Breadcrumb(crate::SettingsBreadcrumb),
 }
 
 type SaveSettings = dyn Fn(Settings, &mut Window, &mut App) -> Result<Settings, String>;
@@ -61,6 +64,7 @@ pub struct SettingsVisit {
     pub(crate) input: Entity<InputState>,
     pub(crate) playback: Entity<PlaybackPanel>,
     pub(crate) scroll: ScrollHandle,
+    group_anchor: RefCell<Option<(crate::Card, ScrollAnchor)>>,
     _input_events: Subscription,
 }
 
@@ -90,8 +94,32 @@ impl SettingsVisit {
             input,
             playback: cx.new(|_| PlaybackPanel::default()),
             scroll,
+            group_anchor: RefCell::default(),
             _input_events: input_events,
         })
+    }
+
+    pub fn follow_breadcrumb(
+        &self,
+        target: crate::SettingsBreadcrumb,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.reset_search(window, cx);
+        if let crate::SettingsBreadcrumb::Group(detail) = target {
+            let anchor = ScrollAnchor::for_handle(self.scroll.clone());
+            anchor.scroll_to(window, cx);
+            self.group_anchor.replace(Some((detail.parent(), anchor)));
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+
+    pub(super) fn anchor_for(&self, card: crate::Card) -> Option<ScrollAnchor> {
+        self.group_anchor
+            .borrow()
+            .as_ref()
+            .filter(|(target, _)| *target == card)
+            .map(|(_, anchor)| anchor.clone())
     }
 
     pub fn search_text(&self, cx: &App) -> String {
@@ -104,6 +132,7 @@ impl SettingsVisit {
     }
 
     pub fn reset_search(&self, window: &mut Window, cx: &mut App) {
+        self.group_anchor.take();
         self.search_open.set(false);
         if !self.input.read(cx).value().is_empty() {
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
