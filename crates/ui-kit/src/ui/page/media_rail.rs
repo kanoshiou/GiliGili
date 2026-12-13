@@ -17,6 +17,7 @@ pub struct MediaRail<'a> {
     scroll: &'a ScrollHandle,
     count: usize,
     scale: f32,
+    reserve_overflow: bool,
 }
 
 impl<'a> MediaRail<'a> {
@@ -27,15 +28,59 @@ impl<'a> MediaRail<'a> {
     }
 
     fn from_grid(grid: CardGrid, scale: f32, scroll: &'a ScrollHandle, count: usize) -> Self {
-        Self { grid, scroll, count, scale }
+        Self {
+            grid,
+            scroll,
+            count,
+            scale,
+            reserve_overflow: false,
+        }
+    }
+
+    pub fn preview(width: f32, settings: &Settings, scroll: &'a ScrollHandle, count: usize) -> Self {
+        Self {
+            reserve_overflow: true,
+            ..Self::new(width, settings, scroll, count)
+        }
     }
 
     pub fn width(&self) -> f32 {
-        if self.count <= usize::from(self.grid.columns) {
+        if !self.reserve_overflow && self.count <= usize::from(self.grid.columns) {
             return self.grid.width;
         }
         let columns = f32::from(self.grid.columns);
         ((self.grid.width * columns - self.grid.gap) / (columns + 0.18)).max(1.)
+    }
+
+    fn height(&self) -> gpui_kit::Pixels {
+        px(self.width() * 9. / 16. + 48. * self.scale)
+    }
+
+    pub fn placeholder(&self, cx: &gpui_kit::App) -> Div {
+        use gpui_kit::component::ActiveTheme;
+        let fill = cx.theme().skeleton;
+        div()
+            .w_full()
+            .h(self.height())
+            .flex_none()
+            .flex()
+            .gap_x(px(self.grid.gap))
+            .overflow_hidden()
+            .children((0..=self.grid.columns).map(|_| {
+                div()
+                    .flex_none()
+                    .w(px(self.width()))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        crate::ui::cover_surface(crate::ui::COVER_RADIUS, cx)
+                            .h(px(self.width() * 9. / 16.))
+                            .flex_none(),
+                    )
+                    .child(div().w_4_5().h_3().rounded_sm().bg(fill))
+                    .child(div().w_2_5().h_2().rounded_sm().bg(fill))
+            }))
     }
 
     pub fn gap(&self) -> f32 {
@@ -60,7 +105,7 @@ impl<'a> MediaRail<'a> {
     ) -> Stateful<Div> {
         let width = self.width();
         let grid = CardGrid { width, ..self.grid };
-        let height = px(width * 9. / 16. + 48. * self.scale);
+        let height = self.height();
         self.row()
             .child(grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
                 item(view, index, width, cx)
@@ -141,6 +186,82 @@ pub fn media_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_keeps_card_width_and_following_section_position_while_loading() {
+        use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root};
+
+        #[derive(Default)]
+        struct View {
+            scroll: ScrollHandle,
+            next: ScrollHandle,
+            count: usize,
+            width: f32,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let rail =
+                    MediaRail::preview(self.width, &Settings::default(), &self.scroll, self.count);
+                let heading = rail.heading("继续观看", div(), Button::new("more").label("查看全部"));
+                let row = if self.count == 0 {
+                    rail.placeholder(cx).into_any_element()
+                } else {
+                    rail.items(cx, |_, index, width, _| {
+                        Some(
+                            media_card(
+                                ("item", index),
+                                "视频",
+                                "作者".into(),
+                                div(),
+                                width,
+                                super::super::Palette::LIGHT,
+                            )
+                            .into_any_element(),
+                        )
+                    })
+                    .into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(self.width))
+                    .gap_1()
+                    .child(heading)
+                    .child(row)
+                    .child(div().id("next-section").h_2().track_scroll(&self.next))
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let mut entity = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let view = cx.new(|_| View { width: 650., ..View::default() });
+            entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let entity = entity.unwrap();
+        for width in [340., 650., 1574.] {
+            let mut baseline = None;
+            for count in [0, 1, 3, MediaRail::LIMIT] {
+                cx.update(|_, cx| {
+                    entity.update(cx, |view, cx| {
+                        view.width = width;
+                        view.count = count;
+                        cx.notify();
+                    })
+                });
+                cx.run_until_parked();
+                cx.update(|_, cx| {
+                    let view = entity.read(cx);
+                    let top = view.next.bounds().top();
+                    assert!(top > px(100.));
+                    let rail = MediaRail::preview(width, &Settings::default(), &view.scroll, count);
+                    let layout = (top, rail.width());
+                    assert_eq!(*baseline.get_or_insert(layout), layout, "width {width}, count {count}");
+                });
+            }
+        }
+    }
 
     #[test]
     fn rail_builds_visible_cards_and_one_neighbor_on_each_side() {

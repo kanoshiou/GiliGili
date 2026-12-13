@@ -360,11 +360,12 @@ impl LibraryView {
         };
         let items = self.entries().map_or(&[][..], |entries| &entries.items[..]);
         let settings = &cx.global::<CurrentSettings>().0;
-        let rail = MediaRail::new(self.width, settings, &self.scroll, items.len());
-        let actions = div().when(!history && !items.is_empty(), |actions| {
+        let loading = matches!(self.contents, Read::Idle | Read::Loading { .. });
+        let rail = MediaRail::preview(self.width, settings, &self.scroll, items.len());
+        let actions = div().when(!history && (loading || !items.is_empty()), |actions| {
             actions.child(list_playback_button(
                 "watch-later-playback",
-                !self.actions.working(),
+                !loading && !self.actions.working(),
                 "播放全部稍后再看",
                 self.palette,
                 cx,
@@ -394,7 +395,7 @@ impl LibraryView {
             );
         if items.is_empty() {
             let message = match &self.contents {
-                Read::Idle | Read::Loading { .. } => "正在加载…",
+                Read::Idle | Read::Loading { .. } => return section.child(rail.placeholder(cx)),
                 Read::Failed(error) if error.needs_sign_in() => "登录后查看",
                 Read::Failed(_) => "暂时无法加载",
                 Read::Ready(Contents::Guest) => "登录后查看",
