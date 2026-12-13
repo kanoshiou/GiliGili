@@ -14,7 +14,7 @@ use gpui_kit::{WindowAppearance, component::ThemeMode};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
-    navigation::{Destination, HomeTab, Library, MineTab},
+    navigation::{Destination, HomeTab, MineTab},
     shortcuts::ShortcutBindings,
 };
 use platform::desktop::WindowPrefs;
@@ -157,7 +157,7 @@ impl Default for NavigationPrefs {
             destinations: Placement::defaults(&Destination::ALL),
             home_views: Placement::defaults(&HomeTab::ALL),
             startup: Destination::Home,
-            mine_start: MineTab::Library(Library::History),
+            mine_start: MineTab::Media,
         }
     }
 }
@@ -948,15 +948,22 @@ mod tests {
         use super::MineTab;
         assert_eq!(
             MineTab::all().map(MineTab::label).collect::<Vec<_>>(),
-            ["主页", "观看记录", "稍后再看", "收藏", "订阅", "离线"]
+            ["媒体库", "收藏", "空间"]
         );
-        for tab in MineTab::all().chain([MineTab::Connections, MineTab::Blacklist]) {
+        use crate::navigation::Library;
+        assert_eq!(NavigationPrefs::default().mine_start, MineTab::Media);
+        for tab in MineTab::all()
+            .chain([MineTab::Connections, MineTab::Blacklist])
+            .chain(Library::ALL.map(MineTab::Library))
+        {
             let prefs: NavigationPrefs =
                 serde_json::from_value(serde_json::json!({"mine_start": tab})).unwrap();
-            let expected = if MineTab::all().any(|item| item == tab) {
-                tab
-            } else {
-                MineTab::Profile
+            let expected = match tab {
+                MineTab::Library(Library::Favorites | Library::Subscriptions) => {
+                    MineTab::Library(Library::Favorites)
+                }
+                MineTab::Profile | MineTab::Connections | MineTab::Blacklist => MineTab::Profile,
+                _ => MineTab::Media,
             };
             assert_eq!(prefs.mine_start, expected);
         }

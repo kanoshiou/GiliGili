@@ -14,8 +14,7 @@ use ui_library::{
 
 use crate::{
     MainView, PageContent,
-    mine::MineSubpage,
-    navigation::{Route, Subpage},
+    navigation::{Library, MineTab, Page, Route},
 };
 
 impl MainView {
@@ -100,9 +99,6 @@ impl MainView {
                         );
                     }
                     FavoritesEvent::Show(location) => view.open_favorites(location.clone(), window, cx),
-                    FavoritesEvent::SelectTab(tab) => {
-                        view.open_subpage(Subpage::Mine(MineSubpage::Favorites(*tab)), window, cx);
-                    }
                     FavoritesEvent::Playlist(playback) => {
                         view.open_list_playback(playback, window, cx);
                     }
@@ -130,11 +126,32 @@ impl MainView {
     ) -> PageContent {
         let history = visit.is_history();
         let library = cx.new(|cx| LibraryView::restore(visit, window, cx));
-        let events = cx.subscribe_in(&library, window, move |view, library, event, window, cx| {
-            if !matches!(view.current_page().map(|page| &page.content), Some(PageContent::Library { view: current, .. }) if current == library) {
-                return;
+        let events = Self::subscribe_library(&library, history, window, cx);
+        PageContent::Library { view: library, _events: events }
+    }
+
+    pub(super) fn subscribe_library(
+        library: &Entity<LibraryView>,
+        history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(library, window, move |view, library, event, window, cx| {
+            match view.current_page().map(|page| &page.content) {
+                Some(PageContent::Library { view: current, .. }) if current == library => {}
+                Some(PageContent::Media(media))
+                    if &media.history == library || &media.later == library => {}
+                _ => return,
             }
             match event {
+                LibraryEvent::ViewAll => {
+                    let list = if history {
+                        Library::History
+                    } else {
+                        Library::WatchLater
+                    };
+                    view.open_page(Page::Mine(MineTab::Library(list)), window, cx);
+                }
                 LibraryEvent::WatchSync(enabled) => {
                     if cx.global::<Incognito>().is_enabled() {
                         return;
@@ -147,7 +164,15 @@ impl MainView {
                 }
                 LibraryEvent::Open { target, progress, play_now } => match target {
                     LinkTarget::Video(link) => {
-                        view.open_detail(link.clone(), None, None, None, history || *play_now, window, cx);
+                        view.open_detail(
+                            link.clone(),
+                            None,
+                            None,
+                            None,
+                            history || *play_now,
+                            window,
+                            cx,
+                        );
                     }
                     LinkTarget::VideoComment(link, anchor) => {
                         view.open_detail(link.clone(), None, None, Some(*anchor), *play_now, window, cx);
@@ -157,7 +182,8 @@ impl MainView {
                             target,
                             LinkPlayback {
                                 play_now: *play_now,
-                                history_start: history.then(|| progress.map_or(Duration::ZERO, Progress::start)),
+                                history_start: history
+                                    .then(|| progress.map_or(Duration::ZERO, Progress::start)),
                             },
                             window,
                             cx,
@@ -165,7 +191,6 @@ impl MainView {
                     }
                 },
             }
-        });
-        PageContent::Library { view: library, _events: events }
+        })
     }
 }

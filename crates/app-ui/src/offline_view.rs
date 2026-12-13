@@ -279,6 +279,127 @@ impl MainView {
         }
     }
 
+    pub(super) fn offline_preview(
+        &self,
+        scroll: &ScrollHandle,
+        width: f32,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let downloads = downloads::global(cx);
+        let queue = downloads.read(cx);
+        let entries = queue.entries();
+        let items = entries
+            .unwrap_or_default()
+            .iter()
+            .filter(|entry| OfflineTab::Cached.includes(entry))
+            .take(page::MediaRail::LIMIT)
+            .collect::<Vec<_>>();
+        let rail = page::MediaRail::new(width, &self.settings, scroll, items.len());
+        let more = Button::new("manage-downloads").label("下载管理").on_click(cx.listener(
+            |view, _, window, cx| {
+                view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx)
+            },
+        ));
+        let section = div()
+            .id("offline-preview")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(rail.heading("离线缓存", div(), more));
+        if items.is_empty() {
+            return section.child(ui::caption(palette).text_sm().py_2().child(match entries {
+                Ok(_) => "暂无已缓存媒体",
+                Err(_) if queue.opening() => "正在读取离线缓存…",
+                Err(_) => "无法读取离线缓存，请在下载管理中查看详情。",
+            }));
+        }
+        let app = crate::application(cx);
+        let scale = self.settings.scale();
+        let compact = items.len() <= 2 && width / scale >= 640.;
+        let card_width = (width - rail.gap()) / 2.;
+        section.child(rail.row().children(items.into_iter().enumerate().map(|(index, entry)| {
+            let key = entry.key();
+            let (duration, progress) = cache_progress(entry);
+            let cover = page::thumbnail(
+                cache_cover(app.offline().cover(entry), ObjectFit::Cover),
+                Some(duration),
+                progress,
+                palette,
+            );
+            let available =
+                matches!(queue.media_availability(&key), Some(MediaAvailability::Available { .. }));
+            let subtitle = if available {
+                page::progress_label(progress).unwrap_or_else(|| "已缓存".into())
+            } else if queue.checking_media() {
+                "正在检查文件…".into()
+            } else {
+                "文件不可用".into()
+            };
+            let title = episode_title(entry);
+            let card = if compact {
+                let metrics = ui::MediaRow::new(card_width / scale, scale);
+                div()
+                    .id(("offline", index))
+                    .w(px(card_width))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .rounded_md()
+                    .bg(palette.surface_fill())
+                    .p_2()
+                    .child(metrics.thumbnail(cover))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(palette.title_weight())
+                                    .line_clamp(2)
+                                    .child(title.to_owned()),
+                            )
+                            .child(ui::caption(palette).text_xs().child(subtitle)),
+                    )
+            } else {
+                page::media_card(("offline", index), title, subtitle, cover, rail.width(), palette)
+            };
+            card.when(available, |card| {
+                card.role(Role::Link)
+                    .aria_label(title.to_owned())
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |card| card.text_color(rgb(palette.accent)))
+                    .focus_visible(move |card| card.bg(palette.hover_fill()))
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let queue = downloads::global(cx);
+                        let queue = queue.read(cx);
+                        let Some(entry) = queue.get(&key) else { return };
+                        let group = group_key(entry);
+                        let mut episodes = queue
+                            .entries()
+                            .unwrap_or_default()
+                            .iter()
+                            .filter(|item| {
+                                OfflineTab::Cached.includes(item)
+                                    && item.options.kind() == key.kind
+                                    && group_key(item) == group
+                            })
+                            .collect::<Vec<_>>();
+                        episodes.sort_by_key(|entry| episode_order(entry));
+                        let playlist = episodes.into_iter().map(Entry::key).collect();
+                        view.open_cached(key.clone(), playlist, window, cx);
+                    }))
+            })
+        })))
+    }
+
     pub fn offline_page(
         &self,
         scroll: &ScrollHandle,
@@ -602,13 +723,7 @@ impl MainView {
             Some(MediaAvailability::ReadError(_)) => (Some("无法读取缓存文件"), None),
             None => (Some("正在检查文件…"), None),
         };
-        let duration = Duration::from_millis(entry.episode.duration_ms);
-        let position = Duration::from_millis(entry.position_ms);
-        let progress = if !duration.is_zero() && position >= duration {
-            Some(Progress::Completed)
-        } else {
-            Some(Progress::Elapsed(position))
-        };
+        let (duration, progress) = cache_progress(entry);
         let subtitle = [
             (key.kind == Kind::Audio).then_some("音频".to_owned()),
             status.map(str::to_owned),
@@ -983,6 +1098,17 @@ fn group_title(entry: &Entry) -> &str {
         .group
         .as_ref()
         .map_or(&entry.episode.video_title, |group| group.title.as_str())
+}
+
+fn cache_progress(entry: &Entry) -> (Duration, Option<Progress>) {
+    let duration = Duration::from_millis(entry.episode.duration_ms);
+    let position = Duration::from_millis(entry.position_ms);
+    let progress = if !duration.is_zero() && position >= duration {
+        Some(Progress::Completed)
+    } else {
+        Some(Progress::Elapsed(position))
+    };
+    (duration, progress)
 }
 
 fn episode_title(entry: &Entry) -> &str {

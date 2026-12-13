@@ -351,6 +351,96 @@ impl LibraryView {
             .into_any_element()
     }
 
+    fn preview_section(&self, cx: &Context<Self>) -> Div {
+        let history = matches!(self.list, LibraryList::History);
+        let title = if history {
+            "继续观看"
+        } else {
+            self.list.label()
+        };
+        let items = self.entries().map_or(&[][..], |entries| &entries.items[..]);
+        let items = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| self.list.preview_item(item))
+            .take(MediaRail::LIMIT)
+            .collect::<Vec<_>>();
+        let settings = &cx.global::<CurrentSettings>().0;
+        let rail = MediaRail::new(self.width, settings, &self.scroll, items.len());
+        let actions = div().when(!history && !items.is_empty(), |actions| {
+            actions.child(list_playback_button(
+                "watch-later-playback",
+                !self.actions.working(),
+                "播放全部稍后再看",
+                self.palette,
+                cx,
+                Self::play_list,
+            ))
+        });
+        let more = Button::new("view-all")
+            .label("查看全部")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::ViewAll)));
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .min_w_0()
+            .child(rail.heading(title, actions, more))
+            .children(
+                self.actions
+                    .notice
+                    .as_ref()
+                    .map(|notice| ui::caption(self.palette).child(notice.clone())),
+            );
+        if items.is_empty() {
+            let message = match &self.contents {
+                Read::Idle | Read::Loading { .. } => "正在加载…",
+                Read::Failed(error) if error.needs_sign_in() => "登录后查看",
+                Read::Failed(_) => "暂时无法加载",
+                Read::Ready(Contents::Guest) => "登录后查看",
+                Read::Ready(_) if history => "暂无未看完的视频",
+                Read::Ready(_) => "暂无稍后再看",
+            };
+            return section.child(ui::caption(self.palette).text_sm().py_2().child(message).when(
+                matches!(self.contents, Read::Failed(_)),
+                |row| {
+                    row.child(
+                        Button::new("retry")
+                            .small()
+                            .ghost()
+                            .label("重试")
+                            .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                    )
+                },
+            ));
+        }
+        section.child(rail.row().children(items.into_iter().map(|(index, item)| {
+            let cover = thumbnail(
+                ui::cover(item.cover.as_ref(), ObjectFit::Cover),
+                item.duration,
+                item.progress,
+                self.palette,
+            );
+            let subtitle = [
+                Some(item.subtitle.clone()).filter(|s| !s.is_empty()),
+                progress_label(item.progress),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let content = ui::page::media_card(
+                ("preview", index),
+                &item.title,
+                subtitle,
+                cover,
+                rail.width(),
+                self.palette,
+            );
+            self.entry_link(content, item, cx)
+        })))
+    }
+
     fn body(&self, width: f32, cx: &Context<Self>) -> Div {
         let icon = match self.list {
             LibraryList::History => IconName::ListVideo,
@@ -694,6 +784,9 @@ fn menu_item(
 
 impl Render for LibraryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.preview {
+            return self.preview_section(cx);
+        }
         let busy = self.actions.working();
         if matches!(self.list, LibraryList::History)
             && let Read::Ready(Contents::Entries(entries)) = &mut self.contents
@@ -793,6 +886,34 @@ impl Render for LibraryView {
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn continue_watching_requires_a_target_and_unfinished_progress() {
+        use app_core::{links::LinkTarget, list::Progress};
+        use std::time::Duration;
+        let mut item = ListItem {
+            title: String::new(),
+            subtitle: String::new(),
+            owner_id: None,
+            cover: None,
+            target: LinkTarget::parse("https://www.bilibili.com/video/av123"),
+            key: None,
+            progress: None,
+            duration: Some(Duration::from_secs(90)),
+            viewed_at: None,
+            queueable: true,
+        };
+        assert!(!LibraryList::History.preview_item(&item));
+        assert!(LibraryList::WatchLater.preview_item(&item));
+        item.progress = Some(Progress::Completed);
+        assert!(!LibraryList::History.preview_item(&item));
+        for seconds in [0, 1, 89, 90, 100] {
+            item.progress = Some(Progress::Elapsed(Duration::from_secs(seconds)));
+            assert_eq!(LibraryList::History.preview_item(&item), (1..90).contains(&seconds));
+        }
+        item.target = None;
+        assert!(!LibraryList::WatchLater.preview_item(&item));
+    }
 
     #[test]
     fn history_groups_append_once_and_update_at_midnight() {

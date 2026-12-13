@@ -1,5 +1,10 @@
+mod directory;
+mod paging;
 mod render;
 mod reorder;
+
+use directory::{CollapsedGroups, Directory};
+use paging::{Append, Page, Resources};
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -13,9 +18,9 @@ use app_core::{
     Application, RequestError, VideoCard,
     accounts::Purpose,
     favorites::{
-        FavoriteCategory, FavoriteEntryPage, FavoriteOrder, FavoritePage, FavoriteResource,
-        FavoriteScope, Folder, FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE,
-        ResourceId, SubscriptionId, SubscriptionPage, Transfer,
+        FavoriteCategory, FavoriteOrder, FavoritePage, FavoriteResource, FavoriteScope, Folder,
+        FolderChange, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE, ResourceId, SubscriptionId,
+        Transfer,
     },
     links::{LinkTarget, VideoId, VideoLink},
     list::ListAction,
@@ -45,7 +50,6 @@ const SEARCH_DELAY: Duration = Duration::from_millis(300);
 #[derive(Clone)]
 pub enum Location {
     Favorites,
-    Subscriptions,
     Detail {
         id: SubscriptionId,
         title: String,
@@ -68,11 +72,11 @@ pub struct FavoritesVisit {
 
 #[derive(Clone)]
 struct FavoriteOptions {
+    directory: Option<CollapsedGroups>,
     tab: FavoritesTab,
     follow: FollowStatus,
     notes: NoteKind,
-    page: u64,
-    last_page: Option<u64>,
+    scope: SearchScope,
     reverse: bool,
     order: FavoriteOrder,
     keyword: String,
@@ -92,14 +96,13 @@ pub enum FavoritesEvent {
     Open(LinkTarget),
     Video { link: VideoLink, card: VideoCard, play_now: bool },
     Show(Location),
-    SelectTab(FavoritesTab),
     Playlist(ui_core::playback::ListPlayback),
     SignIn,
     CloseFolder,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum FavoritesTab {
+enum FavoritesTab {
     #[default]
     Videos,
     Anime,
@@ -146,20 +149,10 @@ impl FavoritesTab {
     }
 }
 
-struct Resources {
-    items: Vec<FavoriteResource>,
-    server_page: u64,
-    has_more: bool,
-}
-
-impl Resources {
-    fn empty(page: u64) -> Self {
-        Self {
-            items: Vec::new(),
-            server_page: page,
-            has_more: false,
-        }
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchScope {
+    Current,
+    All,
 }
 
 #[derive(Default)]
@@ -168,28 +161,10 @@ struct CollectionDetails {
     subscribed: Option<bool>,
 }
 
-enum Page {
-    Guest,
-    Resources(Resources),
-    Entries(FavoriteEntryPage),
-    Subscriptions(SubscriptionPage),
-}
-
-impl Page {
-    fn has_more(&self) -> bool {
-        match self {
-            Self::Guest => false,
-            Self::Resources(page) => page.has_more,
-            Self::Entries(page) => page.has_more,
-            Self::Subscriptions(page) => page.has_more,
-        }
-    }
-}
-
 #[derive(Clone, PartialEq, Eq)]
 enum Source {
     Favorites(FavoriteScope, String, FavoriteOrder),
-    SubscribedSeason(NonZeroU64),
+    SubscribedSeason(NonZeroU64, String),
     MemberSeason { owner: NonZeroU64, id: NonZeroU64 },
 }
 
@@ -204,7 +179,7 @@ impl Source {
             Self::Favorites(scope, keyword, order) => {
                 api.favorites().favorite_page(*scope, keyword, *order, page, cookie)
             }
-            Self::SubscribedSeason(id) => api.favorites().subscribed_season_page(*id, page, cookie),
+            Self::SubscribedSeason(id, _) => api.favorites().subscribed_season_page(*id, page, cookie),
             Self::MemberSeason { owner, id } => api.space_client()?.favorite_season(*owner, *id, page),
         }
     }
@@ -214,34 +189,12 @@ impl Source {
             || matches!(self, Self::Favorites(_, keyword, _) if !keyword.is_empty())
     }
 
-    fn fetch_display(
-        &self,
-        api: &Application,
-        page: u64,
-        reverse: bool,
-        last_page: Option<u64>,
-        cookie: Option<&HeaderValue>,
-    ) -> Result<(FavoritePage, u64, u64), RequestError> {
-        if !reverse {
-            return Ok((self.fetch(api, page, cookie)?.page(page), page, 1));
+    fn filter_season(&self, items: &mut Vec<FavoriteResource>) {
+        if let Self::SubscribedSeason(_, term) = self
+            && !term.is_empty()
+        {
+            items.retain(|item| item.title.to_lowercase().contains(term));
         }
-        let fetch = |page| self.fetch(api, page, cookie);
-        let (last, end) = match last_page {
-            Some(last) => (last, None),
-            None => {
-                let (last, result) = self.fetch_end(fetch)?;
-                (last, Some(result))
-            }
-        };
-        let server = last.saturating_sub(page).saturating_add(1);
-        let mut result = match end {
-            Some(result) if server == last || result.complete() => result,
-            _ => fetch(server)?,
-        }
-        .page(server);
-        result.items.reverse();
-        result.has_more = server > 1;
-        Ok((result, server, last))
     }
 
     fn fetch_end(
@@ -309,6 +262,7 @@ impl Source {
             let end = result.complete() || !result.has_more;
             items.extend(result.items);
             if end {
+                self.filter_season(&mut items);
                 return Ok(items);
             }
         }
@@ -378,12 +332,13 @@ impl Confirmation {
 }
 
 pub struct FavoritesView {
+    directory: Option<Directory>,
+    reset_input: bool,
     location: Location,
     tab: FavoritesTab,
     follow: FollowStatus,
     notes: NoteKind,
-    page: u64,
-    last_page: Option<u64>,
+    scope: SearchScope,
     reverse: bool,
     order: FavoriteOrder,
     keyword: String,
@@ -394,7 +349,7 @@ pub struct FavoritesView {
     folder_refresh: Option<Task<()>>,
     details: CollectionDetails,
     layout: MediaLayout,
-    batch_selection: Option<HashMap<ResourceId, (u64, usize)>>,
+    batch_selection: Option<HashMap<ResourceId, usize>>,
     selected_notes: BTreeSet<NonZeroU64>,
     uid: Option<NonZeroU64>,
     revision: u64,
@@ -411,16 +366,17 @@ impl EventEmitter<FavoritesEvent> for FavoritesView {}
 
 impl FavoritesView {
     pub fn new(location: Location, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let directory = matches!(location, Location::Favorites).then(CollapsedGroups::default);
         let reverse = matches!(location, Location::Detail { id: SubscriptionId::Season(_), .. });
         Self::restore(
             FavoritesVisit {
                 location,
                 options: FavoriteOptions {
+                    directory,
                     tab: FavoritesTab::default(),
                     follow: FollowStatus::Watching,
                     notes: NoteKind::Private,
-                    page: 1,
-                    last_page: None,
+                    scope: SearchScope::Current,
                     reverse,
                     order: FavoriteOrder::Added,
                     keyword: String::new(),
@@ -435,14 +391,25 @@ impl FavoritesView {
     }
 
     pub fn restore(visit: FavoritesVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let FavoritesVisit { location, options } = visit;
+        let FavoritesVisit { mut location, mut options } = visit;
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let same_account = revision == options.revision;
+        if options.directory.is_some() && !same_account {
+            options.directory = Some(CollapsedGroups::default());
+            options.scope = SearchScope::Current;
+            location = Location::Favorites;
+            options.tab = FavoritesTab::Videos;
+            options.keyword.clear();
+            options.input.clear();
+            options.reverse = false;
+            options.order = FavoriteOrder::Added;
+        }
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(match location {
-                    Location::Favorites => "搜索全部视频收藏",
-                    _ => "搜索此收藏夹",
+                .placeholder(if options.directory.is_some() {
+                    "搜索收藏"
+                } else {
+                    "搜索此收藏夹"
                 })
                 .default_value(options.input)
         });
@@ -450,20 +417,25 @@ impl FavoritesView {
             InputEvent::PressEnter { .. } => view.search(cx),
             InputEvent::Change if view.searchable() => {
                 if view.input.read(cx).value().trim().is_empty() {
+                    view.scope = SearchScope::Current;
                     view.search(cx);
-                } else if view.folder_id().is_some() {
+                } else {
                     view.schedule_search(cx);
                 }
+                cx.notify();
             }
             _ => {}
         });
         let mut view = Self {
+            directory: options
+                .directory
+                .map(|collapsed| Directory { collapsed, ..Default::default() }),
+            reset_input: false,
             location,
             tab: options.tab,
             follow: options.follow,
             notes: options.notes,
-            page: if same_account { options.page } else { 1 },
-            last_page: if same_account { options.last_page } else { None },
+            scope: options.scope,
             reverse: options.reverse,
             order: options.order,
             keyword: options.keyword,
@@ -486,7 +458,7 @@ impl FavoritesView {
             width: 720.,
             scroll: ScrollHandle::new(),
         };
-        if view.folder_id().is_some() && view.input.read(cx).value().trim() != view.keyword {
+        if view.searchable() && view.input.read(cx).value().trim() != view.keyword {
             view.search(cx);
         } else {
             view.load(cx);
@@ -498,11 +470,11 @@ impl FavoritesView {
         FavoritesVisit {
             location: self.location.clone(),
             options: FavoriteOptions {
+                directory: self.directory.as_ref().map(|directory| directory.collapsed.clone()),
                 tab: self.tab,
                 follow: self.follow,
                 notes: self.notes,
-                page: self.page,
-                last_page: self.last_page,
+                scope: self.scope,
                 reverse: self.reverse,
                 order: self.order,
                 keyword: self.keyword.clone(),
@@ -521,28 +493,8 @@ impl FavoritesView {
         }
     }
 
-    fn shows_folder_grid(&self) -> bool {
-        matches!(self.location, Location::Favorites)
-            && self.keyword.is_empty()
-            && self.page == 1
-            && !self.folders.is_empty()
-    }
-
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.refresh_account(cx);
-    }
-
-    pub fn tab(&self) -> FavoritesTab {
-        self.tab
-    }
-
-    pub fn set_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tab = tab;
-            self.panel = None;
-            self.notice = None;
-            self.first(cx);
-        }
     }
 
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) -> bool {
@@ -554,6 +506,9 @@ impl FavoritesView {
         self.work = None;
         self.folder_refresh = None;
         self.folders.clear();
+        if self.directory.is_some() {
+            self.directory = Some(Directory::default());
+        }
         self.details = CollectionDetails::default();
         self.batch_selection = None;
         self.panel = None;
@@ -567,6 +522,9 @@ impl FavoritesView {
             self.load(cx);
         } else {
             self.uid = None;
+            if self.directory.is_some() {
+                self.reset_location(Location::Favorites, FavoritesTab::Videos);
+            }
             self.first(cx);
         }
         true
@@ -609,8 +567,6 @@ impl FavoritesView {
     }
 
     fn first_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
-        self.page = 1;
-        self.last_page = None;
         if let Some(selection) = &mut self.batch_selection {
             selection.clear();
         }
@@ -632,6 +588,7 @@ impl FavoritesView {
         self.search_delay = None;
         let keyword = self.input.read(cx).value().trim().to_owned();
         if self.keyword != keyword {
+            self.batch_selection = None;
             self.keyword = keyword;
             self.notice = None;
             self.first(cx);
@@ -639,8 +596,34 @@ impl FavoritesView {
     }
 
     fn searchable(&self) -> bool {
-        matches!(self.location, Location::Favorites) && self.tab == FavoritesTab::Videos
-            || self.folder_id().is_some()
+        self.folder_id().is_some()
+            || self.directory.is_some() && matches!(self.location, Location::Detail { .. })
+    }
+
+    fn searching_all(&self) -> bool {
+        self.scope == SearchScope::All && !self.keyword.is_empty()
+    }
+
+    fn reversed(&self) -> bool {
+        self.reverse && (!self.searching_all() || self.folder_id().is_some())
+    }
+
+    fn change_scope(&mut self, scope: SearchScope, cx: &mut Context<Self>) {
+        if self.scope == scope || self.work.is_some() || self.panel.is_some() || self.directory.is_none()
+        {
+            return;
+        }
+        self.search_delay = None;
+        self.scope = scope;
+        let keyword = self.input.read(cx).value().trim().to_owned();
+        if !keyword.is_empty() || !self.keyword.is_empty() {
+            self.keyword = keyword;
+            self.batch_selection = None;
+            self.notice = None;
+            self.first(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn folder_id(&self) -> Option<NonZeroU64> {
@@ -651,12 +634,16 @@ impl FavoritesView {
     }
 
     fn owned_folder(&self) -> Option<&Folder> {
+        if self.searching_all() {
+            return None;
+        }
         let uid = self.uid?;
         self.details.info.as_ref().filter(|info| info.owner == Some(uid))
     }
 
     fn can_select_resources(&self) -> bool {
-        self.folder_id().is_some()
+        !self.searching_all()
+            && self.folder_id().is_some()
             && self.uid.is_some()
             && self.details.info.as_ref().is_some_and(|info| info.owner.is_some())
     }
@@ -667,20 +654,15 @@ impl FavoritesView {
     }
 
     fn source(&self) -> Option<Source> {
-        source(&self.location, &self.folders, &self.keyword, self.order)
+        source(&self.location, &self.folders, self.scope, &self.keyword, self.order)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.load_with_folders(LoadMode::Open, cx);
     }
 
-    fn owns_directory(&self) -> bool {
-        matches!(self.location, Location::Favorites) && self.tab == FavoritesTab::Videos
-    }
-
     fn load_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
         self.scroll.set_offset(Default::default());
-        self.folder_refresh = None;
         let api = ui_core::services::application(cx);
         let snapshot_revision = api.snapshots().revision();
         let identity = match VideoIdentity::selected(&api) {
@@ -701,8 +683,16 @@ impl FavoritesView {
             self.uid = uid;
         }
         match identity.map(Arc::new) {
-            Some(identity) if self.owns_directory() => {
-                self.load_directory(mode, api, identity, snapshot_revision, cx);
+            Some(identity) if self.directory.is_some() => {
+                let initial = self.directory.as_ref().is_some_and(|directory| !directory.started);
+                if initial || mode == LoadMode::Refresh {
+                    self.load_subscriptions(true, cx);
+                }
+                if initial || mode == LoadMode::Refresh || self.folders.is_empty() {
+                    self.load_directory(mode, api, identity, snapshot_revision, cx);
+                } else {
+                    self.load_page(mode, api, Some(identity), cx);
+                }
             }
             identity => self.load_page(mode, api, identity, cx),
         }
@@ -716,11 +706,15 @@ impl FavoritesView {
         snapshot_revision: u64,
         cx: &mut Context<Self>,
     ) {
+        self.folder_refresh = None;
         let uid = identity.mid();
         let snapshot = snapshots::favorite_folders(uid);
         let store = api.snapshots();
         let (cached, fetch) = mode.plan(|| snapshot.read(store));
-        let silent = cached.is_some() && fetch;
+        let independent = self.tab != FavoritesTab::Videos
+            || (!self.searching_all()
+                && matches!(self.location, Location::Detail { origin: DetailOrigin::Subscription, .. }));
+        let silent = (cached.is_some() || independent) && fetch;
         let initial = fetch
             .then(|| match mode {
                 LoadMode::Open => cached.clone(),
@@ -728,7 +722,7 @@ impl FavoritesView {
             })
             .flatten();
         if let Some(folders) = cached {
-            self.folders = folders;
+            self.install_folders(folders);
         }
         if !fetch {
             self.load_page(mode, api, Some(identity), cx);
@@ -764,7 +758,7 @@ impl FavoritesView {
                         };
                         let source = view.source();
                         let changed = view.folders != folders;
-                        view.folders = folders;
+                        view.install_folders(folders);
                         if !silent || view.source() != source {
                             view.load_page(mode, api, Some(identity), cx);
                         } else if changed {
@@ -775,7 +769,10 @@ impl FavoritesView {
                         view.data = Read::Failed(error);
                         cx.notify();
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        view.notice = Some("未能更新收藏夹目录".into());
+                        cx.notify();
+                    }
                 }
             });
         });
@@ -797,18 +794,21 @@ impl FavoritesView {
         let location = self.location.clone();
         let category = self.tab.category(self.follow, self.notes);
         let source = self.source();
-        let owns_directory = self.owns_directory();
-        if owns_directory && identity.is_some() && source.is_none() {
-            self.data = Read::Ready(Page::Resources(Resources::empty(self.page)));
+        let directory = self.directory.is_some();
+        let all = self.searching_all();
+        let known_subscription = mode == LoadMode::Open && self.directory.as_ref().is_some_and(|directory| {
+            matches!(location, Location::Detail { id, origin: DetailOrigin::Subscription, .. } if directory.subscriptions.iter().any(|entry| entry.id == id))
+        });
+        if directory && category.is_none() && identity.is_some() && source.is_none() {
+            self.data = Read::Ready(Page::Resources(Resources::default()));
             cx.notify();
             return;
         }
         let revision = self.revision;
-        let page = self.page;
-        let last = self.last_page;
-        let reverse = self.reverse;
-        let fetch_folders =
-            self.folder_id().is_some() && (self.folders.is_empty() || mode == LoadMode::Refresh);
+        let reverse = self.reversed();
+        let fetch_folders = !directory
+            && self.folder_id().is_some()
+            && (self.folders.is_empty() || mode == LoadMode::Refresh);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -816,45 +816,30 @@ impl FavoritesView {
                     let account = identity.as_deref().map(VideoIdentity::account);
                     let cookie = account.as_ref().map(|account| account.cookie);
                     let mut folders = None;
-                    let mut last = last;
                     let mut details = CollectionDetails::default();
                     let loaded = match (&location, account.as_ref(), category) {
-                        (_, None, _) if !location.public() => Page::Guest,
-                        (Location::Subscriptions, Some(account), _) => Page::Subscriptions(
-                            api.favorites()
-                                .favorite_subscriptions(account.mid, page, account.cookie)?,
-                        ),
+                        (_, None, _) if directory || !location.public() => Page::Guest,
                         (Location::Favorites, Some(account), Some(category)) => {
-                            Page::Entries(api.favorite_categories().favorite_entries(
-                                category,
-                                page,
-                                account.mid,
-                                account.cookie,
-                                account.csrf,
-                            )?)
+                            Page::category(&api, account, category, NonZeroU64::MIN)?
                         }
                         _ => {
-                            let mut resources = Resources::empty(page);
+                            let mut resources = Resources::default();
                             if let Some(source) = source {
-                                let (data, actual, end) =
-                                    source.fetch_display(&api, page, reverse, last, cookie)?;
-                                last = if reverse {
-                                    Some(end)
-                                } else if !data.has_more && !data.items.is_empty() {
-                                    Some(actual)
-                                } else {
-                                    data.total
-                                        .filter(|_| !source.has_filtered_count())
-                                        .map(|total| total.div_ceil(PAGE_SIZE))
-                                        .filter(|&count| count > actual)
-                                        .or(last.filter(|&count| count > actual))
-                                };
+                                let (batch, info) = source.resources(&api, None, reverse, cookie)?;
+                                resources = batch;
                                 let subscribed = match (&location, account.as_ref()) {
+                                    _ if all => None,
+                                    _ if known_subscription => Some(true),
+                                    (Location::Detail { origin: DetailOrigin::Folder, .. }, _)
+                                        if directory =>
+                                    {
+                                        None
+                                    }
                                     (Location::Detail { id, .. }, Some(account))
-                                        if data.info.as_ref().and_then(|info| info.owner)
+                                        if info.as_ref().and_then(|info| info.owner)
                                             != Some(account.mid) =>
                                     {
-                                        match (id, data.info.as_ref().and_then(|info| info.subscribed)) {
+                                        match (id, info.as_ref().and_then(|info| info.subscribed)) {
                                             (SubscriptionId::Folder(_), Some(state)) => Some(state),
                                             _ => Some(
                                                 api.favorites()
@@ -865,12 +850,9 @@ impl FavoritesView {
                                     (Location::Detail { .. }, None) => Some(false),
                                     _ => None,
                                 };
-                                resources = Resources {
-                                    items: data.items,
-                                    server_page: actual,
-                                    has_more: data.has_more,
-                                };
-                                details = CollectionDetails { info: data.info, subscribed };
+                                if !all {
+                                    details = CollectionDetails { info, subscribed };
+                                }
                             }
                             if fetch_folders && let Some(account) = &account {
                                 folders =
@@ -879,7 +861,7 @@ impl FavoritesView {
                             Page::Resources(resources)
                         }
                     };
-                    Ok((folders, details, last, loaded))
+                    Ok((folders, details, loaded))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -888,15 +870,11 @@ impl FavoritesView {
                     return;
                 }
                 view.data = result
-                    .map(|(folders, details, last, data)| {
+                    .map(|(folders, details, data)| {
                         if let Some(folders) = folders {
                             view.folders = folders;
                         }
                         view.details = details;
-                        view.last_page = last;
-                        if reverse && let Some(last) = last {
-                            view.page = view.page.min(last);
-                        }
                         data
                     })
                     .into();
@@ -1037,6 +1015,9 @@ impl FavoritesView {
                     );
                 }
                 change.apply(&mut view.folders);
+                if view.directory.is_some() {
+                    view.select_default_folder();
+                }
                 finish(view, window, cx);
             },
         );
@@ -1085,7 +1066,7 @@ impl FavoritesView {
             return;
         };
         let tab = self.tab;
-        let reverse = self.reverse;
+        let reverse = self.reversed();
         self.run(
             window,
             cx,
@@ -1112,21 +1093,18 @@ impl FavoritesView {
         );
     }
 
-    fn set_resource_selection(
-        &mut self,
-        items: &[(usize, ResourceId)],
-        checked: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(selection) = &mut self.batch_selection else {
+    fn set_resource_selection(&mut self, id: ResourceId, checked: bool, cx: &mut Context<Self>) {
+        let (Some(selection), Read::Ready(Page::Resources(resources))) =
+            (&mut self.batch_selection, &self.data)
+        else {
             return;
         };
-        for &(index, id) in items {
-            if checked {
-                selection.entry(id).or_insert((self.page, index));
-            } else {
-                selection.remove(&id);
+        if checked {
+            if let Some(&index) = resources.positions.get(&id) {
+                selection.insert(id, index);
             }
+        } else {
+            selection.remove(&id);
         }
         cx.notify();
     }
@@ -1371,9 +1349,15 @@ impl FavoritesView {
                     Ok(FolderChange::Delete(id))
                 },
                 |view, window, cx| {
-                    window.push_notification("已删除收藏夹", cx);
                     view.panel = None;
-                    cx.emit(FavoritesEvent::CloseFolder);
+                    if view.directory.is_some() {
+                        view.reset_location(Location::Favorites, FavoritesTab::Videos);
+                        view.select_default_folder();
+                        view.first(cx);
+                    } else {
+                        window.push_notification("已删除收藏夹", cx);
+                        cx.emit(FavoritesEvent::CloseFolder);
+                    }
                 },
             );
             return;
@@ -1403,18 +1387,15 @@ impl FavoritesView {
 fn source(
     location: &Location,
     folders: &[Folder],
+    scope: SearchScope,
     keyword: &str,
     order: FavoriteOrder,
 ) -> Option<Source> {
+    if scope == SearchScope::All && !keyword.is_empty() {
+        let default = directory::default_folder(folders)?;
+        return Some(Source::Favorites(FavoriteScope::All(default.id), keyword.into(), order));
+    }
     match location {
-        Location::Favorites if keyword.is_empty() => None,
-        Location::Favorites => {
-            let default = folders
-                .iter()
-                .find(|folder| folder.is_default())
-                .or_else(|| folders.first())?;
-            Some(Source::Favorites(FavoriteScope::All(default.id), keyword.into(), order))
-        }
         Location::Detail { id: SubscriptionId::Folder(id), .. } => {
             Some(Source::Favorites(FavoriteScope::Folder(*id), keyword.into(), order))
         }
@@ -1423,8 +1404,10 @@ fn source(
             origin: DetailOrigin::Member(owner),
             ..
         } => Some(Source::MemberSeason { owner: *owner, id: *id }),
-        Location::Detail { id: SubscriptionId::Season(id), .. } => Some(Source::SubscribedSeason(*id)),
-        Location::Subscriptions => None,
+        Location::Detail { id: SubscriptionId::Season(id), .. } => {
+            Some(Source::SubscribedSeason(*id, keyword.to_lowercase()))
+        }
+        Location::Favorites => None,
     }
 }
 
@@ -1450,6 +1433,46 @@ mod tests {
     }
 
     #[test]
+    fn directory_prefers_default_and_keeps_folder_and_season_sources_distinct() {
+        let uid = NonZeroU64::MIN;
+        let folders = [folder(uid, 9, "custom"), folder(uid, 1, "default")];
+        assert_eq!(directory::default_folder(&folders), Some(&folders[1]));
+        assert_eq!(directory::default_folder(&folders[..1]), Some(&folders[0]));
+        assert!(directory::default_folder(&[]).is_none());
+        let subscription = |id| Location::Detail {
+            id,
+            title: String::new(),
+            origin: DetailOrigin::Subscription,
+        };
+        let resource = |id| {
+            source(
+                &subscription(id),
+                &folders,
+                SearchScope::Current,
+                "query",
+                FavoriteOrder::Added,
+            )
+        };
+        let second = subscription(SubscriptionId::Folder(folders[0].id));
+        assert!(
+            matches!(source(&second, &folders, SearchScope::All, "rust", FavoriteOrder::Views),
+            Some(Source::Favorites(FavoriteScope::All(id), keyword, FavoriteOrder::Views))
+            if id == uid && keyword == "rust")
+        );
+        assert!(
+            matches!(source(&second, &folders, SearchScope::All, "", FavoriteOrder::Added),
+            Some(Source::Favorites(FavoriteScope::Folder(id), keyword, _))
+            if id == folders[0].id && keyword.is_empty())
+        );
+        assert!(
+            matches!(resource(SubscriptionId::Folder(uid)), Some(Source::Favorites(FavoriteScope::Folder(id), term, _)) if id == uid && term == "query")
+        );
+        assert!(
+            matches!(resource(SubscriptionId::Season(uid)), Some(Source::SubscribedSeason(id, term)) if id == uid && term == "query")
+        );
+    }
+
+    #[test]
     fn stale_directory_can_start_search_without_waiting_for_refresh() {
         let uid = NonZeroU64::MIN;
         let store = Snapshots::stale();
@@ -1460,7 +1483,7 @@ mod tests {
         assert!(fetch);
         assert_eq!(cached.as_ref(), Some(&folders));
         assert!(
-            matches!(source(&Location::Favorites, &cached.unwrap(), "query", FavoriteOrder::Added),
+            matches!(source(&Location::Favorites, &cached.unwrap(), SearchScope::All, "query", FavoriteOrder::Added),
             Some(Source::Favorites(FavoriteScope::All(id), keyword, _)) if id == NonZeroU64::MIN && keyword == "query")
         );
     }

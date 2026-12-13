@@ -168,6 +168,7 @@ enum PageContent {
         _events: Subscription,
     },
     MineAccount(RefCell<Option<mine::AccountPage>>),
+    Media(Box<mine::MediaPage>),
     MineBlacklist,
     Settings(Rc<SettingsVisit>),
     Plain,
@@ -682,13 +683,16 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if matches!(self.history.current(), Route::List(current, _) if *current == page) {
-            if let Some(subpage) = subpage {
+            if page == Page::Mine(MineTab::Media) && subpage.is_none() {
+                self.open_subpage(Subpage::Space(space_view::SpaceSubpage::Home), window, cx);
+            } else if let Some(subpage) = subpage {
                 self.open_subpage(subpage, window, cx);
             }
             return;
         }
         let subpage = subpage.or_else(|| match page {
-            Page::Mine(MineTab::Profile) => Some(Subpage::Space(space_view::SpaceSubpage::Home)),
+            Page::Mine(MineTab::Media) => Some(Subpage::Space(space_view::SpaceSubpage::Home)),
+            Page::Mine(MineTab::Profile) => Some(Subpage::Space(space_view::SpaceSubpage::dynamics())),
             Page::Mine(tab) => mine::MineSubpage::default_for(tab).map(Subpage::Mine),
             _ => None,
         });
@@ -1013,6 +1017,16 @@ impl MainView {
                 SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
                 SpaceEvent::Favorites(location) => view.open_favorites(location.clone(), window, cx),
                 SpaceEvent::Relations(tab) => view.open_mine_connections(*tab, window, cx),
+                SpaceEvent::SelectSubpage(tab)
+                    if view.history.current().mine_tab() == Some(MineTab::Media) && !tab.is_media() =>
+                {
+                    view.open_page_with_subpage(
+                        Page::Mine(MineTab::Profile),
+                        Subpage::Space(tab.clone()),
+                        window,
+                        cx,
+                    );
+                }
                 SpaceEvent::SelectSubpage(tab) => {
                     view.open_subpage(Subpage::Space(tab.clone()), window, cx);
                 }
@@ -1922,7 +1936,7 @@ impl MainView {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                     }
                     Page::Mine(MineTab::Blacklist) => self.refresh_local_blocks(cx),
-                    Page::Mine(MineTab::Profile | MineTab::Connections) => {
+                    Page::Mine(MineTab::Media | MineTab::Profile | MineTab::Connections) => {
                         self.refresh_mine_account(true, window, cx);
                     }
                     _ => {}
@@ -2291,177 +2305,176 @@ impl Render for MainView {
             .on_scroll(cx.listener(Self::swipe_history))
             .child(content)
             .child(self.swipe_cue.clone());
-        let workspace = div()
-            .size_full()
-            .relative()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(rgb(palette.background))
-            .text_color(rgb(palette.ink))
-            .text_base()
-            .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
-            .line_height(px(22. * self.settings.scale()))
-            .key_context(self.shortcut_context())
-            .track_focus(&self.focus)
-            .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
-                if let [path] = paths.paths() {
-                    view.open_local_video(path.clone(), window, cx);
-                } else {
-                    window.push_notification("请一次拖入一个本地视频文件", cx);
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, window, cx| {
-                if event.button == gpui_kit::MouseButton::Left {
-                    view.finish_sidebar_drag(event, window, cx);
-                    view.cover_press.take();
-                }
-            }))
-            .on_mouse_up_out(
-                gpui_kit::MouseButton::Left,
-                cx.listener(|view, event, window, cx| {
-                    view.finish_sidebar_drag(event, window, cx);
-                    view.cover_press.take();
-                }),
-            )
-            .on_mouse_move(cx.listener(|view, event, _, _| view.move_cover_press(event)))
-            .on_mouse_exit(cx.listener(|view, _, window, cx| {
-                view.cancel_history_swipe(cx);
-                view.cover_press.take();
-                view.stop_card_previews(Some(window), cx);
-            }))
-            .capture_key_down(cx.listener(|view, _, _, cx| view.clear_guide(cx)))
-            .capture_key_up(cx.listener(Self::guide_key_up))
-            .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
-                view.guide_modifiers(event.modifiers, window, cx);
-                if event.modifiers.modified() {
+        let workspace =
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .bg(rgb(palette.background))
+                .text_color(rgb(palette.ink))
+                .text_base()
+                .font_family(cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned())
+                .line_height(px(22. * self.settings.scale()))
+                .key_context(self.shortcut_context())
+                .track_focus(&self.focus)
+                .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
+                    if let [path] = paths.paths() {
+                        view.open_local_video(path.clone(), window, cx);
+                    } else {
+                        window.push_notification("请一次拖入一个本地视频文件", cx);
+                    }
+                }))
+                .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, window, cx| {
+                    if event.button == gpui_kit::MouseButton::Left {
+                        view.finish_sidebar_drag(event, window, cx);
+                        view.cover_press.take();
+                    }
+                }))
+                .on_mouse_up_out(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|view, event, window, cx| {
+                        view.finish_sidebar_drag(event, window, cx);
+                        view.cover_press.take();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|view, event, _, _| view.move_cover_press(event)))
+                .on_mouse_exit(cx.listener(|view, _, window, cx| {
                     view.cancel_history_swipe(cx);
-                }
-            }))
-            .on_scroll(cx.listener(|view, _, window, cx| {
-                view.cover_press.take();
-                view.stop_card_previews(Some(window), cx);
-            }))
-            .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
-            .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))
-            .on_action(cx.listener(|view, action: &NavigatePrimary, window, cx| {
-                if let Some(destination) = action.0.destination(&view.settings.navigation) {
-                    view.navigate(destination, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
-            .on_action(cx.listener(|view, action: &shortcuts::AdjustInterfaceScale, window, cx| {
-                let current = cx.global::<CurrentSettings>().0.scale;
-                let scale = action.value(current);
-                if scale != current {
-                    view.edit_settings(window, cx, |settings| settings.scale = scale);
-                }
-            }))
-            .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
-            .on_action(cx.listener(|view, _: &RefreshPage, window, cx| {
-                view.refresh_page(window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &OpenCommandPalette, window, cx| {
-                view.open_command_palette(window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &ShortcutHelp, window, cx| {
-                view.shortcut_help_action(window, cx);
-            }))
-            .on_action(cx.listener(|view, action: &shortcuts::CyclePlayerRegion, window, cx| {
-                view.cycle_player_region(action.0, window, cx);
-            }))
-            .on_action(cx.listener(|view, action: &shortcuts::NavigateToolbar, window, cx| {
-                view.navigate_toolbar(action.0, window, cx);
-            }))
-            .on_action(cx.listener(|view, action: &shortcuts::NavigateGrid, window, cx| {
-                let native_activation =
-                    action.0 == shortcuts::GridCommand::Open && !view.grid_owns_focus(window, cx);
-                if native_activation
-                    || !view.grid_focused(window, cx)
-                    || !view.navigate_browse_grid(action.0, window, cx)
-                {
-                    cx.propagate();
-                }
-            }))
-            .on_action(cx.listener(|view, action: &OpenContentLink, window, cx| {
-                view.open_content_url(action.0.as_str(), window, cx);
-            }))
-            .on_action(
-                cx.listener(|view, action: &OpenSpace, window, cx| {
+                    view.cover_press.take();
+                    view.stop_card_previews(Some(window), cx);
+                }))
+                .capture_key_down(cx.listener(|view, _, _, cx| view.clear_guide(cx)))
+                .capture_key_up(cx.listener(Self::guide_key_up))
+                .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, window, cx| {
+                    view.guide_modifiers(event.modifiers, window, cx);
+                    if event.modifiers.modified() {
+                        view.cancel_history_swipe(cx);
+                    }
+                }))
+                .on_scroll(cx.listener(|view, _, window, cx| {
+                    view.cover_press.take();
+                    view.stop_card_previews(Some(window), cx);
+                }))
+                .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
+                .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))
+                .on_action(cx.listener(|view, action: &NavigatePrimary, window, cx| {
+                    if let Some(destination) = action.0.destination(&view.settings.navigation) {
+                        view.navigate(destination, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
+                .on_action(cx.listener(|view, action: &shortcuts::AdjustInterfaceScale, window, cx| {
+                    let current = cx.global::<CurrentSettings>().0.scale;
+                    let scale = action.value(current);
+                    if scale != current {
+                        view.edit_settings(window, cx, |settings| settings.scale = scale);
+                    }
+                }))
+                .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
+                .on_action(cx.listener(|view, _: &RefreshPage, window, cx| {
+                    view.refresh_page(window, cx);
+                }))
+                .on_action(cx.listener(|view, _: &OpenCommandPalette, window, cx| {
+                    view.open_command_palette(window, cx);
+                }))
+                .on_action(cx.listener(|view, _: &ShortcutHelp, window, cx| {
+                    view.shortcut_help_action(window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &shortcuts::CyclePlayerRegion, window, cx| {
+                    view.cycle_player_region(action.0, window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &shortcuts::NavigateToolbar, window, cx| {
+                    view.navigate_toolbar(action.0, window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &shortcuts::NavigateGrid, window, cx| {
+                    let native_activation =
+                        action.0 == shortcuts::GridCommand::Open && !view.grid_owns_focus(window, cx);
+                    if native_activation
+                        || !view.grid_focused(window, cx)
+                        || !view.navigate_browse_grid(action.0, window, cx)
+                    {
+                        cx.propagate();
+                    }
+                }))
+                .on_action(cx.listener(|view, action: &OpenContentLink, window, cx| {
+                    view.open_content_url(action.0.as_str(), window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &OpenSpace, window, cx| {
                     view.open_space(action.0, window, cx)
-                }),
-            )
-            .on_action(cx.listener(|view, action: &OpenLightbox, window, cx| {
-                if action.pictures.get(action.index).is_none() {
-                    return;
-                }
-                view.close_gallery(Some(window), cx);
-                match action.presentation {
-                    PicturePresentation::Overlay => {
-                        view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
+                }))
+                .on_action(cx.listener(|view, action: &OpenLightbox, window, cx| {
+                    if action.pictures.get(action.index).is_none() {
+                        return;
                     }
-                    PicturePresentation::Window => {
-                        let opening = Lightbox::open_native(action.clone(), window, cx);
-                        cx.spawn_in(window, async move |view, cx| {
-                            if let Err(error) = opening.await {
-                                let _ = view.update_in(cx, |_, window, cx| {
-                                    window.push_notification(format!("无法打开看图器。{error}"), cx);
-                                });
-                            }
-                        })
-                        .detach();
+                    view.close_gallery(Some(window), cx);
+                    match action.presentation {
+                        PicturePresentation::Overlay => {
+                            view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
+                        }
+                        PicturePresentation::Window => {
+                            let opening = Lightbox::open_native(action.clone(), window, cx);
+                            cx.spawn_in(window, async move |view, cx| {
+                                if let Err(error) = opening.await {
+                                    let _ = view.update_in(cx, |_, window, cx| {
+                                        window.push_notification(format!("无法打开看图器。{error}"), cx);
+                                    });
+                                }
+                            })
+                            .detach();
+                        }
                     }
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|view, _: &CloseGallery, window, cx| {
-                view.close_gallery(Some(window), cx);
-            }))
-            .on_action(cx.listener(|view, activation: &CoverActivation, window, cx| {
-                view.activate_cover(activation, window, cx);
-            }))
-            .on_action(cx.listener(|view, action: &gallery::VideoCardAction, window, cx| {
-                view.run_video_card_action(action, window, cx);
-            }))
-            .on_action(cx.listener(|view, action: &ShareMessage, window, cx| {
-                view.share_message(action.0.clone(), window, cx);
-            }))
-            .on_action(cx.listener(|view, action: &MessageUser, window, cx| {
-                view.navigate(Destination::Messages, window, cx);
-                if let Some(messages) = view.current_messages() {
-                    messages.update(cx, |messages, cx| {
-                        messages.message_user(action.0, action.1.clone(), window, cx)
-                    });
-                }
-            }))
-            .capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
-                if view
-                    .current_settings_visit()
-                    .is_some_and(|visit| visit.escape_search_input(window, cx))
-                {
                     cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                if let Some(search) = view.current_search()
-                    && search.update(cx, |search, cx| search.dismiss_composition(window, cx))
-                {
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))
-            .on_action(cx.listener(|view, action: &OpenSettings, window, cx| {
-                view.open_settings(*action, window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &FocusSettingsSearch, window, cx| {
-                view.focus_settings_search(window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &Search, window, cx| {
-                view.focus_page_search(window, cx);
-            }))
-            .on_action(cx.listener(|view, _: &ShowOffline, window, cx| {
-                view.open_offline_queue(window, cx);
-            }));
+                }))
+                .on_action(cx.listener(|view, _: &CloseGallery, window, cx| {
+                    view.close_gallery(Some(window), cx);
+                }))
+                .on_action(cx.listener(|view, activation: &CoverActivation, window, cx| {
+                    view.activate_cover(activation, window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &gallery::VideoCardAction, window, cx| {
+                    view.run_video_card_action(action, window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &ShareMessage, window, cx| {
+                    view.share_message(action.0.clone(), window, cx);
+                }))
+                .on_action(cx.listener(|view, action: &MessageUser, window, cx| {
+                    view.navigate(Destination::Messages, window, cx);
+                    if let Some(messages) = view.current_messages() {
+                        messages.update(cx, |messages, cx| {
+                            messages.message_user(action.0, action.1.clone(), window, cx)
+                        });
+                    }
+                }))
+                .capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
+                    if view
+                        .current_settings_visit()
+                        .is_some_and(|visit| visit.escape_search_input(window, cx))
+                    {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if let Some(search) = view.current_search()
+                        && search.update(cx, |search, cx| search.dismiss_composition(window, cx))
+                    {
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))
+                .on_action(cx.listener(|view, action: &OpenSettings, window, cx| {
+                    view.open_settings(*action, window, cx);
+                }))
+                .on_action(cx.listener(|view, _: &FocusSettingsSearch, window, cx| {
+                    view.focus_settings_search(window, cx);
+                }))
+                .on_action(cx.listener(|view, _: &Search, window, cx| {
+                    view.focus_page_search(window, cx);
+                }))
+                .on_action(cx.listener(|view, _: &ShowOffline, window, cx| {
+                    view.open_offline_queue(window, cx);
+                }));
         let workspace = workspace
             .children(background)
             .child(pointer_navigation)

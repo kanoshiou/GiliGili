@@ -36,7 +36,7 @@ impl MainView {
             Route::List(Page::Section(Destination::Search), _) => self
                 .current_search()
                 .map(|view| Subpage::Search(view.read(cx).category())),
-            Route::List(Page::Mine(MineTab::Profile), _) => self
+            Route::List(Page::Mine(MineTab::Profile | MineTab::Media), _) => self
                 .mine_profile()
                 .and_then(|view| view.read(cx).subpage(cx))
                 .map(Subpage::Space),

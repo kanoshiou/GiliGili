@@ -243,7 +243,7 @@ impl MainView {
         spec.center =
             match self.history.current() {
                 Route::List(page, state) => {
-                    if let crate::PageContent::MineAccount(account) = &state.content {
+                    if let Some(account) = state.content.mine_account() {
                         spec.refresh.refreshing =
                             account.borrow().as_ref().is_some_and(|page| page.refreshing(cx));
                     }

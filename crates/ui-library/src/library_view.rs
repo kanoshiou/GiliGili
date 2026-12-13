@@ -62,6 +62,17 @@ impl LibraryList {
         }
     }
 
+    fn preview_item(self, item: &ListItem) -> bool {
+        if item.target.is_none() {
+            return false;
+        }
+        match self {
+            Self::WatchLater => true,
+            Self::History => matches!(item.progress, Some(Progress::Elapsed(elapsed))
+                if !elapsed.is_zero() && item.duration.is_none_or(|duration| duration.is_zero() || elapsed < duration)),
+        }
+    }
+
     fn purpose(&self) -> Purpose {
         match self {
             Self::History => Purpose::History,
@@ -79,6 +90,7 @@ impl LibraryList {
 
 #[derive(Clone)]
 pub enum LibraryEvent {
+    ViewAll,
     Open {
         target: LinkTarget,
         progress: Option<Progress>,
@@ -150,6 +162,8 @@ impl Entries {
 }
 
 pub struct LibraryView {
+    preview: bool,
+    preview_refresh: Option<Task<()>>,
     list: LibraryList,
     search: Entity<InputState>,
     _search_events: Subscription,
@@ -200,6 +214,8 @@ impl LibraryView {
         });
         let previous = history.as_ref().map(|(uid, _)| *uid);
         let mut view = Self {
+            preview: false,
+            preview_refresh: None,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
             hovered: None,
@@ -222,6 +238,20 @@ impl LibraryView {
         };
         view.load_first_page(&[], previous, cx);
         view
+    }
+
+    pub fn preview(list: LibraryList, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::restore(LibraryVisit::new(list), window, cx);
+        view.preview = true;
+        view
+    }
+
+    pub fn activate_preview(&mut self, entering: bool, cx: &mut Context<Self>) {
+        if entering && self.can_refresh() && !matches!(self.contents, Read::Loading { .. }) {
+            self.first_page(&[], cx);
+        } else {
+            self.refresh_account(cx);
+        }
     }
 
     pub fn set_watch_sync_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
@@ -305,6 +335,8 @@ impl LibraryView {
             self.history_watermark = watch_sync::history_watermark(cx);
         }
         let revision = AccountChanges::revision(cx, list.purpose());
+        let keep_preview = self.preview && revision == self.account_revision && self.entries().is_some();
+        self.preview_refresh = None;
         if revision != self.account_revision {
             self.account = None;
             self.selection = None;
@@ -313,7 +345,9 @@ impl LibraryView {
         }
         self.account_revision = revision;
         self.actions.transfer = None;
-        self.scroll.set_offset(Default::default());
+        if !keep_preview {
+            self.scroll.set_offset(Default::default());
+        }
 
         let api = ui_core::services::application(cx);
         let watch_later = self.watch_later;
@@ -341,6 +375,7 @@ impl LibraryView {
                 if revision != AccountChanges::revision(cx, list.purpose()) {
                     return;
                 }
+                view.preview_refresh = None;
                 let current = result
                     .as_ref()
                     .ok()
@@ -372,7 +407,11 @@ impl LibraryView {
                 cx.notify();
             });
         });
-        self.contents = Read::Loading { _task: task };
+        if keep_preview {
+            self.preview_refresh = Some(task);
+        } else {
+            self.contents = Read::Loading { _task: task };
+        }
         cx.notify();
     }
 

@@ -241,6 +241,7 @@ impl Subpage {
             (Self::Browse(tab), Route::List(page, _)) => *page == tab.page(),
             (Self::Search(_), Route::List(Page::Section(Destination::Search), _)) => true,
             (Self::Mine(tab), Route::List(Page::Mine(page), _)) => *page == tab.page(),
+            (Self::Space(tab), Route::List(Page::Mine(MineTab::Media), _)) => tab.is_media(),
             (Self::Dynamics(_), Route::Dynamics { .. })
             | (Self::Space(_), Route::Space { .. } | Route::List(Page::Mine(MineTab::Profile), _)) => {
                 true
@@ -421,7 +422,9 @@ impl History {
     }
 
     fn retain_page(&mut self, route: Route) -> Route {
-        let Route::List(page @ (Page::Home(_) | Page::Mine(MineTab::Profile)), state) = route else {
+        let Route::List(page @ (Page::Home(_) | Page::Mine(MineTab::Media | MineTab::Profile)), state) =
+            route
+        else {
             return route;
         };
         let state = self.retained_pages.entry(page).or_insert(state).clone();
@@ -667,17 +670,18 @@ mod tests {
     }
 
     #[test]
-    fn mine_reuses_only_the_profile_across_tab_changes() {
-        let profile = Page::Mine(MineTab::Profile);
-        let library = Page::Mine(MineTab::Library(Library::History));
-        let route = |page| PageState::list(page, ScrollHandle::new(), PageContent::Plain);
-        let first = route(profile);
-        let mut history = History::new(first.clone());
-        history.push(route(library));
-        history.push(route(profile));
-        assert!(history.current().same_view(&first));
-        assert!(history.retained_page(library).is_none());
-        assert_eq!(history.pages().filter(|(page, _)| *page == profile).count(), 1);
+    fn mine_retains_the_dashboard_and_profile_but_not_full_lists() {
+        for profile in [Page::Mine(MineTab::Profile), Page::Mine(MineTab::Media)] {
+            let library = Page::Mine(MineTab::Library(Library::History));
+            let route = |page| PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+            let first = route(profile);
+            let mut history = History::new(first.clone());
+            history.push(route(library));
+            history.push(route(profile));
+            assert!(history.current().same_view(&first));
+            assert!(history.retained_page(library).is_none());
+            assert_eq!(history.pages().filter(|(page, _)| *page == profile).count(), 1);
+        }
     }
 
     #[test]

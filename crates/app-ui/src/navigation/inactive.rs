@@ -35,6 +35,7 @@ impl InactiveRoute {
     pub(crate) fn capture(route: &Route, cx: &App) -> Option<Self> {
         Some(match route {
             Route::List(page, state) => match &state.content {
+                PageContent::Media(_) => return None,
                 PageContent::Search { view, .. } => Self::Search(Box::new(view.read(cx).visit(cx))),
                 PageContent::Settings(visit) => {
                     Self::Settings(*page, visit.search_text(cx))

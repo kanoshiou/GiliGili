@@ -182,6 +182,7 @@ impl Library {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MineTab {
+    Media,
     Library(Library),
     Profile,
     Connections,
@@ -190,12 +191,14 @@ pub enum MineTab {
 
 impl MineTab {
     pub fn all() -> impl Iterator<Item = Self> {
-        std::iter::once(Self::Profile).chain(Library::ALL.into_iter().map(Self::Library))
+        [Self::Media, Self::Library(Library::Favorites), Self::Profile].into_iter()
     }
 
     pub fn primary(self) -> Self {
         match self {
             Self::Connections | Self::Blacklist => Self::Profile,
+            Self::Library(Library::Subscriptions) => Self::Library(Library::Favorites),
+            Self::Library(Library::History | Library::WatchLater | Library::Offline) => Self::Media,
             tab => tab,
         }
     }
@@ -206,7 +209,8 @@ impl MineTab {
             Self::Library(Library::Subscriptions) => "订阅",
             Self::Library(Library::Offline) => "离线",
             Self::Library(item) => item.label(),
-            Self::Profile => "主页",
+            Self::Media => "媒体库",
+            Self::Profile => "空间",
             Self::Connections => "关注与粉丝",
             Self::Blacklist => "屏蔽与黑名单",
         }
@@ -214,6 +218,7 @@ impl MineTab {
 
     pub fn icon(self) -> IconName {
         match self {
+            Self::Media => IconName::ListVideo,
             Self::Library(item) => item.icon(),
             Self::Profile => IconName::CircleUser,
             Self::Connections => IconName::Users,
