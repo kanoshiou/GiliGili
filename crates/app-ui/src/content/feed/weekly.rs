@@ -227,7 +227,7 @@ impl RenderOnce for WeeklyPicker {
             .trigger_style(StyleRefinement::default().h_full())
             .anchor(Anchor::TopCenter)
             .offset(px(4.))
-            .w(rems(18.75))
+            .w(rems(15.75))
             .max_w((window.viewport_size().width - px(16.)).max(px(0.)))
             .p_1()
             .trigger(trigger)
