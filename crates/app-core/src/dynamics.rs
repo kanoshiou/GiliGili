@@ -183,15 +183,9 @@ pub struct ReservationUpdate {
 pub struct Media {
     pub owner: Option<Person>,
     pub label: String,
-    pub target: Option<MediaTarget>,
+    pub target: Option<Url>,
     pub cover: Option<String>,
     pub kind: MediaKind,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum MediaTarget {
-    Content(Url),
-    Dynamic(DynamicId),
 }
 
 #[derive(Clone, Debug)]

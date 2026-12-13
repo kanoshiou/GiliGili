@@ -15,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb,
+    px,
 };
 
 use super::{ComposeMode, ComposerView, caption, flow, icon_button};
@@ -219,7 +219,7 @@ impl Picker {
             .gap_2()
             .p_3()
             .rounded_md()
-            .bg(rgb(palette.background))
+            .bg(palette.field_fill())
             .when_some(self.input.as_ref(), |panel, input| {
                 panel.child(
                     flow().child(Input::new(input).w(px(220.)).disabled(busy)).child(

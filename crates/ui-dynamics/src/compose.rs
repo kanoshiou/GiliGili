@@ -332,7 +332,7 @@ impl ComposerView {
             .px_3()
             .py_2()
             .border_b_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .child(
                 div()
                     .id("dynamic-editor-account")
@@ -424,7 +424,7 @@ impl ComposerView {
         flow()
             .justify_between()
             .border_t_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .px_3()
             .py_2()
             .child(
@@ -581,7 +581,7 @@ impl ComposerView {
             .gap_2()
             .rounded_md()
             .border_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .p_3()
             .child(caption("原动态", self.palette))
             .when_some(post.author.as_ref(), |card, person| {
@@ -627,7 +627,7 @@ impl ComposerView {
                     div()
                         .mx_4()
                         .border_b_1()
-                        .border_color(rgb(palette.border).opacity(0.65))
+                        .border_color(palette.panel_border().opacity(0.65))
                         .py_1()
                         .child(
                             Input::new(&self.title)
@@ -677,7 +677,7 @@ impl ComposerView {
                                         .max_w_full()
                                         .gap_1()
                                         .rounded_full()
-                                        .bg(rgb(palette.accent).opacity(0.12))
+                                        .bg(palette.accent_fill(0.12))
                                         .text_color(rgb(palette.accent))
                                         .pl_2()
                                         .pr_1()
@@ -752,9 +752,9 @@ impl ComposerView {
             .id("dynamic-editor-card")
             .flex()
             .flex_col()
-            .bg(rgb(palette.surface))
+            .bg(palette.surface_fill())
             .border_1()
-            .border_color(rgb(palette.border))
+            .border_color(palette.panel_border())
             .rounded(px(8.))
             .when(self.repost().is_none(), |card| {
                 card.drag_over::<ExternalPaths>(move |style, _, _, _| {
@@ -785,7 +785,7 @@ impl ComposerView {
                         .px_2()
                         .py_1()
                         .rounded(px(4.))
-                        .bg(rgb(palette.accent).opacity(0.08))
+                        .bg(palette.accent_fill(0.08))
                         .text_sm()
                         .text_color(rgb(palette.accent))
                         .child(message.clone()),
@@ -796,7 +796,7 @@ impl ComposerView {
                 card.child(
                     div()
                         .border_t_1()
-                        .border_color(rgb(palette.border))
+                        .border_color(palette.panel_border())
                         .p_2()
                         .child(picker.render(self, cx)),
                 )
@@ -814,7 +814,7 @@ impl Render for ComposerView {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(palette.background))
+            .when(!palette.has_wallpaper(), |editor| editor.bg(rgb(palette.background)))
             .text_color(rgb(palette.ink))
             .capture_key_down(cx.listener(Self::handle_key))
             .when(self.repost().is_none(), |editor| {

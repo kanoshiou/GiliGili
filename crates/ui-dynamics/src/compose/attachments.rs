@@ -471,7 +471,7 @@ impl ComposerView {
             .flex_col()
             .gap_2()
             .border_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .rounded_md()
             .p_2()
             .child(
@@ -507,7 +507,7 @@ impl ComposerView {
             .gap_3()
             .rounded_md()
             .border_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .p_3()
             .child(
                 flow()

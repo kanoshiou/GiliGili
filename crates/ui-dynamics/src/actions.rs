@@ -94,7 +94,6 @@ impl DynamicsView {
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.close_panel();
         self.panel = Some(panel);
-        self.menu = None;
         self.panel_scroll.set_offset(Default::default());
         cx.notify();
     }
@@ -314,8 +313,6 @@ impl DynamicsView {
             url: post.id.url().to_string(),
             source: ShareSource::Dynamic,
         };
-        self.menu = None;
-        cx.notify();
         cx.emit(DynamicsEvent::Share(card));
     }
 
@@ -399,7 +396,6 @@ impl DynamicsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu = None;
         if let PostUpdate::Report = update {
             self.close_panel();
             window.push_notification("已提交举报", cx);
@@ -478,7 +474,6 @@ impl DynamicsView {
                         api.feed_actions().block_creator(&writer.cookie, writer.csrf()?, author)
                     },
                     move |view, (), window, cx| {
-                        view.menu = None;
                         view.body.retain_posts(|post| {
                             post.author.as_ref().is_none_or(|person| person.id != author)
                         });
@@ -627,7 +622,6 @@ impl DynamicsView {
         if self.work.is_some() {
             return;
         }
-        self.menu = None;
         let directory = dirs::picture_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(std::env::temp_dir);
@@ -690,7 +684,6 @@ impl DynamicsView {
     }
 
     pub(super) fn manual_check(&mut self, post: DynamicId, cx: &mut Context<Self>) {
-        self.menu = None;
         self.check_visibility(post, Duration::ZERO, cx);
     }
 

@@ -541,7 +541,6 @@ pub struct DynamicsView {
     work: Option<Task<()>>,
     visibility_check: Option<Task<()>>,
     expanded: HashSet<DynamicId>,
-    menu: Option<DynamicId>,
     notice: Option<String>,
     scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
@@ -653,7 +652,6 @@ impl DynamicsView {
             work: None,
             visibility_check: None,
             expanded: HashSet::new(),
-            menu: None,
             notice: None,
             discussion_anchor: ScrollAnchor::for_handle(scroll.clone()),
             scroll,
@@ -805,7 +803,6 @@ impl DynamicsView {
         self.work.take();
         self.visibility_check.take();
         self.notice = None;
-        self.menu = None;
         self.comments = None;
         if let Body::Post(_, _, discussion) = &mut self.body {
             *discussion = Discussion::default();
@@ -897,7 +894,6 @@ impl DynamicsView {
     pub fn has_overlay(&self, cx: &gpui_kit::App) -> bool {
         self.composer.is_some()
             || self.panel.is_some()
-            || self.menu.is_some()
             || self.visible_comments().is_some_and(|comments| {
                 !matches!(self.body, Body::Post(..)) || comments.view.read(cx).has_panel()
             })
@@ -916,10 +912,6 @@ impl DynamicsView {
                 self.close_panel();
                 cx.notify();
             }
-            return true;
-        }
-        if self.menu.take().is_some() {
-            cx.notify();
             return true;
         }
         if let Some(comments) = self.visible_comments() {
@@ -1352,7 +1344,6 @@ impl DynamicsView {
                 }
                 cx.notify();
             });
-        self.menu = None;
         self.composer = Some((editor, events));
         cx.notify();
     }

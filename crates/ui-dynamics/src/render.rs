@@ -6,7 +6,7 @@ mod panel;
 use app_core::{
     Episode,
     accounts::Purpose,
-    dynamics::{MediaKind, MediaTarget, Person, Post, Source, Topic, TopicAction, topic_report_url},
+    dynamics::{MediaKind, Person, Post, Source, Topic, TopicAction, topic_report_url},
     links::LinkTarget,
     list::ListAction,
 };
@@ -38,10 +38,11 @@ use super::{
 fn dynamic_video(post: &Post) -> Option<Episode> {
     if let Some(media) = &post.media
         && let MediaKind::Video { duration, .. } = media.kind
-        && let Some(MediaTarget::Content(url)) = &media.target
+        && let Some(url) = &media.target
         && let Some(LinkTarget::Video(link)) = LinkTarget::parse(url.as_str())
     {
         return Some(Episode {
+            cover: media.cover.clone(),
             cid: None,
             link,
             title: media.label.clone(),
@@ -130,6 +131,9 @@ impl Render for DynamicsView {
             .min_h_0()
             .size_full()
             .relative()
+            .children(palette.reading_surface().map(|fill| {
+                div().absolute().inset_0().w_full().max_w(max_width).mx_auto().bg(fill)
+            }))
             .children((header.is_some() || self.notice.is_some()).then(|| {
                 div()
                     .w_full()
@@ -149,8 +153,8 @@ impl Render for DynamicsView {
                         header
                             .py_2()
                             .border_b_1()
-                            .border_color(rgb(palette.border))
-                            .bg(rgb(palette.background))
+                            .border_color(palette.panel_border())
+                            .when(!palette.has_wallpaper(), |header| header.bg(rgb(palette.background)))
                     })
                     .child(
                         div()
@@ -166,7 +170,7 @@ impl Render for DynamicsView {
                                     .px_2()
                                     .py_1()
                                     .rounded_md()
-                                    .bg(rgb(palette.hover))
+                                    .bg(palette.subtle_fill())
                             })),
                     )
             }))
@@ -473,9 +477,9 @@ impl DynamicsView {
                     self.section()
                         .p_4()
                         .rounded_lg()
-                        .bg(rgb(self.palette.surface))
+                        .bg(self.palette.surface_fill())
                         .border_1()
-                        .border_color(rgb(self.palette.border))
+                        .border_color(self.palette.panel_border())
                         .child(heading(if keyword.is_empty() {
                             "热门话题"
                         } else {
@@ -642,7 +646,7 @@ impl DynamicsView {
             .w_full()
             .min_h(self.scroll.bounds().size.height)
             .border_t_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(self.palette.panel_border())
             .px(ui::rem(DETAIL_GUTTER))
             .py_3();
         if let Some(comments) = self.visible_comments() {
@@ -688,7 +692,7 @@ impl DynamicsView {
                 0 => row.child(view.post_card(post, true, cx)),
                 1 => row
                     .border_t_1()
-                    .border_color(rgb(view.palette.border))
+                    .border_color(view.palette.panel_border())
                     .py_3()
                     .children(view.discussion_tabs(&cx.entity())),
                 _ => match people.rows.get(index - 2) {
@@ -733,7 +737,7 @@ impl DynamicsView {
                             FeedRow::Post(post) => view
                                 .post_card(post, false, cx)
                                 .when(index < count, |row| {
-                                    row.border_b_1().border_color(rgb(view.palette.border))
+                                    row.border_b_1().border_color(view.palette.panel_border())
                                 })
                                 .into_any_element(),
                             FeedRow::Folded(label) => {
@@ -890,9 +894,9 @@ impl DynamicsView {
         let status = if let Some(error) = &entry.refresh_error {
             status
                 .rounded_md()
-                .bg(rgb(self.palette.background))
+                .bg(self.palette.field_fill())
                 .border_1()
-                .border_color(rgb(self.palette.border))
+                .border_color(self.palette.panel_border())
                 .pl_3()
                 .child(self.muted("动态刷新失败"))
                 .child(
@@ -949,7 +953,7 @@ impl DynamicsView {
     }
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {
-        div().text_sm().text_color(rgb(self.palette.muted)).child(text.into())
+        ui::caption(self.palette).text_sm().child(text.into())
     }
 }
 

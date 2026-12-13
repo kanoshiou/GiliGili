@@ -201,11 +201,11 @@ impl DynamicsView {
                             div()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(if marked {
-                                    self.palette.accent
+                                .border_color(if marked {
+                                    rgb(self.palette.accent)
                                 } else {
-                                    self.palette.border
-                                }))
+                                    self.palette.panel_border()
+                                })
                                 .px_2()
                                 .py_2()
                                 .child(

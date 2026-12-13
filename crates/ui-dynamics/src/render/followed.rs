@@ -108,7 +108,7 @@ impl DynamicsView {
                     }),
             )
             .child(self.followed_status(feed, cx))
-            .child(div().flex_none().w(px(1.)).h_4().bg(rgb(self.palette.border)))
+            .child(div().flex_none().w(px(1.)).h_4().bg(self.palette.panel_border()))
             .child(
                 Button::new("dynamic-mine")
                     .ghost()
@@ -186,10 +186,10 @@ impl DynamicsView {
             .cursor_pointer()
             .selected(selected)
             .toggled(selected)
-            .bg(rgb(self.palette.hover).opacity(0.55))
+            .bg(self.palette.subtle_fill().opacity(0.55))
             .when(selected, |button| {
                 button
-                    .bg(rgb(self.palette.selection))
+                    .bg(self.palette.selection_fill())
                     .text_color(rgb(self.palette.accent))
             })
     }
@@ -208,7 +208,7 @@ impl DynamicsView {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .bg(rgb(self.palette.surface))
+                    .bg(self.palette.surface_fill())
                     .text_color(rgb(self.palette.muted))
                     .child(Icon::new(IconName::User).size(px(14.)))
             })

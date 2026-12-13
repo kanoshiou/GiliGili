@@ -2,10 +2,7 @@ use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
     comments::Source as CommentSource,
-    dynamics::{
-        AttachmentKind, MediaKind, MediaTarget, Reservation, ReservationControl, ReservationToggle,
-        Source,
-    },
+    dynamics::{AttachmentKind, MediaKind, Reservation, ReservationControl, ReservationToggle, Source},
     links::{CommentAnchor, LinkTarget},
 };
 use chrono::{DateTime, Local};
@@ -480,21 +477,19 @@ fn additional_media(extra: &Value) -> Option<Media> {
 
 fn original_media(item: &Value, id: DynamicId) -> Option<Media> {
     let url = text(&item["basic"]["jump_url"]).and_then(content_url)?;
-    let target = if matches!(
+    if matches!(
         item["type"].as_str(),
         Some("DYNAMIC_TYPE_DRAW" | "DYNAMIC_TYPE_WORD" | "DYNAMIC_TYPE_FORWARD")
     ) && url.port().is_none()
         && CommentSource::from_url(&url) == Some(CommentSource::Dynamic(id.0))
         && CommentAnchor::parse(&url).is_none()
     {
-        MediaTarget::Dynamic(id)
-    } else {
-        MediaTarget::Content(url)
-    };
+        return None;
+    }
     Some(Media {
         owner: None,
         label: "查看内容".into(),
-        target: Some(target),
+        target: Some(url),
         cover: None,
         kind: MediaKind::Other,
     })
@@ -519,7 +514,7 @@ fn media_card(card: &Value, fallback: Option<Url>) -> Option<Media> {
     Some(Media {
         owner: None,
         label: label.into(),
-        target: url.map(MediaTarget::Content),
+        target: url,
         cover: asset(&card["cover"]).or_else(|| array(&card["covers"]).iter().find_map(asset)),
         kind: if game {
             MediaKind::GameShare
@@ -831,10 +826,10 @@ mod tests {
     }
 
     #[test]
-    fn opens_own_dynamic_jump_in_native_detail() {
+    fn omits_redundant_dynamic_jump_cards() {
         let id = DynamicId(NonZeroU64::new(1277816349013311539).unwrap());
         let jump_url = "//www.bilibili.com/opus/1277816349013311539?from=dynamic#content";
-        let target = |kind, jump_url| {
+        let media = |kind, jump_url| {
             post(&json!({
                 "id_str": id.0.to_string(),
                 "type": kind,
@@ -843,14 +838,15 @@ mod tests {
             }))
             .unwrap()
             .media
-            .unwrap()
-            .target
         };
 
-        assert_eq!(target("DYNAMIC_TYPE_DRAW", jump_url), Some(MediaTarget::Dynamic(id)));
+        for kind in ["DYNAMIC_TYPE_DRAW", "DYNAMIC_TYPE_WORD", "DYNAMIC_TYPE_FORWARD"] {
+            assert!(media(kind, jump_url).is_none());
+        }
+        let target = |kind, url| media(kind, url).unwrap().target;
         assert_eq!(
             target("DYNAMIC_TYPE_ARTICLE", jump_url),
-            Some(MediaTarget::Content(Url::parse(&format!("https:{jump_url}")).unwrap()))
+            Some(Url::parse(&format!("https:{jump_url}")).unwrap())
         );
 
         for url in [
@@ -858,10 +854,7 @@ mod tests {
             "https://www.bilibili.com/opus/1277816349013311539#reply123",
             "https://www.bilibili.com:8443/opus/1277816349013311539",
         ] {
-            assert_eq!(
-                target("DYNAMIC_TYPE_DRAW", url),
-                Some(MediaTarget::Content(Url::parse(url).unwrap()))
-            );
+            assert_eq!(target("DYNAMIC_TYPE_DRAW", url), Some(Url::parse(url).unwrap()));
         }
     }
 
