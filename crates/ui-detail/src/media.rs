@@ -739,7 +739,8 @@ impl DetailView {
                 )
             } else {
                 let track = &streams.catalog.video[streams.selection.video];
-                (Some(video_label(track.quality, &track.label)), None)
+                let short = (track.quality == VideoQuality::P1080p60.code()).then_some("1080+");
+                (Some(video_label(track.quality, &track.label)), short)
             }
         });
         let automatic = streams.is_some_and(|streams| {
