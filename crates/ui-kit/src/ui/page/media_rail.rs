@@ -27,7 +27,7 @@ impl<'a> MediaRail<'a> {
         Self::from_grid(grid, settings.scale(), scroll, count)
     }
 
-    fn from_grid(grid: CardGrid, scale: f32, scroll: &'a ScrollHandle, count: usize) -> Self {
+    pub fn from_grid(grid: CardGrid, scale: f32, scroll: &'a ScrollHandle, count: usize) -> Self {
         Self {
             grid,
             scroll,
@@ -110,7 +110,16 @@ impl<'a> MediaRail<'a> {
         })])
     }
 
-    pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
+    pub fn reveal(&self, position: usize) {
+        let width = self.width();
+        let left = px(position as f32 * (width + self.gap()));
+        let viewport = px((self.grid.width + self.gap()) * f32::from(self.grid.columns) - self.gap());
+        let mut offset = self.scroll.offset();
+        offset.x = offset.x.clamp(-left, -left + (viewport - px(width)).max(px(0.)));
+        self.scroll.set_offset(offset);
+    }
+
+    pub fn controls(&self, actions: Div) -> Div {
         let mut actions = actions.flex().items_center().gap_1();
         let columns = usize::from(self.grid.columns);
         if self.count > columns {
@@ -131,6 +140,11 @@ impl<'a> MediaRail<'a> {
                 ));
             }
         }
+        actions
+    }
+
+    pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
+        let actions = self.controls(actions);
         div()
             .flex()
             .flex_wrap()
@@ -184,6 +198,37 @@ pub fn media_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_rail_reveals_keyboard_selection_without_wrapping() {
+        use gpui_kit::{TestAppContext, TestDispatcher, Window};
+
+        struct Page(ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let rail = MediaRail::from_grid(CardGrid::fit(340., 16., 1), 1., &self.0, 4);
+                let cards = div()
+                    .flex()
+                    .flex_none()
+                    .gap_x(px(rail.gap()))
+                    .children((0..4).map(|_| div().flex_none().w(px(rail.width())).h(px(180.))));
+                div().w(px(340.)).child(rail.row([cards]))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = app.add_window_view(|_, _| Page(scroll.clone()));
+        cx.run_until_parked();
+        assert_eq!(scroll.bounds().size.height, px(180.));
+        let rail = MediaRail::from_grid(CardGrid::fit(340., 16., 1), 1., &scroll, 4);
+        assert!(scroll.max_offset().x > px(2. * rail.width()));
+        rail.reveal(3);
+        assert!((scroll.offset().x + scroll.max_offset().x).abs() < px(1.));
+        rail.reveal(0);
+        assert_eq!(scroll.offset().x, px(0.));
+    }
 
     #[test]
     fn vertical_wheels_scroll_the_page_and_horizontal_wheels_scroll_only_the_rail() {

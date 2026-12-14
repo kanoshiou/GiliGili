@@ -14,7 +14,7 @@ use ui_kit::{
     ui::{
         self,
         grid::{CardGrid, selection_outline},
-        page::section_more_link,
+        page::{MediaRail, section_more_link},
         theme::StatusColor,
     },
 };
@@ -47,6 +47,14 @@ struct ResultGroup<'a> {
     heading: Option<&'static str>,
     more: Option<Category>,
     items: Vec<(usize, &'a SearchItem)>,
+}
+
+pub(super) fn live_preview(
+    items: &mut Vec<(usize, &SearchItem)>,
+    followed: impl Fn(&SearchItem) -> bool,
+) {
+    items.sort_by_key(|(_, item)| !followed(item));
+    items.truncate(MediaRail::LIMIT);
 }
 
 impl SearchView {
@@ -107,6 +115,16 @@ impl SearchView {
                     items.truncate(1);
                     Some(Category::User)
                 }
+                (CardKind::Live, true) => {
+                    live_preview(&mut items, |item| {
+                        results
+                            .ready
+                            .following
+                            .as_ref()
+                            .is_some_and(|state| state.contains(item, cx))
+                    });
+                    Some(Category::Live)
+                }
                 (CardKind::Season, true) => {
                     let limit = usize::from(grid.columns) * 2;
                     let more =
@@ -145,42 +163,67 @@ impl SearchView {
                 let grid = group.grid;
                 let keyboard = keyboard.clone();
                 let scroll = self.scroll.clone();
-                let section = grid
-                    .container()
-                    .items_stretch()
-                    .gap_y(px(if group.heading == Some("相关视频") {
-                        24. * scale
+                let rail = (group.more == Some(Category::Live)).then(|| {
+                    MediaRail::from_grid(grid, scale, &results.ready.live_scroll, group.items.len())
+                });
+                let columns = if rail.is_some() {
+                    group.items.len()
+                } else {
+                    usize::from(grid.columns)
+                };
+                let width = rail.as_ref().map_or(grid.width, MediaRail::width);
+                let section = if let Some(rail) = &rail {
+                    let selected = group.items.iter().position(|(index, _)| Some(*index) == active);
+                    let selection = selected.map(|index| (index, width));
+                    if results.ready.live_selection.replace(selection) != selection
+                        && let Some(position) = selected
+                    {
+                        rail.reveal(position);
+                    }
+                    div().flex().flex_none().gap_x(px(rail.gap()))
+                } else {
+                    grid.container()
+                }
+                .items_stretch()
+                .gap_y(px(if group.heading == Some("相关视频") {
+                    24. * scale
+                } else {
+                    grid.gap
+                }))
+                .on_children_prepainted({
+                    let keyboard = keyboard.clone();
+                    move |bounds, _, _| {
+                        keyboard
+                            .borrow_mut()
+                            .track_measured_segment(first, columns, &scroll, &bounds);
+                    }
+                })
+                .children(group.items.into_iter().map(|(index, item)| {
+                    let focus = interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
+                    let keyword = &results.key.keyword;
+                    let selected = active == Some(index);
+                    let tile = VideoTile::new(width, scale, window);
+                    let card = match &item.kind {
+                        SearchKind::Video(video) => {
+                            self.video_result(index, item, video, tile, keyword, focus, selected, cx)
+                        }
+                        SearchKind::Article { subtitle } => {
+                            self.result_row(index, item, subtitle, keyword, focus, selected, cx)
+                        }
+                        _ => self.distinct_card(
+                            index, item, tile, keyword, focus, selected, combined, window, cx,
+                        ),
+                    };
+                    if rail.is_some() {
+                        div().flex_none().w(px(width)).child(card).into_any_element()
                     } else {
-                        grid.gap
-                    }))
-                    .on_children_prepainted({
-                        let keyboard = keyboard.clone();
-                        move |bounds, _, _| {
-                            keyboard.borrow_mut().track_measured_segment(
-                                first,
-                                usize::from(grid.columns),
-                                &scroll,
-                                &bounds,
-                            );
-                        }
-                    })
-                    .children(group.items.into_iter().map(|(index, item)| {
-                        let focus = interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
-                        let keyword = &results.key.keyword;
-                        let selected = active == Some(index);
-                        let tile = VideoTile::new(grid.width, scale, window);
-                        match &item.kind {
-                            SearchKind::Video(video) => {
-                                self.video_result(index, item, video, tile, keyword, focus, selected, cx)
-                            }
-                            SearchKind::Article { subtitle } => {
-                                self.result_row(index, item, subtitle, keyword, focus, selected, cx)
-                            }
-                            _ => self.distinct_card(
-                                index, item, tile, keyword, focus, selected, combined, window, cx,
-                            ),
-                        }
-                    }));
+                        card
+                    }
+                }));
+                let section = match &rail {
+                    Some(rail) => rail.row([section]).into_any_element(),
+                    None => section.into_any_element(),
+                };
                 let more = group.more.map(|category| {
                     section_more_link(
                         format!("more-search-results-{}", category.label()),
@@ -204,7 +247,11 @@ impl SearchView {
                                 .font_weight(FontWeight::MEDIUM)
                                 .children(group.heading),
                         )
-                        .children(more)
+                        .child(
+                            rail.as_ref()
+                                .map_or_else(div, |rail| rail.controls(div()))
+                                .children(more),
+                        )
                 });
                 div().flex().flex_col().gap_2().children(heading).child(section)
             }))

@@ -215,6 +215,7 @@ pub struct SearchSeason {
 
 #[derive(Clone)]
 pub struct SearchLive {
+    pub room: NonZeroU64,
     pub is_live: Option<bool>,
     pub viewers: Option<u64>,
     pub author: Option<String>,

@@ -599,25 +599,29 @@ impl Entry {
                 uid,
                 live_status,
                 online,
-            } => (
-                LinkTarget::parse(&format!("https://live.bilibili.com/{}", NonZeroU64::new(roomid?)?))?,
-                title,
-                SearchKind::Live(SearchLive {
-                    is_live: match live_status {
-                        Some(1) => Some(true),
-                        Some(0 | 2) => Some(false),
-                        _ => None,
-                    },
-                    viewers: online,
-                    author: uname.as_deref().and_then(nonempty),
-                    category: cate_name.as_deref().and_then(nonempty),
-                }),
-                [cover, user_cover, pic]
-                    .iter()
-                    .flatten()
-                    .find_map(|url| search_cover(url)),
-                uid.and_then(NonZeroU64::new),
-            ),
+            } => {
+                let room = NonZeroU64::new(roomid?)?;
+                (
+                    LinkTarget::parse(&format!("https://live.bilibili.com/{room}"))?,
+                    title,
+                    SearchKind::Live(SearchLive {
+                        room,
+                        is_live: match live_status {
+                            Some(1) => Some(true),
+                            Some(0 | 2) => Some(false),
+                            _ => None,
+                        },
+                        viewers: online,
+                        author: uname.as_deref().and_then(nonempty),
+                        category: cate_name.as_deref().and_then(nonempty),
+                    }),
+                    [cover, user_cover, pic]
+                        .iter()
+                        .flatten()
+                        .find_map(|url| search_cover(url)),
+                    uid.and_then(NonZeroU64::new),
+                )
+            }
             Self::User { mid, uname, upic, fans, videos, usign } => {
                 let uid = NonZeroU64::new(mid?)?;
                 (
@@ -878,6 +882,7 @@ mod tests {
         let SearchKind::Live(live_metadata) = &live.kind else {
             panic!("expected a live result");
         };
+        assert_eq!(live_metadata.room.get(), 44);
         assert_eq!(live_metadata.is_live, Some(true));
         assert_eq!(live_metadata.viewers, Some(123));
         assert_eq!(live_metadata.author.as_deref(), Some("作者"));

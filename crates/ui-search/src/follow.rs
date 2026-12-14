@@ -6,6 +6,7 @@ use app_core::{
     links::LinkTarget,
     pgc::{FollowStatus, SeasonLink},
     pgc_browse::{BrowseKind, FollowChange, PgcCard},
+    search::{SearchItem, SearchKind},
     space::relations::{RelationEdit, RelationshipChange},
 };
 use gpui_kit::{
@@ -26,7 +27,7 @@ use ui_core::accounts::AccountChanges;
 use ui_core::snapshot::publish_follow_change;
 use ui_kit::ui::page::soft_accent_colors;
 
-use super::SearchView;
+use super::{LiveFollowing, SearchAccount, SearchView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum FollowTarget {
@@ -152,7 +153,79 @@ impl SearchFollows {
     }
 }
 
+impl LiveFollowing {
+    pub(super) fn contains(&self, item: &SearchItem, cx: &App) -> bool {
+        if self.revision != AccountChanges::revision(cx, Purpose::Main) {
+            return false;
+        }
+        if let Some(uid) = item.uid
+            && let Some(FollowState::Confirmed(followed)) =
+                SearchFollows::state(FollowTarget::User(uid), cx)
+        {
+            return *followed;
+        }
+        matches!(&item.kind, SearchKind::Live(live) if self.rooms.contains(&live.room))
+    }
+}
+
 impl SearchView {
+    pub(super) fn load_live_following(&mut self, cx: &mut Context<Self>) {
+        let Some(results) = &mut self.results else { return };
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        if results.key.account == SearchAccount::Incognito
+            || results
+                .ready
+                .following
+                .as_ref()
+                .is_some_and(|state| state.revision == revision)
+            || !results.has_live_preview()
+        {
+            return;
+        }
+        let api = ui_core::services::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let identity = cx
+                .background_executor()
+                .spawn(async move { VideoIdentity::selected(&api).map(|identity| (api, identity)) })
+                .await;
+            let Ok((api, Some(identity))) = identity else {
+                return;
+            };
+            let mut rooms = std::collections::HashSet::new();
+            let mut page = std::num::NonZeroU32::MIN;
+            loop {
+                let api = api.clone();
+                let cookie = identity.account().cookie.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { api.live_directory().live_following(page, &cookie) })
+                    .await;
+                let Ok(batch) = result else {
+                    eprintln!("Search live following: failed to load page {page}");
+                    break;
+                };
+                let previous = rooms.len();
+                rooms.extend(batch.rooms.into_iter().map(|room| room.room));
+                if !batch.has_next || rooms.len() == previous {
+                    break;
+                }
+                let Some(next) = page.checked_add(1) else { break };
+                page = next;
+            }
+            let _ = view.update(cx, |view, cx| {
+                if revision == AccountChanges::revision(cx, Purpose::Main)
+                    && let Some(state) = view.results.as_mut().and_then(|r| r.ready.following.as_mut())
+                {
+                    state.rooms = rooms;
+                    cx.notify();
+                }
+            });
+        });
+        results.ready.following =
+            Some(LiveFollowing { revision, rooms: Default::default(), _task: task });
+        cx.notify();
+    }
+
     pub(super) fn follow_control(
         &self,
         target: FollowTarget,

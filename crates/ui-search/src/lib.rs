@@ -6,7 +6,8 @@ mod hints;
 mod render;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
     time::Duration,
@@ -25,7 +26,7 @@ use app_core::{
     accounts::Purpose,
     history::SearchHint,
     links::{CommentAnchor, LinkTarget, VideoLink},
-    search::{Category, Filters, SearchDefaultAction, SearchItem, SearchPage},
+    search::{Category, Filters, SearchDefaultAction, SearchItem, SearchKind, SearchPage},
 };
 
 use ui_core::accounts::AccountChanges;
@@ -37,6 +38,7 @@ use ui_core::{
     },
     services::LocalHistory,
     shortcuts::GridCommand,
+    snapshot::Read,
 };
 use ui_kit::ui::{
     Palette,
@@ -123,8 +125,18 @@ enum ResultsState {
 
 #[derive(Default)]
 struct ReadyResults {
+    live_supplement: Read<()>,
+    live_scroll: ScrollHandle,
+    live_selection: Cell<Option<(usize, f32)>>,
+    following: Option<LiveFollowing>,
     items: Rc<Vec<SearchItem>>,
     keyboard: Rc<RefCell<GridSelection<usize>>>,
+}
+
+struct LiveFollowing {
+    revision: u64,
+    rooms: HashSet<NonZeroU64>,
+    _task: Task<()>,
 }
 
 #[derive(Clone)]
@@ -132,6 +144,7 @@ struct ResultsVisit {
     key: SearchKey,
     items: Rc<Vec<SearchItem>>,
     state: ResultsVisitState,
+    live_supplement_loaded: bool,
     offset: Point<Pixels>,
 }
 
@@ -164,15 +177,61 @@ impl ResultsVisitState {
 }
 
 impl Results {
+    fn fetch(
+        &self,
+        category: Category,
+        filters: Filters,
+        page: NonZeroU32,
+        cx: &Context<SearchView>,
+    ) -> Task<Result<SearchPage, RequestError>> {
+        let api = ui_core::services::application(cx);
+        let SearchKey { keyword, account, .. } = self.key.clone();
+        cx.background_executor().spawn(async move {
+            let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
+            api.search().search(&keyword, category, filters, page, cookie.as_ref())
+        })
+    }
+
+    fn has_live_preview(&self) -> bool {
+        self.key.category == Category::All
+            && self
+                .ready
+                .items
+                .iter()
+                .any(|item| matches!(item.kind, SearchKind::Live(_)))
+    }
+
+    fn append(&mut self, incoming: impl IntoIterator<Item = SearchItem>) {
+        let items = Rc::make_mut(&mut self.ready.items);
+        for item in incoming {
+            if self.key.category == Category::All
+                && let SearchKind::Live(live) = &item.kind
+                && live.is_live != Some(true)
+            {
+                continue;
+            }
+            if !items.iter().any(|existing| existing.target == item.target) {
+                items.push(item);
+            }
+        }
+    }
+
+    fn accept_live_supplement(&mut self, result: Result<SearchPage, RequestError>) {
+        self.ready.live_supplement = result
+            .map(|page| {
+                self.append(
+                    page.items
+                        .into_iter()
+                        .filter(|item| matches!(item.kind, SearchKind::Live(_))),
+                );
+            })
+            .into();
+    }
+
     fn accept(&mut self, page: NonZeroU32, result: Result<SearchPage, RequestError>) {
         match result {
             Ok(next) => {
-                let items = Rc::make_mut(&mut self.ready.items);
-                for item in next.items {
-                    if !items.iter().any(|existing| existing.target == item.target) {
-                        items.push(item);
-                    }
-                }
+                self.append(next.items);
                 self.state = if next.has_next {
                     page.checked_add(1).map_or(ResultsState::End, ResultsState::Waiting)
                 } else {
@@ -337,6 +396,7 @@ impl SearchView {
                 key: results.key.clone(),
                 items: results.ready.items.clone(),
                 state: ResultsVisitState::capture(&results.state),
+                live_supplement_loaded: matches!(results.ready.live_supplement, Read::Ready(())),
                 offset: self.scroll.offset(),
             }),
         }
@@ -353,9 +413,18 @@ impl SearchView {
                 self.scroll.set_offset(results.offset);
                 self.results = Some(Results {
                     key: results.key,
-                    ready: ReadyResults { items: results.items, ..ReadyResults::default() },
+                    ready: ReadyResults {
+                        items: results.items,
+                        live_supplement: if results.live_supplement_loaded {
+                            Read::Ready(())
+                        } else {
+                            Read::Idle
+                        },
+                        ..ReadyResults::default()
+                    },
                     state: results.state.restore(),
                 });
+                self.load_live_preview(cx);
                 if let Some(Results { state: ResultsState::Waiting(page), ready, .. }) = &self.results
                     && ready.items.is_empty()
                 {
@@ -452,6 +521,7 @@ impl SearchView {
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) {
         let revision = AccountChanges::revision(cx, Purpose::Recommendations);
         if self.account_revision == revision {
+            self.load_live_following(cx);
             return;
         }
         self.account_revision = revision;
@@ -701,6 +771,27 @@ impl SearchView {
         }
     }
 
+    fn load_live_preview(&mut self, cx: &mut Context<Self>) {
+        self.load_live_following(cx);
+        let Some(results) = &mut self.results else { return };
+        if !matches!(results.ready.live_supplement, Read::Idle) || !results.has_live_preview() {
+            return;
+        }
+        let request = results.fetch(Category::Live, Filters::default(), NonZeroU32::MIN, cx);
+        let task = cx.spawn(async move |view, cx| {
+            let result = request.await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(results) = &mut view.results
+                    && results.key.account == SearchAccount::current(cx)
+                {
+                    results.accept_live_supplement(result);
+                    cx.notify();
+                }
+            });
+        });
+        results.ready.live_supplement = Read::Loading { _task: task };
+    }
+
     fn load_page(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
         let Some(results) = &mut self.results else {
             return;
@@ -708,21 +799,15 @@ impl SearchView {
         let Ok(filters) = results.key.filters else {
             return;
         };
-        let api = ui_core::services::application(cx);
-        let SearchKey { keyword, category, account, .. } = results.key.clone();
+        let fetch = results.fetch(results.key.category, filters, page, cx);
         let request = cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
-                    api.search().search(&keyword, category, filters, page, cookie.as_ref())
-                })
-                .await;
+            let result = fetch.await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(results) = &mut view.results
                     && results.key.account == SearchAccount::current(cx)
                 {
                     results.accept(page, result);
+                    view.load_live_preview(cx);
                     cx.notify();
                 }
             });
@@ -906,9 +991,109 @@ fn looks_like_url(term: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use app_core::search::SearchKind;
-
     use super::*;
+
+    fn room(id: u64, is_live: Option<bool>) -> SearchItem {
+        SearchItem {
+            target: LinkTarget::parse(&format!("https://live.bilibili.com/{id}")).unwrap(),
+            title: format!("直播 {id}"),
+            kind: SearchKind::Live(app_core::search::SearchLive {
+                room: NonZeroU64::new(id).unwrap(),
+                is_live,
+                viewers: None,
+                author: None,
+                category: None,
+            }),
+            cover: None,
+            uid: NonZeroU64::new(id),
+        }
+    }
+
+    fn combined_results() -> Results {
+        let first = NonZeroU32::MIN;
+        Results {
+            key: SearchKey {
+                keyword: "白银之城".into(),
+                category: Category::All,
+                account: SearchAccount::Incognito,
+                filters: Ok(Filters::default()),
+            },
+            ready: ReadyResults::default(),
+            state: ResultsState::Waiting(first),
+        }
+    }
+
+    #[test]
+    fn live_search_expands_three_rooms_without_changing_combined_pagination() {
+        let mut results = combined_results();
+        let first = NonZeroU32::MIN;
+        assert!(!results.has_live_preview());
+        results.accept(
+            first,
+            Ok(SearchPage {
+                items: (1..=3).map(|id| room(id, Some(true))).collect(),
+                has_next: true,
+            }),
+        );
+        assert!(results.has_live_preview());
+        let original = results.ready.items.clone();
+        let mut extra = (2..=20).map(|id| room(id, Some(true))).collect::<Vec<_>>();
+        extra.extend([room(21, Some(false)), room(22, None)]);
+        let mut article = room(23, None);
+        article.kind = SearchKind::Article { subtitle: String::new() };
+        extra.push(article);
+        results.accept_live_supplement(Ok(SearchPage { items: extra, has_next: false }));
+        assert_eq!(original.len(), 3);
+        assert!(matches!(results.ready.live_supplement, Read::Ready(())));
+        assert!(matches!(results.state, ResultsState::Waiting(page) if page.get() == 2));
+        let ids: Vec<_> = results.ready.items.iter().map(|item| item.uid.unwrap().get()).collect();
+        assert_eq!(ids, (1..=20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn failed_live_search_preserves_the_initial_rooms_and_combined_footer() {
+        let mut results = combined_results();
+        results.accept(
+            NonZeroU32::MIN,
+            Ok(SearchPage { items: vec![room(1, Some(true))], has_next: false }),
+        );
+        let original = results.ready.items.clone();
+        results.accept_live_supplement(Err(RequestError::Retryable("连接中断".into())));
+        assert!(matches!(results.ready.live_supplement, Read::Failed(_)));
+        assert!(matches!(results.state, ResultsState::End));
+        assert!(Rc::ptr_eq(&original, &results.ready.items));
+    }
+
+    #[test]
+    fn combined_live_preview_filters_before_dedup_and_prioritizes_before_limiting() {
+        let first = NonZeroU32::MIN;
+        let mut results = combined_results();
+        let offline = || SearchPage {
+            items: vec![room(1, Some(false)), room(2, None)],
+            has_next: true,
+        };
+        results.accept(first, Ok(offline()));
+        assert!(results.ready.items.is_empty());
+        results.accept(
+            first.checked_add(1).unwrap(),
+            Ok(SearchPage {
+                items: (1..=20).map(|id| room(id, Some(true))).collect(),
+                has_next: false,
+            }),
+        );
+        let mut items: Vec<_> = results.ready.items.iter().enumerate().collect();
+        cards::live_preview(&mut items, |item| matches!(item.uid.map(NonZeroU64::get), Some(3 | 19)));
+        assert_eq!(items.len(), ui_kit::ui::page::MediaRail::LIMIT);
+        assert_eq!(
+            items.iter().take(5).map(|(index, _)| *index).collect::<Vec<_>>(),
+            [2, 18, 0, 1, 3]
+        );
+
+        results.key.category = Category::Live;
+        results.ready = ReadyResults::default();
+        results.accept(first, Ok(offline()));
+        assert_eq!(results.ready.items.len(), 2);
+    }
 
     #[test]
     fn updating_the_search_blacklist_refilters_loaded_results_without_losing_them() {
