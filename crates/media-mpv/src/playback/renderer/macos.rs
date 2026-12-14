@@ -10,7 +10,7 @@ use std::{
 use glow::HasContext;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{Frame, SharedFrame, SuperResolution};
+use media_core::playback::{Frame, SharedFrame};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFType};
 use objc2_core_video::{
     CVPixelBufferCreate, CVPixelBufferGetIOSurface, kCVPixelBufferIOSurfacePropertiesKey,
@@ -20,7 +20,7 @@ use objc2_core_video::{
 use objc2_io_surface::IOSurfaceRef;
 use video_frame::{ImportFeedback, macos::Frame as CoreVideoFrame};
 
-use super::{RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState};
+use super::{RenderContext, end_param, param, render_image};
 
 const CGL_COLOR_SIZE: u32 = 8;
 const CGL_ALPHA_SIZE: u32 = 11;
@@ -62,12 +62,12 @@ pub(super) struct CglRenderer<'mpv> {
     framebuffer: Framebuffer,
     shared: Option<SharedOutput>,
     native: Option<videotoolbox::VideoToolbox>,
-    native_visible: bool,
-    super_resolution: SuperResolutionState<'mpv>,
+    pub(super) native_visible: bool,
+    native_frame: Option<Arc<CoreVideoFrame>>,
     layout: Option<FrameLayout>,
     redraw: bool,
     submission: Submission,
-    max_size: u32,
+    pub(super) max_size: u32,
     cgl: Cgl,
 }
 
@@ -119,22 +119,13 @@ impl<'mpv> CglRenderer<'mpv> {
             shared: shared.then(|| SharedOutput::new(gl)),
             native: shared.then(videotoolbox::VideoToolbox::load).flatten(),
             native_visible: false,
-            super_resolution: SuperResolutionState::new(mpv, max_texture_size),
+            native_frame: None,
             layout: None,
             redraw: false,
             submission: Submission::Idle,
-            max_size,
+            max_size: max_size.min(max_texture_size),
             cgl,
         })
-    }
-
-    pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
-        self.redraw |= self.super_resolution.request(mode)?;
-        Ok(())
-    }
-
-    pub(super) fn super_resolution(&self) -> SuperResolution {
-        self.super_resolution.effective()
     }
 
     pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
@@ -171,6 +162,7 @@ impl<'mpv> CglRenderer<'mpv> {
     pub(super) fn trim(&mut self) {
         self.submission = Submission::Idle;
         self.native_visible = false;
+        self.native_frame = None;
         if let Some(shared) = &mut self.shared {
             shared.trim();
         }
@@ -179,9 +171,10 @@ impl<'mpv> CglRenderer<'mpv> {
 
     pub(super) fn frame(
         &mut self,
-        mut size: [u32; 2],
+        size: [u32; 2],
         rotation: i64,
         mirrored: bool,
+        direct: bool,
     ) -> Result<Option<Frame>, String> {
         if let Some(error) = self
             .shared
@@ -191,19 +184,17 @@ impl<'mpv> CglRenderer<'mpv> {
         {
             self.fallback(&error);
         }
-        if size[0].max(size[1]) > self.max_size {
-            size = fit(size, [self.max_size; 2]);
-        }
         if self
             .native
             .as_ref()
             .is_some_and(videotoolbox::VideoToolbox::import_failed)
         {
             self.native = None;
+            self.native_frame = None;
             self.redraw = true;
         }
         let layout = FrameLayout { size, rotation, mirrored };
-        let direct = self.super_resolution.allows_direct() && rotation.rem_euclid(360) == 0 && !mirrored;
+        let direct = direct && rotation.rem_euclid(360) == 0 && !mirrored;
         let redraw = self.layout.is_some_and(|previous| previous != layout || self.redraw);
         if let Some(shared) = &mut self.shared {
             let requested = std::mem::take(&mut self.submission) != Submission::Idle || redraw;
@@ -226,11 +217,17 @@ impl<'mpv> CglRenderer<'mpv> {
                         self.layout = Some(layout);
                         return Ok(None);
                     }
-                    if updated
-                        && direct
-                        && let Some(frame) =
-                            self.native.as_ref().and_then(|native| native.frame(&self.context))
+                    if updated {
+                        self.native_frame = None;
+                    }
+                    if direct
+                        && let Some(frame) = self
+                            .native
+                            .as_ref()
+                            .and_then(|native| native.frame(&self.context))
+                            .or_else(|| self.native_frame.clone())
                     {
+                        self.native_frame = Some(frame.clone());
                         self.layout = Some(layout);
                         self.redraw = false;
                         self.native_visible = true;
@@ -246,7 +243,6 @@ impl<'mpv> CglRenderer<'mpv> {
                         },
                         _ => None,
                     };
-                    self.super_resolution.update()?;
                     match shared
                         .submit(&self.context, &self.cgl, layout, slot)
                         .and_then(|()| shared.poll(layout))
@@ -265,7 +261,6 @@ impl<'mpv> CglRenderer<'mpv> {
         } else if !self.context.has_frame() && !redraw {
             return Ok(None);
         }
-        self.super_resolution.update()?;
         let frame = self.framebuffer.render_pixels(&self.context, size)?;
         self.layout = Some(layout);
         self.redraw = false;
@@ -273,8 +268,13 @@ impl<'mpv> CglRenderer<'mpv> {
     }
 
     pub(super) fn discard_pending_frame(&mut self) {
-        self.submission = Submission::Idle;
         self.native_visible = false;
+        self.native_frame = None;
+        self.cancel_submission();
+    }
+
+    pub(super) fn cancel_submission(&mut self) {
+        self.submission = Submission::Idle;
         if let Some(pending) = self.shared.as_mut().and_then(|shared| shared.pending.as_mut()) {
             pending.layout = None;
         }
@@ -284,6 +284,7 @@ impl<'mpv> CglRenderer<'mpv> {
         eprintln!("视频共享失败（{error}），已切换到 OpenGL 像素输出");
         self.shared = None;
         self.native = None;
+        self.native_frame = None;
         self.native_visible = false;
         self.redraw = true;
     }

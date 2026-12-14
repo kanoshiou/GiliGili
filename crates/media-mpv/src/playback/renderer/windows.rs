@@ -2,7 +2,7 @@ use std::{ffi::c_void, ptr, slice, sync::Arc};
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{BgraImage, Frame, SharedFrame, SuperResolution};
+use media_core::playback::{BgraImage, Frame, SharedFrame};
 use video_frame::{
     ImportFeedback,
     windows::{self as video, Slot, Target},
@@ -27,7 +27,7 @@ use windows::{
     core::{Error, Interface},
 };
 
-use super::{RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState};
+use super::{RenderContext, end_param, param, render_image};
 
 const D3D11_INIT_PARAMS: sys::mpv_render_param_type = 21;
 const D3D11_FBO: sys::mpv_render_param_type = 22;
@@ -48,9 +48,8 @@ pub(super) struct D3d11Renderer<'mpv> {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     output: Output,
-    super_resolution: SuperResolutionState<'mpv>,
     layout: Option<([u32; 2], i64, bool)>,
-    max_size: u32,
+    pub(super) max_size: u32,
     redraw: bool,
 }
 
@@ -112,20 +111,10 @@ impl<'mpv> D3d11Renderer<'mpv> {
             device,
             context,
             output,
-            super_resolution: SuperResolutionState::new(mpv, max_size),
             layout: None,
             max_size,
             redraw: false,
         })
-    }
-
-    pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
-        self.redraw |= self.super_resolution.request(mode)?;
-        Ok(())
-    }
-
-    pub(super) fn super_resolution(&self) -> SuperResolution {
-        self.super_resolution.effective()
     }
 
     pub(super) fn redraw(&mut self) {
@@ -149,11 +138,6 @@ impl<'mpv> D3d11Renderer<'mpv> {
         rotation: i64,
         mirrored: bool,
     ) -> Result<Option<Frame>, String> {
-        let size = if size.into_iter().any(|axis| axis > self.max_size) {
-            fit(size, [self.max_size; 2])
-        } else {
-            size
-        };
         let layout = (size, rotation, mirrored);
         if let Output::Shared(shared) = &self.output
             && let Some(reason) = shared.feedback.failure()
@@ -166,7 +150,6 @@ impl<'mpv> D3d11Renderer<'mpv> {
         if !has_frame && self.layout.is_none_or(|previous| previous == layout && !self.redraw) {
             return Ok(None);
         }
-        self.super_resolution.update()?;
 
         if let Output::Shared(shared) = &mut self.output {
             let feedback = shared.feedback.clone();

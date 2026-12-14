@@ -52,6 +52,69 @@ fn suspension_restores_the_configured_read_ahead_and_pause() {
 }
 
 #[test]
+fn playing_video_reports_timing_samples_and_clears_them_when_paused() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let (player, mut updates) = start(&backend, video.path(), false);
+    let measured = next_matching(&mut updates, |update| {
+        update.status.as_ref().is_some_and(|status| {
+            status.stats.render_call.is_some() && status.stats.delivery_interval.is_some()
+        })
+    });
+    let timings = measured.status.unwrap().stats;
+    assert!(timings.render_call.is_some_and(|t| t.samples > 0 && t.p95 >= t.p50));
+    assert!(timings.delivery_interval.is_some_and(|t| t.p95 > Duration::ZERO));
+    player.send(Command::SetPaused(true));
+    let paused = next_matching(&mut updates, |update| {
+        update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == Phase::Paused)
+    });
+    let stats = paused.status.unwrap().stats;
+    assert!(stats.render_call.is_none() && stats.delivery_interval.is_none());
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[test]
+#[ignore = "requires GPU rendering"]
+fn changing_the_shader_restarts_profiling_before_the_next_sample() {
+    use media_core::playback::{EnhancementState, SuperResolution};
+
+    let backend = MpvBackend::default();
+    let video = video();
+    let mut options = video_options(false);
+    options.output.hardware = HardwareDecode::Auto;
+    let (player, mut updates) = backend
+        .start(Source::File(video.path().to_owned()), String::new(), options, "GiliGili test")
+        .unwrap();
+    player.resize(64., 64., 1.);
+    for mode in [SuperResolution::Fsr, SuperResolution::Efficiency] {
+        player.send(Command::SetSuperResolution(mode));
+        let switching = next_matching(&mut updates, |update| {
+            update.status.as_ref().is_some_and(|status| {
+                status.super_resolution.selected == mode && status.phase == Phase::Playing
+            })
+        });
+        let stats = switching.status.unwrap().stats;
+        assert!(stats.delivery_interval.is_none() && stats.render_call.is_none());
+        let measured = next_matching(&mut updates, |update| {
+            update
+                .status
+                .as_ref()
+                .is_some_and(|status| status.stats.render_call.is_some())
+        });
+        let status = measured.status.unwrap();
+        assert_eq!(status.super_resolution.selected, mode);
+        assert_eq!(status.super_resolution.state, EnhancementState::Submitted);
+        assert!(status.stats.delivery_interval.is_some());
+    }
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[test]
 fn a_suspended_player_repaints_after_resuming_paused() {
     let backend = MpvBackend::default();
     let video = video();

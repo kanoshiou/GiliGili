@@ -7,8 +7,8 @@ use libmpv2::{Format, GetData, Mpv};
 use libmpv2_sys as sys;
 use media_core::{
     playback::{
-        AudioStreamInfo, CdnEndpoint, DynamicRange, HardwareDecoder, PlaybackInfo, PlaybackStats,
-        VideoColor, VideoStreamInfo,
+        AudioStreamInfo, CdnEndpoint, DynamicRange, FrameTimings, HardwareDecoder, PlaybackInfo,
+        PlaybackStats, VideoColor, VideoStreamInfo,
     },
     source::MediaCandidate,
 };
@@ -43,17 +43,42 @@ impl Measurements {
             self.stats = playback_stats(mpv, info.video.is_some(), info.audio.is_some(), self.online);
         }
         self.stats.render_fps = self.render.sample(now, rendering && info.video.is_some());
+        self.stats.render_call = self.render.calls.summary;
+        self.stats.delivery_interval = self.render.intervals.summary;
         self.stats.clone()
     }
 
+    pub(super) fn render_call(&mut self, elapsed: Duration) {
+        if self.render.window.is_some() {
+            self.render.calls.push(elapsed);
+        }
+    }
+
     pub(super) fn frame(&mut self) {
+        self.delivered(Instant::now());
+    }
+
+    fn delivered(&mut self, now: Instant) {
         if let Some(window) = &mut self.render.window {
             window.frames += 1;
+            if let Some(previous) = window.last_frame.replace(now) {
+                self.render.intervals.push(now.saturating_duration_since(previous));
+            }
         }
     }
 
     pub(super) fn reset_render(&mut self) {
         self.render = RenderRate::default();
+    }
+
+    pub(super) fn reset_timings(&mut self) {
+        if let Some(window) = &mut self.render.window {
+            window.last_frame = None;
+        }
+        for timings in [&mut self.render.calls, &mut self.render.intervals] {
+            timings.samples.clear();
+            timings.summary = None;
+        }
     }
 }
 
@@ -61,11 +86,41 @@ impl Measurements {
 struct RenderRate {
     window: Option<RenderWindow>,
     fps: Option<f64>,
+    calls: Timings,
+    intervals: Timings,
 }
 
 struct RenderWindow {
     started: Instant,
     frames: u32,
+    last_frame: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Timings {
+    samples: Vec<Duration>,
+    summary: Option<FrameTimings>,
+}
+
+impl Timings {
+    fn push(&mut self, elapsed: Duration) {
+        if self.samples.len() < 512 {
+            self.samples.push(elapsed);
+        }
+    }
+
+    fn finish(&mut self) {
+        let samples = self.samples.len();
+        self.summary = (samples > 0).then(|| {
+            self.samples.sort_unstable();
+            FrameTimings {
+                samples,
+                p50: self.samples[(samples - 1) / 2],
+                p95: self.samples[(samples * 95).div_ceil(100) - 1],
+            }
+        });
+        self.samples.clear();
+    }
 }
 
 impl RenderRate {
@@ -74,10 +129,14 @@ impl RenderRate {
             *self = Self::default();
             return None;
         }
-        let window = self.window.get_or_insert(RenderWindow { started: now, frames: 0 });
+        let window =
+            self.window
+                .get_or_insert(RenderWindow { started: now, frames: 0, last_frame: None });
         let elapsed = now.duration_since(window.started);
         if elapsed >= STATS_INTERVAL {
             self.fps = Some(f64::from(window.frames) / elapsed.as_secs_f64());
+            self.calls.finish();
+            self.intervals.finish();
             window.started = now;
             window.frames = 0;
         }

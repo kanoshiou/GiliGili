@@ -1,3 +1,4 @@
+use app_core::pgc::SeasonKind;
 use app_core::streams::{
     AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference, VideoQuality,
     VideoQualityPreference,
@@ -16,11 +17,14 @@ use gpui_kit::{
 
 use crate::{
     SettingsView,
-    preferences::media::{MediaPrefs, StreamPrefs},
+    preferences::media::{EnhancementPrefs, EnhancementPreset, MediaPrefs, StreamPrefs},
 };
 use media_core::playback::{Buffer, HardwareDecode, SuperResolution, Volume};
 
-use crate::ui::settings::{SECTION_GAP, SettingRow, hint, section};
+use crate::ui::{
+    quality::EnhancementChoice,
+    settings::{SECTION_GAP, SettingRow, SettingsChoice, hint, section},
+};
 
 use super::{
     Card, choice,
@@ -93,6 +97,32 @@ fn engine_summary(prefs: &MediaPrefs) -> String {
     format!("{label} · {hardware}")
 }
 
+pub(super) fn matches_enhancement(title: &str, query: &str) -> bool {
+    let previous = match title {
+        "默认方案" => "默认超分辨率",
+        "番剧与国创" => "番剧超分辨率",
+        "影视与纪录片" => "影视超分辨率",
+        _ => return false,
+    };
+    previous.contains(query)
+        || [
+            "自动",
+            "高负载",
+            "掉帧",
+            "降级",
+            "artcnn",
+            "cfl",
+            "fsrcnnx",
+            "双线性",
+            "录屏",
+            "教程",
+            "ppt",
+        ]
+        .into_iter()
+        .chain(SuperResolution::ALL.map(SuperResolution::label))
+        .any(|label| label.to_lowercase().contains(query))
+}
+
 pub(super) fn matches_quality(title: &str, query: &str) -> bool {
     title == ENGINE
         && [
@@ -141,31 +171,77 @@ impl SettingsView {
         let prefs = &self.settings.media;
         let card = Card::PlaybackQuality;
         rows.extend(stream_rows(&prefs.stream, cx), cx);
-        rows.add(
-            (
-                card,
-                "番剧默认超分辨率",
-                "硬件解码设为自动或兼容模式时可用",
-                segmented(
-                    "default-super-resolution",
-                    SuperResolution::ALL.map(|mode| (mode, mode.label())),
-                    prefs.bangumi_super_resolution,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.bangumi_super_resolution = value
-                        })
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            cx,
-        );
         if rows.matches(card, ENGINE) {
             let entry =
                 crate::SettingsDetail::Engine.entry(hint(engine_summary(prefs), cx).truncate(), cx);
             rows.push(card, div().id("playback-engine").child(entry));
         }
+    }
+
+    pub(super) fn enhancement_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
+        let prefs = self.settings.media.super_resolution;
+        let title = "默认方案";
+        let help = if self.settings.media.hardware == HardwareDecode::Off {
+            "硬件解码已关闭。将硬件解码改为自动或兼容模式后，超分辨率将在下次播放时可用。"
+        } else {
+            "自动模式下，番剧与国创使用 Anime4K 性能，其他点播使用通用方案。直播不启用超分。\n通用采用 FSRCNNX 8 + CfL，省电档改用双线性色度插值。\n文字增强采用 ArtCNN C4F16 + CfL，适合技术教程、代码录屏和高对比度文档。"
+        };
+        let width = rems(15.);
+        rows.add(
+            (
+                Card::Enhancement,
+                title,
+                help,
+                SettingsChoice::new(
+                    "default-super-resolution",
+                    "默认超分辨率",
+                    EnhancementChoice::options(None),
+                    (Some(prefs.default), title),
+                    |view, mode, window, cx| {
+                        if let Some(mode) = mode {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.media.super_resolution.default = mode
+                            });
+                        }
+                    },
+                    cx,
+                )
+                .dropdown(width)
+                .into_any_element(),
+            ),
+            cx,
+        );
+        let mut content =
+            |title, kind, field: fn(&mut EnhancementPrefs) -> &mut Option<EnhancementPreset>| {
+                let current = prefs.category(kind);
+                let kind = Some(kind);
+                let follow = EnhancementChoice::follow("跟随默认", prefs.default.resolve(kind));
+                let automatic = EnhancementPreset::Automatic.resolve(kind);
+                rows.add(
+                    (
+                        Card::Enhancement,
+                        title,
+                        "",
+                        SettingsChoice::new(
+                            title,
+                            title,
+                            std::iter::once(follow).chain(EnhancementChoice::options(Some(automatic))),
+                            (current, "跟随默认"),
+                            move |view, mode, window, cx| {
+                                view.edit_settings(window, cx, |settings| {
+                                    *field(&mut settings.media.super_resolution) = mode;
+                                })
+                            },
+                            cx,
+                        )
+                        .dropdown(width)
+                        .into_any_element(),
+                    ),
+                    cx,
+                );
+            };
+        content("番剧与国创", SeasonKind::Anime, |p| &mut p.anime);
+        content("影视与纪录片", SeasonKind::Film, |p| &mut p.film);
     }
 
     pub(super) fn engine_controls(&self, cx: &Context<Self>) -> Div {

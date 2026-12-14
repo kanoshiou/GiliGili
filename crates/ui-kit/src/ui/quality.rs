@@ -1,4 +1,88 @@
 use app_core::streams::{AudioQuality, VideoQuality};
+use gpui_kit::{
+    AnyElement, App, IntoElement, SharedString, Window, component::searchable_list::SearchableListItem,
+    div, prelude::*,
+};
+use media_core::playback::SuperResolution;
+use ui_core::preferences::media::EnhancementPreset;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnhancementChoice {
+    pub preset: Option<EnhancementPreset>,
+    name: &'static str,
+    detail: Option<&'static str>,
+}
+
+impl EnhancementChoice {
+    pub fn options(automatic: Option<SuperResolution>) -> impl Iterator<Item = Self> {
+        use SuperResolution::*;
+        let fixed = |mode: SuperResolution| Self {
+            preset: Some(EnhancementPreset::Fixed(mode)),
+            name: mode.label(),
+            detail: mode.high_load().then_some("高负载"),
+        };
+        let recommended = Self {
+            preset: Some(EnhancementPreset::Automatic),
+            name: "自动",
+            detail: Some(automatic.map_or("按内容选择", SuperResolution::label)),
+        };
+        let modes = if automatic == Some(Efficiency) {
+            [Efficiency, Quality, Fsrcnnx, Eco, Text, Fsr]
+        } else {
+            [Fsrcnnx, Eco, Text, Efficiency, Quality, Fsr]
+        };
+        [fixed(Off), recommended].into_iter().chain(modes.map(fixed))
+    }
+
+    pub fn follow(name: &'static str, mode: SuperResolution) -> Self {
+        Self { preset: None, name, detail: Some(mode.label()) }
+    }
+
+    fn content(self, menu: bool) -> gpui_kit::Div {
+        let detail = self
+            .detail
+            .filter(|_| menu || !matches!(self.preset, Some(EnhancementPreset::Fixed(_))));
+        div()
+            .flex()
+            .items_center()
+            .min_w_0()
+            .w_full()
+            .gap_2()
+            .child(div().flex_none().child(self.name))
+            .when_some(detail, |row, detail| {
+                row.child(
+                    div()
+                        .ml_auto()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .opacity(0.7)
+                        .child(detail),
+                )
+            })
+    }
+}
+
+impl SearchableListItem for EnhancementChoice {
+    type Value = Option<EnhancementPreset>;
+
+    fn value(&self) -> &Self::Value {
+        &self.preset
+    }
+
+    fn title(&self) -> SharedString {
+        self.detail
+            .map_or_else(|| self.name.into(), |detail| format!("{} · {detail}", self.name).into())
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.content(false).into_any_element())
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.content(true)
+    }
+}
 
 pub fn video_label(id: u32, fallback: &str) -> &str {
     match VideoQuality::from_code(id) {
@@ -39,6 +123,27 @@ pub fn nominal_audio_bitrate(id: u32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enhancement_choices_distinguish_inheritance_from_automatic_and_fixed_presets() {
+        use SuperResolution::*;
+        for mode in [Efficiency, Fsrcnnx] {
+            let follow = EnhancementChoice::follow("跟随设置", mode);
+            let choices = EnhancementChoice::options(Some(mode)).collect::<Vec<_>>();
+            assert_eq!(follow.preset, None);
+            assert_eq!(choices[1].preset, Some(EnhancementPreset::Automatic));
+            assert_eq!(choices[1].detail, follow.detail);
+            assert_eq!(choices[2].preset, Some(EnhancementPreset::Fixed(mode)));
+            for fixed in SuperResolution::ALL {
+                let mut items = choices
+                    .iter()
+                    .filter(|entry| entry.preset == Some(EnhancementPreset::Fixed(fixed)));
+                let hint = matches!(fixed, Fsrcnnx | Quality | Text).then_some("高负载");
+                assert_eq!(items.next().map(|item| item.detail), Some(hint));
+                assert!(items.next().is_none());
+            }
+        }
+    }
 
     #[test]
     fn keeps_stream_labels_consistent() {

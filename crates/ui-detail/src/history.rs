@@ -8,7 +8,7 @@ use app_core::{
 };
 use gpui_kit::{App, Context, Entity, RenderImage, ScrollHandle, Window, point, px};
 use media_core::{
-    playback::{Phase, Start, SuperResolution},
+    playback::{Phase, Start},
     playlist::{Order, Playlist},
 };
 use smallvec::smallvec;
@@ -16,7 +16,7 @@ use smallvec::smallvec;
 use ui_core::snapshot::Load;
 use ui_core::incognito::Incognito;
 use ui_comments::HistoryComments;
-use ui_core::preferences::feed::Filters;
+use ui_core::preferences::{feed::Filters, media::EnhancementPreset};
 use ui_kit::ui::player::shutdown;
 
 use super::{
@@ -87,7 +87,7 @@ pub struct DetailSnapshot {
     sidebar_width: Option<f32>,
     picture: Picture,
     current_rate: Option<u16>,
-    super_resolution: Option<SuperResolution>,
+    super_resolution: Option<EnhancementPreset>,
     repeat_current: Option<bool>,
     poster: Option<Arc<[u8]>>,
 }

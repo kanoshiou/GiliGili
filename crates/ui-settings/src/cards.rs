@@ -10,6 +10,7 @@ pub(super) enum Card {
     PlaybackBehavior,
     AutoSkip,
     PlaybackQuality,
+    Enhancement,
     Subtitles,
     SubtitleStyle,
     DanmakuDefaults,
@@ -32,9 +33,11 @@ impl Card {
             Self::Privacy | Self::Cloud => Section::Accounts,
             Self::ShortcutGroups => Section::Shortcuts,
             Self::Display | Self::Navigation => Section::Appearance,
-            Self::PlaybackBehavior | Self::AutoSkip | Self::PlaybackQuality | Self::SystemMedia => {
-                Section::Playback
-            }
+            Self::PlaybackBehavior
+            | Self::AutoSkip
+            | Self::PlaybackQuality
+            | Self::Enhancement
+            | Self::SystemMedia => Section::Playback,
             Self::Subtitles | Self::SubtitleStyle => Section::Subtitles,
             Self::DanmakuDefaults | Self::DanmakuFilters => Section::Danmaku,
             Self::Recommendations | Self::Comments | Self::Filters => Section::Content,
@@ -76,6 +79,7 @@ impl Card {
             Self::DanmakuDefaults => "显示与样式",
             Self::DanmakuFilters => "过滤与屏蔽",
             Self::PlaybackQuality => "画质与音质",
+            Self::Enhancement => "超分辨率",
             Self::SystemMedia => "系统音频与媒体控制",
             Self::Recommendations => "推荐与搜索",
             Self::Comments => "评论与互动",
@@ -94,6 +98,7 @@ impl Card {
             Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
             Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
             Self::PlaybackQuality => Some("修改后下次播放生效"),
+            Self::Enhancement => Some("仅在放大时启用，持续掉帧时自动降级"),
             Self::Network => Some("协议、代理与重试设置下次启动生效"),
             #[cfg(target_os = "linux")]
             Self::WindowAndSystem => Some("系统标题栏修改后重启生效"),

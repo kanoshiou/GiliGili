@@ -11,29 +11,30 @@ use std::{
 
 use app_core::{
     Application, RequestError,
-    pgc::PlaybackEpisode,
+    pgc::{PlaybackEpisode, SeasonKind},
     streams::{
         AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, Rebuffering,
         RebufferingPhase, Selection, StreamCatalog, VideoQuality, VideoQualityPreference,
     },
 };
 use gpui_kit::{
-    Context, Div, ElementId, SharedString, Task, Window,
+    Context, Div, SharedString, Task, Window,
     assets::IconName,
-    base::{Tab, Tabs},
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px, rems, rgb, transparent_black,
+    px, rems, rgb,
 };
 use media_core::source::LocalMedia;
 use ui_core::playback::CdnSample;
 
 use ui_core::services::CurrentSettings;
-use ui_core::preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs, StreamPrefs};
+use ui_core::preferences::media::{
+    CdnChoice, CdnKind, EnhancementPreset, MediaChange, MediaPrefs, StreamPrefs,
+};
 use ui_kit::ui::{
     self,
     cdn::{CdnLines, CdnProbe},
@@ -42,7 +43,7 @@ use ui_kit::ui::{
     theme::Palette,
 };
 use media_core::{
-    playback::{Command, HardwareDecode, Phase, SuperResolution},
+    playback::{Command, Enhancement, EnhancementState, HardwareDecode, Phase, SuperResolution},
     source::Source,
 };
 
@@ -57,7 +58,7 @@ pub(super) enum ResolvedPlayback {
 pub(super) struct MediaState {
     pub(super) audio_only: bool,
     streams: Option<SelectedStreams>,
-    pub(super) super_resolution: Option<SuperResolution>,
+    pub(super) super_resolution: Option<EnhancementPreset>,
     cdn: CdnChoice,
     cdn_probe: CdnProbe,
     translation: translation::TranslationState,
@@ -241,21 +242,25 @@ impl DetailView {
         }
     }
 
-    pub(super) fn super_resolution(&self, cx: &Context<Self>) -> SuperResolution {
-        if self.media_prefs.hardware == HardwareDecode::Off {
-            return SuperResolution::Off;
+    fn enhancement_kind(&self, cx: &Context<Self>) -> Option<SeasonKind> {
+        match self.playback_kind() {
+            super::PlaybackKind::Season(kind) => Some(kind),
+            super::PlaybackKind::OfflineVideo => self.cached_entry(cx).and_then(|entry| {
+                let episode = &entry.episode;
+                episode
+                    .group
+                    .as_ref()
+                    .and_then(|group| group.season_kind)
+                    .or_else(|| episode.episode_id.map(|_| SeasonKind::Anime))
+            }),
+            _ => None,
         }
-        self.media.super_resolution.unwrap_or_else(|| {
-            let bangumi = self.bangumi_episode().is_some()
-                || self
-                    .cached_entry(cx)
-                    .is_some_and(|entry| entry.episode.episode_id.is_some());
-            if bangumi {
-                self.media_prefs.bangumi_super_resolution
-            } else {
-                SuperResolution::Off
-            }
-        })
+    }
+
+    pub(super) fn super_resolution(&self, cx: &Context<Self>) -> SuperResolution {
+        self.media_prefs
+            .super_resolution
+            .resolve(self.enhancement_kind(cx), self.media.super_resolution)
     }
 
     pub(super) fn player_volume(&self) -> media_core::playback::Volume {
@@ -504,10 +509,15 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_streams().is_none() {
-            return;
-        }
         match action {
+            QualityAction::Enhancement(choice) => {
+                self.media.super_resolution = choice.preset;
+                if let Playback::Active { player, .. } = &self.playback {
+                    player.send(Command::SetSuperResolution(self.super_resolution(cx)));
+                }
+                cx.notify();
+            }
+            _ if self.active_streams().is_none() => {}
             QualityAction::Video(quality) => self.apply_quality_choice(quality, window, cx),
             QualityAction::Audio(preference) => self.select_audio_quality(preference, window, cx),
             QualityAction::Account(uid) => self.switch_playback_account(uid, window, cx),
@@ -774,7 +784,7 @@ impl DetailView {
             "player-quality",
             ControlPanel::Quality,
             trigger,
-            width.min(168. * scale),
+            width.min(208. * scale),
             self.stream_options(cx),
             cx,
         );
@@ -913,46 +923,6 @@ impl DetailView {
             })
     }
 
-    fn quality_segments(&self, id: &'static str) -> Tabs {
-        stream_track(Tabs::new(id).flex().gap(px(2.)), self.palette.player())
-    }
-
-    fn quality_segment(
-        &self,
-        id: impl Into<ElementId>,
-        label: &str,
-        selected: bool,
-        cx: &Context<Self>,
-    ) -> Tab {
-        let palette = self.palette.player();
-        let ring = cx.theme().ring;
-        Tab::new(id)
-            .selected(selected)
-            .flex_1()
-            .min_w_0()
-            .h_6()
-            .rounded_sm()
-            .border_1()
-            .border_color(transparent_black())
-            .text_sm()
-            .text_color(rgb(palette.ink))
-            .styles(|styles| {
-                styles.selected(|tab| {
-                    tab.bg(palette.segment_fill().unwrap_or_else(|| rgb(palette.popover)))
-                        .border_color(palette.panel_border().opacity(0.75))
-                })
-            })
-            .hover(move |tab| {
-                if selected {
-                    tab
-                } else {
-                    tab.bg(rgb(palette.ink).opacity(0.08))
-                }
-            })
-            .focus_visible(move |tab| tab.border_color(ring))
-            .child(div().min_w_0().truncate().child(label.to_owned()))
-    }
-
     fn available_cdn_host<'a>(&'a self, hosts: &[String], cx: &'a Context<Self>) -> Option<&'a str> {
         self.media
             .cdn_host(&cx.global::<CurrentSettings>().0.media)
@@ -1015,35 +985,75 @@ impl DetailView {
     }
 
     fn super_resolution_options(&self, cx: &Context<Self>) -> Div {
-        let preference = self.super_resolution(cx);
         let status = match &self.playback {
             Playback::Active { status, .. } if status.phase != Phase::Loading => Some(status),
             _ => None,
         };
-        let available = self.media_prefs.hardware != HardwareDecode::Off
-            && status.is_none_or(|status| status.supports_super_resolution);
-        let muted = rgb(self.palette.player().muted);
+        let available = status.map_or(self.media_prefs.hardware != HardwareDecode::Off, |s| {
+            s.supports_super_resolution
+        });
+        let note = enhancement_note(available, status.map(|s| s.super_resolution));
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_size(rems(0.85)).text_color(muted).child("超分辨率"))
             .child(
-                self.quality_segments("super-resolution")
-                    .children(SuperResolution::ALL.map(|mode| {
-                        let disabled = !available && mode != SuperResolution::Off;
-                        self.quality_segment(mode.label(), mode.label(), preference == mode, cx)
-                            .accessibility_label(format!("超分辨率 {}", mode.label()))
-                            .disabled(disabled)
-                            .when(disabled, |tab| tab.opacity(0.45))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.media.super_resolution = Some(mode);
-                                if let Playback::Active { player, .. } = &view.playback {
-                                    player.send(Command::SetSuperResolution(mode));
-                                }
-                                cx.notify();
-                            }))
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(rems(0.85))
+                    .text_color(rgb(self.palette.player().muted))
+                    .child(div().flex_none().child("超分辨率"))
+                    .child(div().min_w_0().truncate().text_xs().child(note)),
             )
+            .child(quality_select::QualitySelect::enhancement(self, available, cx))
+    }
+}
+
+fn enhancement_note(available: bool, status: Option<Enhancement>) -> SharedString {
+    if !available {
+        return "不可用".into();
+    }
+    let sr = status.unwrap_or_default();
+    match sr.state {
+        EnhancementState::Direct => "原生直通",
+        EnhancementState::Bypassed => "倍率不足，已跳过",
+        EnhancementState::Failed => "加载失败，已回退原画",
+        EnhancementState::Recovered => "已回退到 FSRCNNX 8",
+        EnhancementState::Unavailable => "不可用",
+        EnhancementState::Off if sr.selected != sr.requested => "已自动关闭",
+        EnhancementState::Submitted if sr.selected != sr.requested => {
+            return format!("已降至 {}", sr.selected.label()).into();
+        }
+        EnhancementState::Submitted if sr.selected == SuperResolution::Text => {
+            sr.pipeline.map_or("切换仅本次有效", |p| p.label())
+        }
+        _ => "切换仅本次有效",
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_reports_the_fallback_and_distinguishes_failures_from_bypass() {
+        let mut sr = Enhancement {
+            pipeline: None,
+            requested: SuperResolution::Fsrcnnx,
+            selected: SuperResolution::Fsr,
+            state: EnhancementState::Submitted,
+        };
+        assert_eq!(enhancement_note(true, Some(sr)), "已降至 AMD FSR 1.0");
+        sr.state = EnhancementState::Failed;
+        assert_eq!(enhancement_note(true, Some(sr)), "加载失败，已回退原画");
+        sr.state = EnhancementState::Bypassed;
+        assert_eq!(enhancement_note(true, Some(sr)), "倍率不足，已跳过");
+        sr.state = EnhancementState::Off;
+        sr.selected = SuperResolution::Off;
+        assert_eq!(enhancement_note(true, Some(sr)), "已自动关闭");
+        assert_eq!(enhancement_note(false, None), "不可用");
     }
 }

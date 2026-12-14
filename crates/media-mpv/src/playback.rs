@@ -438,7 +438,7 @@ fn run(
         }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !audio_only {
-            init.set_option("gpu-dumb-mode", renderer::gpu_dumb_mode(output.super_resolution))?;
+            init.set_option("gpu-dumb-mode", "yes")?;
         }
         let size = format!("{}MiB", output.buffer.mib);
         init.set_option("demuxer-max-bytes", size.as_str())?;
@@ -557,10 +557,14 @@ fn run(
                 {
                     position = stream.reopen().or_else(|| playback_position(&mpv));
                     mpv.command("stop", &[]).map_err(|error| error.to_string())?;
-                    drop(renderer.take());
-                    renderer = Some(Renderer::software(&mpv, output.hardware).map_err(|fallback| {
-                        format!("无法显示视频画面（{error}），软件输出初始化失败（{fallback}）。")
-                    })?);
+                    let requested = renderer
+                        .take()
+                        .map_or(output.super_resolution, |r| r.super_resolution.status.requested);
+                    renderer = Some(Renderer::software(&mpv, output.hardware, requested).map_err(
+                        |fallback| {
+                            format!("无法显示视频画面（{error}），软件输出初始化失败（{fallback}）。")
+                        },
+                    )?);
                     #[cfg(target_os = "macos")]
                     if let Some(renderer) = &mut renderer {
                         renderer.set_wake(Some(wake.clone()));
@@ -720,6 +724,9 @@ fn play_url(
     let mut rotation = 0;
     let mut info = None;
     let mut measurements = Measurements::new(online);
+    if let Some(renderer) = renderer {
+        renderer.super_resolution.invalidate();
+    }
     #[cfg(target_os = "macos")]
     let mut render_retry = None;
     #[cfg(target_os = "macos")]
@@ -760,6 +767,7 @@ fn play_url(
             Ok(Some(command)) => match command {
                 Command::Resize(size) => {
                     geometry.viewport = size;
+                    measurements.reset_timings();
                     #[cfg(target_os = "macos")]
                     {
                         redraw = true;
@@ -769,6 +777,7 @@ fn play_url(
                 }
                 Command::SetMirror(mirrored) => {
                     geometry.mirrored = mirrored;
+                    measurements.reset_timings();
                     #[cfg(target_os = "macos")]
                     {
                         redraw = true;
@@ -783,7 +792,7 @@ fn play_url(
                 }
                 Command::SetSuperResolution(mode) => {
                     if let Some(renderer) = renderer {
-                        renderer.set_super_resolution(mode)?;
+                        renderer.set_super_resolution(mode);
                     }
                     #[cfg(target_os = "macos")]
                     {
@@ -814,6 +823,9 @@ fn play_url(
                             render_retry = None;
                         }
                         measurements.reset_render();
+                        if let Some(renderer) = renderer {
+                            renderer.super_resolution.monitor = Default::default();
+                        }
                         status_changed = true;
                     }
                 }
@@ -833,7 +845,13 @@ fn play_url(
                 }
                 command => {
                     stream.command(&command);
-                    if matches!(command, Command::SeekTo { .. } | Command::Replay { .. }) {
+                    if matches!(
+                        command,
+                        Command::SeekTo { .. }
+                            | Command::Replay { .. }
+                            | Command::SetSpeed(_)
+                            | Command::Rotate(_)
+                    ) {
                         measurements.reset_render();
                     }
                     status_changed = matches!(
@@ -884,13 +902,23 @@ fn play_url(
                     stream.observe(StreamEvent::Loaded);
                     reconfigured = true;
                 }
-                Event::AudioReconfig | Event::VideoReconfig => reconfigured = true,
+                Event::VideoReconfig => {
+                    measurements.reset_render();
+                    if let Some(renderer) = renderer {
+                        renderer.super_resolution.invalidate();
+                    }
+                    reconfigured = true;
+                }
+                Event::AudioReconfig => reconfigured = true,
                 Event::Seek => {
                     #[cfg(target_os = "macos")]
                     if let Some(renderer) = renderer {
                         renderer.discard_pending_frame();
                     }
                     stream.observe(StreamEvent::Seeking);
+                    if let Some(renderer) = renderer {
+                        renderer.super_resolution.monitor = Default::default();
+                    }
                     measurements.reset_render();
                     status_changed = true;
                 }
@@ -943,6 +971,9 @@ fn play_url(
             let frame = renderer
                 .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
                 .map_err(PlayFailure::Render)?;
+            if let Some(elapsed) = renderer.take_render_time() {
+                measurements.render_call(elapsed);
+            }
             #[cfg(target_os = "macos")]
             {
                 let now = Instant::now();
@@ -967,6 +998,12 @@ fn play_url(
         } else {
             None
         };
+        if let Some(renderer) = renderer
+            && renderer.enhancement() != status.super_resolution
+        {
+            measurements.reset_render();
+            status_changed = true;
+        }
         if stream.waiting_for_playback() && frame.is_some() {
             if pending_frame.is_none()
                 && let Some(trace) = *startup_trace
@@ -1077,8 +1114,8 @@ fn play_url(
                     .flatten()
                     .filter(|text| !text.trim().is_empty());
                 if let Some(renderer) = renderer {
-                    current.super_resolution = renderer.super_resolution();
-                    current.supports_super_resolution = renderer.supports_super_resolution();
+                    current.super_resolution = renderer.enhancement();
+                    current.supports_super_resolution = renderer.super_resolution.available;
                 }
             }
             let position = mpv
@@ -1091,16 +1128,27 @@ fn play_url(
                 PositionSample { position, ..position_sample },
                 observed_at,
             );
-            if active
-                && refresh_status
-                && let Some(info) = &info
-            {
-                current.stats = measurements.read(
-                    mpv,
-                    observed_at,
-                    info,
-                    position_sample.seeking == Some(false) && current.phase == Phase::Playing,
-                );
+            if !active {
+                current.stats.render_fps = None;
+                current.stats.render_call = None;
+                current.stats.delivery_interval = None;
+            } else if refresh_status && let Some(info) = &info {
+                let playing = position_sample.seeking == Some(false) && current.phase == Phase::Playing;
+                current.stats = measurements.read(mpv, observed_at, info, playing);
+                if let Some(renderer) = renderer {
+                    let sr = &mut renderer.super_resolution;
+                    let fps = info
+                        .video
+                        .as_ref()
+                        .and_then(|v| v.source_fps)
+                        .map(|fps| fps * current.speed);
+                    if !playing || !sr.active() || current.speed != status.speed {
+                        sr.monitor = Default::default();
+                    } else if sr.monitor.overloaded(observed_at, &current.stats, fps) {
+                        sr.downgrade();
+                        wake.request_render();
+                    }
+                }
             }
             (status != current).then(|| {
                 status = current;

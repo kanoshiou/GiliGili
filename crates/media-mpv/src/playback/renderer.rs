@@ -2,16 +2,17 @@
 mod gpu;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod super_resolution;
 #[cfg(target_os = "windows")]
 mod windows;
 
 use std::{
+    cell::Cell,
     ffi::{CStr, c_void},
     marker::PhantomData,
     ptr::{self, NonNull},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use libmpv2::{Error as MpvError, Mpv, mpv_error};
@@ -20,6 +21,7 @@ use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame, SuperR
 
 use super::software::SoftwareRenderer;
 use super::wake::Wake;
+use super_resolution::SuperResolutionState;
 #[cfg(target_os = "linux")]
 use gpu::GpuRenderer as NativeRenderer;
 #[cfg(target_os = "macos")]
@@ -38,12 +40,21 @@ enum Output<'mpv> {
 pub struct Renderer<'mpv> {
     mpv: &'mpv Mpv,
     output: Output<'mpv>,
+    pub(super) super_resolution: SuperResolutionState,
 }
 
 impl<'mpv> Renderer<'mpv> {
-    pub fn software(mpv: &'mpv Mpv, hardware_decode: HardwareDecode) -> Result<Self, String> {
+    pub fn software(
+        mpv: &'mpv Mpv,
+        hardware_decode: HardwareDecode,
+        requested: SuperResolution,
+    ) -> Result<Self, String> {
         let output = Output::Software(SoftwareRenderer::new(mpv)?);
-        let mut renderer = Self { mpv, output };
+        let mut renderer = Self {
+            mpv,
+            output,
+            super_resolution: SuperResolutionState::new(requested, false, false),
+        };
         renderer.set_hardware_decode(hardware_decode)?;
         Ok(renderer)
     }
@@ -75,16 +86,27 @@ impl<'mpv> Renderer<'mpv> {
                 Ok(renderer) => Output::Gpu(Box::new(renderer)),
                 Err(error) => {
                     eprintln!("GPU 视频渲染初始化失败（{error}），已切换到软件输出");
-                    return Self::software(mpv, hardware_decode);
+                    return Self::software(mpv, hardware_decode, _super_resolution);
                 }
             };
-            let mut renderer = Self { mpv, output };
+            #[cfg(target_os = "linux")]
+            let compute = matches!(&output,Output::Gpu(gpu) if gpu.compute);
+            #[cfg(not(target_os = "linux"))]
+            let compute = false;
+            let mut renderer = Self {
+                mpv,
+                output,
+                super_resolution: SuperResolutionState::new(
+                    _super_resolution,
+                    hardware_decode != HardwareDecode::Off,
+                    compute,
+                ),
+            };
             renderer.set_hardware_decode(hardware_decode)?;
-            renderer.set_super_resolution(_super_resolution)?;
             Ok(renderer)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-        Self::software(mpv, hardware_decode)
+        Self::software(mpv, hardware_decode, _super_resolution)
     }
 
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
@@ -96,28 +118,22 @@ impl<'mpv> Renderer<'mpv> {
         self.mpv.set_property("hwdec", value).map_err(|error| error.to_string())
     }
 
-    pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        if let Output::Gpu(renderer) = &mut self.output {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            self.mpv
-                .set_property("options/gpu-dumb-mode", gpu_dumb_mode(_mode))
-                .map_err(|error| error.to_string())?;
-            return renderer.set_super_resolution(_mode);
-        }
-        Ok(())
+    pub fn set_super_resolution(&mut self, mode: SuperResolution) {
+        self.super_resolution.request(mode);
     }
 
-    pub fn supports_super_resolution(&self) -> bool {
-        self.has_gpu_output()
-    }
-
-    pub fn super_resolution(&self) -> SuperResolution {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        if let Output::Gpu(renderer) = &self.output {
-            return renderer.super_resolution();
+    pub fn enhancement(&self) -> media_core::playback::Enhancement {
+        let status = self.super_resolution.status;
+        #[cfg(target_os = "macos")]
+        if status.state == media_core::playback::EnhancementState::Bypassed
+            && matches!(&self.output, Output::Gpu(renderer) if renderer.native_visible)
+        {
+            return media_core::playback::Enhancement {
+                state: media_core::playback::EnhancementState::Direct,
+                ..status
+            };
         }
-        SuperResolution::Off
+        status
     }
 
     pub(super) fn redraw(&mut self) {
@@ -139,7 +155,40 @@ impl<'mpv> Renderer<'mpv> {
         let size = fit(video_size, orient(viewport, rotation));
         let frame = match &mut self.output {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-            Output::Gpu(renderer) => renderer.frame(orient(size, rotation), rotation, mirrored),
+            Output::Gpu(renderer) => {
+                let mut size = orient(size, rotation);
+                if size[0].max(size[1]) > renderer.max_size {
+                    size = fit(size, [renderer.max_size; 2]);
+                }
+                let sr = &mut self.super_resolution;
+                if sr.update(self.mpv, orient(size, rotation), renderer.max_size)? {
+                    #[cfg(target_os = "macos")]
+                    renderer.cancel_submission();
+                    renderer.redraw();
+                }
+                let result = renderer.frame(
+                    size,
+                    rotation,
+                    mirrored,
+                    #[cfg(target_os = "macos")]
+                    !sr.active(),
+                );
+                if sr.active() && (result.is_err() || sr.failed()) {
+                    sr.fallback(self.mpv)?;
+                    #[cfg(target_os = "macos")]
+                    renderer.cancel_submission();
+                    renderer.redraw();
+                    renderer.frame(
+                        size,
+                        rotation,
+                        mirrored,
+                        #[cfg(target_os = "macos")]
+                        !sr.active(),
+                    )
+                } else {
+                    result
+                }
+            }
             Output::Software(renderer) => renderer
                 .frame(size, rotation, mirrored)
                 .map(|frame| frame.map(Frame::Pixels)),
@@ -161,6 +210,10 @@ impl<'mpv> Renderer<'mpv> {
 
     pub(super) fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
         self.context_mut().set_wake(wake);
+    }
+
+    pub(super) fn take_render_time(&mut self) -> Option<Duration> {
+        self.context_mut().render_time.take()
     }
 
     pub(super) fn trim(&mut self) {
@@ -234,14 +287,6 @@ impl<'mpv> Renderer<'mpv> {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(super) fn gpu_dumb_mode(super_resolution: SuperResolution) -> &'static str {
-    match super_resolution {
-        SuperResolution::Off => "yes",
-        SuperResolution::Efficiency | SuperResolution::Quality => "auto",
-    }
-}
-
 fn fit(size: [u32; 2], bounds: [u32; 2]) -> [u32; 2] {
     let [width, height] = size.map(|axis| u64::from(axis.max(1)));
     let [bound_w, bound_h] = bounds.map(u64::from);
@@ -283,6 +328,7 @@ pub(super) fn render_image(
 
 pub(super) struct RenderContext<'mpv> {
     context: NonNull<sys::mpv_render_context>,
+    render_time: Cell<Option<Duration>>,
     mpv: PhantomData<&'mpv Mpv>,
     wake: Option<Arc<Wake>>,
 }
@@ -306,6 +352,7 @@ impl<'mpv> RenderContext<'mpv> {
         })?;
         Ok(Self {
             context: NonNull::new(context).ok_or("播放器未返回渲染上下文")?,
+            render_time: Cell::default(),
             mpv: PhantomData,
             wake: None,
         })
@@ -342,7 +389,13 @@ impl<'mpv> RenderContext<'mpv> {
     }
 
     pub(super) fn render(&self, params: &mut [sys::mpv_render_param]) -> Result<(), String> {
-        check(unsafe { sys::mpv_render_context_render(self.context.as_ptr(), params.as_mut_ptr()) })
+        let skip = params
+            .iter()
+            .any(|param| param.type_ == sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING);
+        let start = Instant::now();
+        check(unsafe { sys::mpv_render_context_render(self.context.as_ptr(), params.as_mut_ptr()) })?;
+        self.render_time.set((!skip).then(|| start.elapsed()));
+        Ok(())
     }
 }
 

@@ -22,9 +22,9 @@ use khronos_egl as egl;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
 
-use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution};
+use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame};
 
-use super::{RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState};
+use super::{RenderContext, end_param, param, render_image};
 use shared::{SharedPool, Slot};
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
@@ -42,8 +42,8 @@ static SURFACELESS_RENDER_NODE: OnceLock<Option<PathBuf>> = OnceLock::new();
 pub(super) struct GpuRenderer<'mpv> {
     context: RenderContext<'mpv>,
     output: Output,
-    max_size: u32,
-    super_resolution: SuperResolutionState<'mpv>,
+    pub(super) max_size: u32,
+    pub(super) compute: bool,
     layout: Option<([u32; 2], i64, bool)>,
     redraw: bool,
     _render_node: Option<File>,
@@ -90,7 +90,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         } else {
             Self::open_gl(EglPlatform::Surfaceless)?
         };
-        let max_size = max_texture_size(&gl);
+        let limits = gpu_limits(&gl);
         if hardware_decode == HardwareDecode::Auto
             && egl.surface.is_none()
             && let Some(path) = SURFACELESS_RENDER_NODE
@@ -108,7 +108,7 @@ impl<'mpv> GpuRenderer<'mpv> {
             framebuffer: Framebuffer::new(gl)?,
             retired: Vec::new(),
         };
-        Self::initialize(mpv, egl, render_node, output, max_size)
+        Self::initialize(mpv, egl, render_node, output, limits)
     }
 
     fn open_shared(
@@ -127,13 +127,13 @@ impl<'mpv> GpuRenderer<'mpv> {
             .and_then(node_id)
             .ok_or("EGL 渲染节点无效")?;
         let (egl, gl) = Self::open_gl(EglPlatform::Device(node))?;
-        let max_size = max_texture_size(&gl);
+        let limits = gpu_limits(&gl);
         let pool = SharedPool::new(
             &egl.display,
             gl,
             render_node.try_clone().map_err(|error| error.to_string())?,
         )?;
-        let renderer = Self::initialize(mpv, egl, Some(render_node), Output::Shared(pool), max_size)?;
+        let renderer = Self::initialize(mpv, egl, Some(render_node), Output::Shared(pool), limits)?;
         if hardware_decode != HardwareDecode::Off
             && let Some(path) = target.render_node.to_str()
         {
@@ -147,7 +147,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         egl: EglContext,
         render_node: Option<File>,
         output: Output,
-        max_size: u32,
+        (max_size, compute): (u32, bool),
     ) -> Result<Self, String> {
         let mut drm = sys::mpv_opengl_drm_params_v2 {
             fd: -1,
@@ -175,7 +175,7 @@ impl<'mpv> GpuRenderer<'mpv> {
             context,
             output,
             max_size,
-            super_resolution: SuperResolutionState::new(mpv, max_size),
+            compute,
             layout: None,
             redraw: false,
             _render_node: render_node,
@@ -201,15 +201,6 @@ impl<'mpv> GpuRenderer<'mpv> {
             return Err("OpenGL 硬件加速不可用".into());
         }
         Ok((egl, Rc::new(gl)))
-    }
-
-    pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
-        self.redraw |= self.super_resolution.request(mode)?;
-        Ok(())
-    }
-
-    pub(super) fn super_resolution(&self) -> SuperResolution {
-        self.super_resolution.effective()
     }
 
     pub(super) fn redraw(&mut self) {
@@ -245,13 +236,11 @@ impl<'mpv> GpuRenderer<'mpv> {
             self.output.fallback(&reason)?;
             self.redraw = true;
         }
-        let size = fit_within(size, self.max_size);
         let layout = (size, rotation, mirrored);
         let has_frame = self.context.has_frame();
         if !has_frame && self.layout.is_none_or(|previous| previous == layout && !self.redraw) {
             return Ok(None);
         }
-        self.super_resolution.update()?;
         let frame = match &mut self.output {
             Output::Pixels { framebuffer, .. } => framebuffer.render(&self.context, size)?,
             Output::Shared(pool) => {
@@ -293,18 +282,13 @@ impl<'mpv> GpuRenderer<'mpv> {
     }
 }
 
-fn fit_within(size: [u32; 2], max: u32) -> [u32; 2] {
-    if size[0].max(size[1]) <= max {
-        return size;
-    }
-    fit(size, [max, max])
-}
-
-fn max_texture_size(gl: &glow::Context) -> u32 {
-    unsafe {
+fn gpu_limits(gl: &glow::Context) -> (u32, bool) {
+    let v = gl.version();
+    let max_size = unsafe {
         gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE)
             .min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)) as u32
-    }
+    };
+    (max_size, !v.is_embedded && (v.major, v.minor) >= (4, 3))
 }
 
 fn draw(

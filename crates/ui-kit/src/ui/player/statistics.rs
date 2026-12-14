@@ -2,7 +2,8 @@ use std::fmt::Write as _;
 
 use gpui_kit::{Div, div, prelude::*, px, rgb};
 use media_core::playback::{
-    AudioStreamInfo, DynamicRange, HardwareDecoder, PlaybackInfo, PlaybackStats, Status, VideoColor,
+    AudioStreamInfo, DynamicRange, EnhancementState, HardwareDecoder, PlaybackInfo, PlaybackStats,
+    Status, VideoColor,
 };
 
 use crate::ui::{Palette, tabular_numbers};
@@ -70,6 +71,17 @@ pub fn copy_text(status: &Status, media_id: Option<String>) -> Option<String> {
             write_field(&mut text, label, count.map(|value| value.to_string()).as_deref());
         }
         text.push_str("\n帧率口径  播放器交付 / 片源");
+        if let Some(call) = status.stats.render_call {
+            let _ = write!(text, "\n渲染调用样本  {} 次 libmpv 调用，含同步等待", call.samples);
+        }
+        if let Some(interval) = status.stats.delivery_interval {
+            let _ = write!(
+                text,
+                "\n交付间隔样本  {} 次 · 中位 {:.2} ms",
+                interval.samples,
+                interval.p50.as_secs_f64() * 1000.
+            );
+        }
     }
     if let Some(audio) = &info.audio {
         write_field(&mut text, "音频声道布局", audio.channels.as_deref());
@@ -116,8 +128,50 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
                 ),
             ),
         ];
-        if status.super_resolution != media_core::playback::SuperResolution::Off {
-            rows.push(Row::new("超分辨率", status.super_resolution.label()));
+        let enhancement = status.super_resolution;
+        let preset = enhancement.selected.label();
+        let requested = enhancement.requested.label();
+        let downgraded = enhancement.requested != enhancement.selected;
+        if downgraded && enhancement.state != EnhancementState::Off {
+            rows.push(Row::new("性能降级", format!("{requested} → {preset}")));
+        }
+        let value = match enhancement.state {
+            EnhancementState::Off if downgraded => format!("性能不足，已自动关闭 {requested}"),
+            EnhancementState::Off => preset.to_owned(),
+            EnhancementState::Recovered => "扩展加载失败，已回退到 FSRCNNX 8".to_owned(),
+            EnhancementState::Pending => format!("等待画面 · {preset}"),
+            EnhancementState::Submitted => {
+                let algorithm = enhancement.pipeline.map_or(preset, |p| p.label());
+                if algorithm != preset {
+                    rows.push(Row::new("超分预设", preset));
+                }
+                format!("{algorithm} · 已提交")
+            }
+            EnhancementState::Direct => format!("原生直通，已跳过 · {preset}"),
+            EnhancementState::Bypassed => format!("倍率不足，已跳过 · {preset}"),
+            EnhancementState::Unavailable => format!("不可用 · {preset}"),
+            EnhancementState::Failed => format!("加载失败，已回退原画 · {preset}"),
+        };
+        rows.push(Row::new("超分辨率", value));
+        if let Some(call) = stats.render_call {
+            rows.push(Row::new(
+                "渲染调用",
+                format!(
+                    "中位 {:.2} · P95 {:.2} ms",
+                    call.p50.as_secs_f64() * 1000.,
+                    call.p95.as_secs_f64() * 1000.
+                ),
+            ));
+        }
+        if let Some(interval) = stats.delivery_interval {
+            let mut value = format!("P95 {:.2} ms", interval.p95.as_secs_f64() * 1000.);
+            if let Some(fps) = video.source_fps.map(|fps| fps * status.speed)
+                && fps.is_finite()
+                && fps > 0.
+            {
+                let _ = write!(value, " · 预算 {:.2} ms", 1000. / fps);
+            }
+            rows.push(Row::new("交付间隔", value));
         }
         rows
     });
@@ -351,9 +405,94 @@ fn join(parts: impl IntoIterator<Item = Option<String>>) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use media_core::playback::{CdnEndpoint, VideoStreamInfo};
+    use media_core::playback::{CdnEndpoint, Enhancement, FrameTimings, SuperResolution, VideoStreamInfo};
 
     use super::*;
+
+    #[test]
+    fn profiler_uses_playback_rate_and_distinguishes_delivery_from_render_calls() {
+        use std::time::Duration;
+        let mut status = Status {
+            speed: 2.,
+            info: Some(Arc::new(PlaybackInfo {
+                video: Some(VideoStreamInfo { source_fps: Some(30.), ..Default::default() }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        status.stats.delivery_interval = Some(FrameTimings {
+            samples: 59,
+            p50: Duration::from_millis(16),
+            p95: Duration::from_millis(18),
+        });
+        let direct = copy_text(&status, None).unwrap_or_default();
+        assert!(direct.contains("交付间隔  P95 18.00 ms · 预算 16.67 ms"));
+        assert!(!direct.contains("渲染调用"));
+        status.stats.render_call = Some(FrameTimings {
+            samples: 60,
+            p50: Duration::from_micros(1500),
+            p95: Duration::from_millis(7),
+        });
+        status.speed = 0.;
+        let copied = copy_text(&status, None).unwrap_or_default();
+        assert!(!copied.contains("预算"));
+        assert!(copied.contains("渲染调用  中位 1.50 · P95 7.00 ms"));
+        assert!(copied.contains("60 次 libmpv 调用，含同步等待"));
+        assert!(copied.contains("59 次 · 中位 16.00 ms"));
+    }
+
+    #[test]
+    fn video_statistics_distinguish_bypass_direct_output_failure_and_automatic_shutdown() {
+        let mut status = Status {
+            info: Some(Arc::new(PlaybackInfo {
+                video: Some(VideoStreamInfo::default()),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let copied = |status: &Status| copy_text(status, None).unwrap_or_default();
+        assert!(copied(&status).contains("\n超分辨率  关闭\n"));
+        status.super_resolution = Enhancement {
+            requested: SuperResolution::Text,
+            selected: SuperResolution::Text,
+            pipeline: Some(media_core::playback::EnhancementPipeline::ArtCnnCfl),
+            state: EnhancementState::Submitted,
+        };
+        let text = copied(&status);
+        assert!(text.contains("超分预设  文字增强"));
+        assert!(text.contains("超分辨率  ArtCNN C4F16 + CfL · 已提交"));
+        assert!(!text.contains("性能降级"));
+        status.super_resolution.state = EnhancementState::Recovered;
+        status.super_resolution.pipeline =
+            Some(media_core::playback::EnhancementPipeline::Preset(SuperResolution::Fsrcnnx));
+        let text = copied(&status);
+        assert!(text.contains("扩展加载失败，已回退到 FSRCNNX 8"));
+        assert!(!text.contains("ArtCNN"));
+        for (state, expected) in [
+            (EnhancementState::Pending, "等待画面"),
+            (EnhancementState::Bypassed, "倍率不足，已跳过"),
+            (EnhancementState::Direct, "原生直通，已跳过"),
+            (EnhancementState::Unavailable, "不可用"),
+            (EnhancementState::Failed, "加载失败，已回退原画"),
+        ] {
+            let previous = status.clone();
+            status.super_resolution = Enhancement {
+                pipeline: None,
+                requested: SuperResolution::Fsrcnnx,
+                selected: SuperResolution::Fsrcnnx,
+                state,
+            };
+            assert!(changed(&previous, &status));
+            let text = copied(&status);
+            assert!(text.contains(&format!("超分辨率  {expected} · 通用")));
+            assert!(!text.contains("已提交"));
+        }
+        status.super_resolution.selected = SuperResolution::Off;
+        status.super_resolution.state = EnhancementState::Off;
+        let text = copied(&status);
+        assert!(text.contains("超分辨率  性能不足，已自动关闭 通用"));
+        assert!(!text.contains("性能降级"));
+    }
 
     #[test]
     fn shared_cdn_has_one_row_and_two_clipboard_urls() {
@@ -421,9 +560,17 @@ mod tests {
         assert!(!initial.contains("倍速"));
         assert!(!initial.contains("音量"));
 
+        status.super_resolution = Enhancement {
+            pipeline: None,
+            requested: SuperResolution::Quality,
+            selected: SuperResolution::Efficiency,
+            state: EnhancementState::Submitted,
+        };
         status.stats.av_offset_seconds = Some(0.0012);
         status.stats.buffer_seconds = Some(4.5);
         let next = copy_text(&status, None).unwrap_or_default();
+        assert!(next.contains("性能降级  Anime4K 质量 → Anime4K 性能"));
+        assert!(next.contains("超分辨率  Anime4K 性能 · 已提交"));
         assert!(next.contains("音画偏移  +1.2 ms"));
         assert!(next.contains("实时缓冲  4.5 秒 · 3.4 MB/s"));
     }

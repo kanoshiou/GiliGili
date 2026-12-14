@@ -1,0 +1,451 @@
+use std::{
+    io::Write,
+    thread,
+    time::{Duration, Instant},
+};
+
+use image::{
+    GrayImage, Luma,
+    imageops::{resize, FilterType},
+};
+use media_core::playback::{Frame, HardwareDecode};
+
+use super::*;
+use crate::playback::{initialize_mpv, renderer::Renderer};
+
+fn player() -> Mpv {
+    let (mpv, config) = initialize_mpv(|init| {
+        init.set_property("config", "no")?;
+        init.set_property("vo", "libmpv")?;
+        init.set_option("pause", true)?;
+        init.set_option("untimed", true)?;
+        init.set_option("video-timing-offset", 0_f64)?;
+        init.set_option("keep-open", "yes")?;
+        init.set_option("osd-level", 0_i64)
+    })
+    .unwrap();
+    config.unwrap();
+    mpv
+}
+
+fn clip(reference: &GrayImage, frames: usize) -> tempfile::NamedTempFile {
+    let (w, h) = (reference.width() / 2, reference.height() / 2);
+    let input = resize(reference, w, h, FilterType::Lanczos3);
+    let mut file = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+    writeln!(file, "YUV4MPEG2 W{w} H{h} F60:1 Ip A1:1 C420jpeg").unwrap();
+    let mut plane: Vec<u8> = input.iter().map(|v| (16 + u32::from(*v) * 219 / 255) as u8).collect();
+    plane.resize(plane.len() * 3 / 2, 128);
+    for _ in 0..frames {
+        file.write_all(b"FRAME\n").unwrap();
+        file.write_all(&plane).unwrap();
+    }
+    file
+}
+
+fn load(mpv: &Mpv, path: &Path) {
+    mpv.command("loadfile", &[path.to_str().unwrap()]).unwrap();
+    let start = Instant::now();
+    while dimensions(mpv, "video-out-params/w", "video-out-params/h").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn draw(renderer: &mut Renderer<'_>, size: [u32; 2]) -> (image::RgbaImage, Duration) {
+    let start = Instant::now();
+    loop {
+        let now = Instant::now();
+        if let Some(Frame::Pixels(frame)) =
+            renderer.frame(Some(size.map(|v| v / 2)), 0, size, false).unwrap()
+        {
+            return (frame.into_bgra(), now.elapsed());
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn shader_thresholds_and_intermediate_textures() {
+    use EnhancementState::*;
+    use SuperResolution::*;
+    let input = Some([100, 50]);
+    assert_eq!(decide(Fsr, input, [100, 50], 200), Bypassed);
+    assert_eq!(decide(Fsr, input, [101, 51], 150), Submitted);
+    assert_eq!(decide(Efficiency, input, [120, 60], 200), Bypassed);
+    assert_eq!(decide(Quality, input, [200, 100], 200), Submitted);
+    assert_eq!(decide(Fsrcnnx, input, [130, 65], 200), Bypassed);
+    assert_eq!(decide(Fsrcnnx, input, [140, 70], 199), Unavailable);
+    assert_eq!(decide(Quality, input, [300, 150], 320), Submitted);
+    assert_eq!(decide(Quality, input, [300, 150], 299), Unavailable);
+}
+
+#[test]
+#[ignore = "requires GPU rendering"]
+fn shader_failure_recovers_and_switches_while_paused() {
+    let file = clip(&GrayImage::from_pixel(128, 128, Luma([128])), 2);
+    let mpv = player();
+    let mut renderer = Renderer::new(&mpv, HardwareDecode::Auto, SuperResolution::Fsr, None).unwrap();
+    let shaders = Shaders::new(&mpv).unwrap();
+    let path = shaders.paths(Pipeline::Preset(SuperResolution::Fsr), false).unwrap();
+    fs::write(
+        path[0].to_str().unwrap(),
+        "//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return syntax_error; }\n",
+    )
+    .unwrap();
+    renderer.super_resolution.shaders = Some(shaders);
+    load(&mpv, file.path());
+    draw(&mut renderer, [128, 128]);
+    assert_eq!(renderer.super_resolution.status.state, EnhancementState::Failed);
+    assert!(!renderer.super_resolution.active());
+    renderer.set_super_resolution(SuperResolution::Efficiency);
+    draw(&mut renderer, [128, 128]);
+    assert_eq!(renderer.super_resolution.status.state, EnhancementState::Submitted);
+    draw(&mut renderer, [64, 64]);
+    assert_eq!(renderer.super_resolution.status.state, EnhancementState::Bypassed);
+    assert!(!renderer.super_resolution.active());
+    draw(&mut renderer, [128, 128]);
+    assert!(renderer.super_resolution.active());
+    renderer.set_super_resolution(SuperResolution::Quality);
+    draw(&mut renderer, [128, 128]);
+    let list = mpv.get_property::<String>("glsl-shaders").unwrap();
+    let mut remaining = list.as_str();
+    for (name, _) in stages(Pipeline::Preset(SuperResolution::Quality), false) {
+        remaining = remaining.split_once(name).unwrap().1;
+    }
+    renderer.super_resolution.downgrade();
+    draw(&mut renderer, [128, 128]);
+    assert_eq!(
+        renderer.enhancement(),
+        Enhancement {
+            pipeline: Some(Pipeline::Preset(SuperResolution::Efficiency)),
+            requested: SuperResolution::Quality,
+            selected: SuperResolution::Efficiency,
+            state: EnhancementState::Submitted,
+        }
+    );
+    renderer.super_resolution.downgrade();
+    draw(&mut renderer, [128, 128]);
+    assert_eq!(renderer.enhancement().state, EnhancementState::Off);
+    assert!(!renderer.super_resolution.active());
+    assert!(mpv.get_property::<String>("glsl-shaders").unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "requires GPU rendering, GILIGILI_SR_SAMPLE and GILIGILI_SR_OUTPUT"]
+fn compare_super_resolution_frames() {
+    let input = std::env::var_os("GILIGILI_SR_SAMPLE").unwrap();
+    let output = std::path::PathBuf::from(std::env::var_os("GILIGILI_SR_OUTPUT").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    let mpv = player();
+    let mut renderer = Renderer::new(&mpv, HardwareDecode::Auto, SuperResolution::Off, None).unwrap();
+    assert!(renderer.has_gpu_output());
+    load(&mpv, Path::new(&input));
+    let size = dimensions(&mpv, "video-out-params/w", "video-out-params/h")
+        .unwrap()
+        .map(|v| v * 2);
+    let mut baseline = None;
+    let mut position = None;
+    for (name, mode) in [
+        ("off", SuperResolution::Off),
+        ("fsr", SuperResolution::Fsr),
+        ("fsrcnnx", SuperResolution::Fsrcnnx),
+        ("eco", SuperResolution::Eco),
+        ("text", SuperResolution::Text),
+        ("performance", SuperResolution::Efficiency),
+        ("quality", SuperResolution::Quality),
+    ] {
+        renderer.set_super_resolution(mode);
+        let (mut pixels, _) = draw(&mut renderer, size);
+        let pts = mpv.get_property::<f64>("time-pos").unwrap();
+        assert_eq!(*position.get_or_insert(pts), pts);
+        assert_eq!(pixels.dimensions(), (size[0], size[1]));
+        assert_eq!(renderer.enhancement().selected, mode);
+        if matches!(mode, SuperResolution::Text | SuperResolution::Fsrcnnx) {
+            println!(
+                "{} {:?} {:?} {:?}",
+                name,
+                mpv.get_property::<String>("hwdec-current"),
+                mpv.get_property::<String>("video-out-params/pixelformat"),
+                renderer.enhancement().pipeline
+            );
+        }
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        if let Some(original) = &baseline {
+            assert_eq!(renderer.enhancement().state, EnhancementState::Submitted);
+            assert!(&pixels != original, "{name} produced the unmodified frame");
+        }
+        pixels.save(output.join(format!("{name}.png"))).unwrap();
+        if mode == SuperResolution::Off {
+            baseline = Some(pixels);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU rendering"]
+fn benchmark_super_resolution() {
+    const WARMUP: usize = 8;
+    const SAMPLES: usize = 40;
+    let cases = [
+        ("Off", SuperResolution::Off),
+        ("EASU", SuperResolution::Fsr),
+        ("RCAS 0", SuperResolution::Fsr),
+        ("RCAS 1", SuperResolution::Fsr),
+        ("FSR", SuperResolution::Fsr),
+        ("FSRCNNX", SuperResolution::Fsrcnnx),
+        ("Anime4K S", SuperResolution::Efficiency),
+        ("Anime4K M", SuperResolution::Quality),
+    ];
+    let mut worst = vec![Duration::ZERO; cases.len()];
+    let size = [1920, 1080];
+    let [w, h] = size;
+    let photo = image::load_from_memory(include_bytes!("nasa-astronaut.png"))
+        .unwrap()
+        .into_luma8();
+    let person = resize(&photo, h, h, FilterType::Lanczos3);
+    let animation = GrayImage::from_fn(w, h, |x, y| {
+        let r = (x as f32 - 960.).hypot(y as f32 - 540.);
+        Luma([if (r - 380.).abs() < 3. || (r - 290.).abs() < 1.5 {
+            16
+        } else if r < 380. {
+            212
+        } else {
+            (64 + y / 12) as u8
+        }])
+    });
+    let portrait = GrayImage::from_fn(w, h, |x, y| *person.get_pixel((x + 660) % h, y));
+    let text = GrayImage::from_fn(w, h, |x, y| {
+        let glyphs = [
+            [7, 4, 7, 1, 7],
+            [7, 2, 2, 2, 7],
+            [4, 4, 4, 4, 7],
+            [7, 1, 7, 4, 7],
+            [5, 5, 7, 1, 1],
+        ];
+        let scale = y / 180 + 2;
+        let row = (y / scale % 7) as usize;
+        let col = x / scale % 5;
+        let glyph = glyphs[(x / scale / 5 % 5) as usize];
+        Luma([if row < 5 && col < 3 && glyph[row] & (4 >> col) != 0 {
+            235
+        } else {
+            22
+        }])
+    });
+    let game = GrayImage::from_fn(w, h, |x, y| {
+        let dx = x.abs_diff(w / 2);
+        let dy = y.abs_diff(h / 2);
+        Luma([
+            if (dx < 2 || dy < 2) && dx + dy < 34 || (x < 460 && (60..74).contains(&y)) {
+                255
+            } else if y < h / 2 {
+                170
+            } else if (dx * 100 / (dy + 12)) % 32 < 2 || 36000 / (dy + 12) % 30 < 2 {
+                120
+            } else {
+                40
+            },
+        ])
+    });
+    for (name, reference) in [
+        ("animation", animation),
+        ("portrait", portrait),
+        ("text", text),
+        ("game", game),
+    ] {
+        let file = clip(&reference, WARMUP + SAMPLES + 2);
+        let mut baseline = None;
+        for ((label, mode), worst_p95) in cases.into_iter().zip(&mut worst) {
+            let mpv = player();
+            let mut renderer = Renderer::new(&mpv, HardwareDecode::Auto, mode, None).unwrap();
+            assert!(renderer.has_gpu_output());
+            load(&mpv, file.path());
+            if mode == SuperResolution::Fsr && label != "FSR" {
+                let shaders = Shaders::new(&mpv).unwrap();
+                let mut paths = shaders.paths(Pipeline::Preset(mode), false).unwrap();
+                if label == "EASU" {
+                    paths.truncate(1);
+                } else {
+                    let path = paths[1].to_str().unwrap();
+                    let source = fs::read_to_string(path).unwrap();
+                    let stops = label.strip_prefix("RCAS ").unwrap();
+                    fs::write(
+                        path,
+                        source.replace(
+                            "RCAS_SHARPNESS_STOPS 2.0",
+                            &format!("RCAS_SHARPNESS_STOPS {stops}.0"),
+                        ),
+                    )
+                    .unwrap();
+                }
+                submit(&mpv, &paths).unwrap();
+                renderer.super_resolution.shaders = Some(shaders);
+                renderer.super_resolution.submitted = Some(Pipeline::Preset(mode));
+            }
+            let mut samples = Vec::new();
+            let mut mse = 0.;
+            for i in 0..WARMUP + SAMPLES {
+                if i > 0 {
+                    mpv.command("frame-step", &[]).unwrap();
+                }
+                let (frame, time) = draw(&mut renderer, size);
+                if i >= WARMUP {
+                    samples.push(time);
+                }
+                if i == WARMUP {
+                    assert_eq!(renderer.super_resolution.active(), mode != SuperResolution::Off);
+                    assert_eq!(frame.dimensions(), reference.dimensions());
+                    if let Some(original) = &baseline {
+                        assert!(&frame != original, "{mode:?} produced the unmodified frame");
+                    }
+                    mse = frame
+                        .pixels()
+                        .zip(reference.pixels())
+                        .map(|(p, q)| (f64::from(p[1]) - f64::from(q[0])).powi(2))
+                        .sum::<f64>()
+                        / f64::from(w * h);
+                    if mode == SuperResolution::Off {
+                        baseline = Some(frame);
+                    }
+                }
+            }
+            samples.sort();
+            let p95 = samples[SAMPLES * 95 / 100 - 1];
+            *worst_p95 = (*worst_p95).max(p95);
+            println!(
+                "{name:10} {label:10} Y-PSNR {:.2} dB p50 {:.2?} p95 {p95:.2?}",
+                10. * (255. * 255. / mse).log10(),
+                samples[SAMPLES / 2 - 1]
+            );
+        }
+    }
+    let device =
+        std::env::var("GILIGILI_BENCH_DEVICE").unwrap_or_else(|_| std::env::consts::OS.to_owned());
+    println!("{device} 540p → 1080p worst p95 including readback");
+    for ((label, _), p95) in cases.into_iter().zip(worst) {
+        print!("{label:10} {p95:.2?}");
+        for fps in [24, 30, 60] {
+            let use_percent = p95.as_secs_f64() * f64::from(fps) * 100.;
+            let tier = if use_percent <= 60. {
+                "推荐"
+            } else if use_percent <= 80. {
+                "可用"
+            } else if use_percent <= 100. {
+                "临界"
+            } else {
+                "超预算"
+            };
+            print!(" | {fps} fps {use_percent:.1}% {tier}");
+        }
+        println!();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and VideoToolbox"]
+fn native_frames_resume_after_downsizing() {
+    use media_core::playback::{SharedFrame, Target};
+    let mpv = player();
+    mpv.set_property("sub-visibility", false).unwrap();
+    mpv.set_property("secondary-sub-visibility", false).unwrap();
+    mpv.set_property("options/gpu-dumb-mode", "yes").unwrap();
+    let mut renderer =
+        Renderer::new(&mpv, HardwareDecode::Auto, SuperResolution::Fsr, Some(&Target::CoreVideo))
+            .unwrap();
+    let mut video = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    video.write_all(include_bytes!("bt709.mp4")).unwrap();
+    load(&mpv, video.path());
+    for (size, direct) in [([640, 360], true), ([1280, 720], false), ([320, 180], true)] {
+        let start = Instant::now();
+        loop {
+            let output = renderer.frame(Some([640, 360]), 0, size, false).unwrap();
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = output {
+                assert_eq!(frame.yuv().is_some(), direct);
+                assert_eq!(
+                    renderer.enhancement().state,
+                    if direct {
+                        EnhancementState::Direct
+                    } else {
+                        EnhancementState::Submitted
+                    }
+                );
+                assert_eq!(renderer.super_resolution.active(), !direct);
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+#[test]
+fn pipeline_uses_supported_stages() {
+    use SuperResolution::*;
+    let mut caps = Capabilities::default();
+    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnn);
+    caps.chroma = true;
+    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnnCfl);
+    assert_eq!(caps.pipeline(Fsrcnnx), Pipeline::FsrcnnxCfl);
+    assert_eq!(caps.pipeline(Eco), Pipeline::Preset(Eco));
+    caps.compute = true;
+    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnnCfl);
+    assert_eq!(caps.pipeline(Fsrcnnx), Pipeline::FsrcnnxCfl);
+    assert_eq!(caps.pipeline(Efficiency), Pipeline::Preset(Efficiency));
+    caps.chroma = false;
+    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnn);
+    assert!(shader_error("libmpv_render", "Unrecognized PARAM TYPE"));
+    assert!(shader_error("libmpv_render", "Hook tried to overwrite LUMA COMPONENTS"));
+}
+
+#[test]
+#[ignore = "requires GPU rendering"]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn text_pipeline_falls_back_after_a_broken_stage_and_downgrades() {
+    let file = clip(&GrayImage::from_fn(256, 256, |x, y| Luma([((x + y) % 256) as u8])), 3);
+    let mpv = player();
+    let mut renderer =
+        Renderer::new(&mpv, HardwareDecode::AutoCopy, SuperResolution::Text, None).unwrap();
+    load(&mpv, file.path());
+    draw(&mut renderer, [256, 256]);
+    let original = mpv.get_property::<String>("cscale").unwrap();
+    let pipeline = renderer.enhancement().pipeline.unwrap();
+    assert_eq!(pipeline, Pipeline::ArtCnnCfl);
+    let stages = mpv.get_property::<String>("glsl-shaders").unwrap();
+    assert!(stages.contains("CfL_Prediction.glsl"));
+    assert_eq!(stages.contains("ArtCNN_C4F16.glsl"), renderer.super_resolution.caps.compute);
+    renderer.super_resolution.downgrade();
+    draw(&mut renderer, [256, 256]);
+    assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::FsrcnnxCfl));
+    renderer.super_resolution.downgrade();
+    draw(&mut renderer, [256, 256]);
+    assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::Preset(SuperResolution::Eco)));
+    let list = mpv.get_property::<String>("glsl-shaders").unwrap();
+    assert!(list.contains("FSRCNNX"));
+    assert!(!list.contains("CfL") && !list.contains("ArtCNN"));
+    assert_eq!(mpv.get_property::<String>("cscale").unwrap(), "bilinear");
+    renderer.set_super_resolution(SuperResolution::Off);
+    draw(&mut renderer, [256, 256]);
+    assert_eq!(mpv.get_property::<String>("cscale").unwrap(), original);
+    let shaders = Shaders::new(&mpv).unwrap();
+    let paths = shaders.paths(pipeline, renderer.super_resolution.caps.compute).unwrap();
+    renderer.super_resolution.shaders = Some(shaders);
+    fs::write(
+        paths[0].to_str().unwrap(),
+        "//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return syntax_error; }\n",
+    )
+    .unwrap();
+    renderer.set_super_resolution(SuperResolution::Text);
+    draw(&mut renderer, [256, 256]);
+    assert_eq!(renderer.enhancement().state, EnhancementState::Recovered);
+    assert_eq!(
+        renderer.enhancement().pipeline,
+        Some(Pipeline::Preset(SuperResolution::Fsrcnnx))
+    );
+    renderer.super_resolution.downgrade();
+    draw(&mut renderer, [256, 256]);
+    assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::Preset(SuperResolution::Fsr)));
+}

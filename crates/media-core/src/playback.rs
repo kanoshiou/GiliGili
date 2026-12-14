@@ -1,3 +1,4 @@
+mod enhancement;
 mod startup;
 pub mod stream;
 
@@ -17,6 +18,9 @@ use async_io::Timer;
 use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
+pub use enhancement::{
+    Enhancement, EnhancementPipeline, EnhancementState, PerformanceMonitor, SuperResolution,
+};
 pub use startup::{StartupStage, StartupTrace};
 pub use video_frame::{BgraImage, SharedFrame, Target};
 
@@ -426,7 +430,7 @@ pub struct Status {
     pub subtitle_error: Option<String>,
     pub speed: f64,
     pub volume: Option<u16>,
-    pub super_resolution: SuperResolution,
+    pub super_resolution: Enhancement,
     pub supports_super_resolution: bool,
 }
 
@@ -488,9 +492,18 @@ pub struct AudioStreamInfo {
     pub channel_count: Option<u32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameTimings {
+    pub samples: usize,
+    pub p50: Duration,
+    pub p95: Duration,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaybackStats {
     pub render_fps: Option<f64>,
+    pub render_call: Option<FrameTimings>,
+    pub delivery_interval: Option<FrameTimings>,
     pub decoder_dropped_frames: Option<u64>,
     pub output_dropped_frames: Option<u64>,
     pub video_bitrate: Option<u64>,
@@ -565,27 +578,6 @@ impl HardwareDecode {
             Self::Off => "关闭",
             Self::Auto => "自动",
             Self::AutoCopy => "兼容模式",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SuperResolution {
-    #[default]
-    Off,
-    Efficiency,
-    Quality,
-}
-
-impl SuperResolution {
-    pub const ALL: [Self; 3] = [Self::Off, Self::Efficiency, Self::Quality];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "关闭",
-            Self::Efficiency => "效率",
-            Self::Quality => "画质",
         }
     }
 }

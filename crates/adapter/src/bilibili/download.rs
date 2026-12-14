@@ -495,6 +495,7 @@ fn pgc_catalog(season: PgcSeason) -> Option<Catalog> {
                         duration_ms: item.duration_ms,
                         group: Some(Group {
                             kind: GroupKind::Bangumi,
+                            season_kind: Some(season.kind),
                             id: season.id,
                             title: season.title.clone(),
                             order,
@@ -555,6 +556,7 @@ fn collection_groups(season: &Season) -> Vec<(String, Vec<Episode>)> {
             let next_order = u32::try_from(orders.len()).unwrap_or(u32::MAX);
             episode.group = Some(Group {
                 kind: GroupKind::Collection,
+                season_kind: None,
                 id,
                 title: group_title.to_owned(),
                 order: *orders.entry(key).or_insert(next_order),

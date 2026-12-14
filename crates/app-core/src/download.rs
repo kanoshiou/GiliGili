@@ -153,6 +153,8 @@ impl Episode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Group {
     pub kind: GroupKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season_kind: Option<crate::pgc::SeasonKind>,
     pub id: NonZeroU64,
     pub title: String,
     pub order: u32,
@@ -275,6 +277,7 @@ mod tests {
             title: "旧标题".into(),
             group: Some(Group {
                 kind: GroupKind::Collection,
+                season_kind: None,
                 id: NonZeroU64::MIN,
                 title: "合集".into(),
                 order: 3,

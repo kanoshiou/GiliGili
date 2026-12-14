@@ -73,6 +73,42 @@ fn dynamic_range_needs_reported_color_metadata() {
 }
 
 #[test]
+fn profiling_separates_submission_from_delivery_and_resets_between_streams() {
+    let mut measurements = Measurements::default();
+    let start = Instant::now();
+    measurements.render.sample(start, true);
+    for i in 1..=20 {
+        measurements.render_call(Duration::from_millis(21 - i));
+        measurements.delivered(start + Duration::from_millis(i * 50));
+    }
+    let second = start + STATS_INTERVAL;
+    assert_eq!(measurements.render.sample(second, true), Some(20.));
+    assert_eq!(
+        measurements.render.calls.summary,
+        Some(FrameTimings {
+            samples: 20,
+            p50: Duration::from_millis(10),
+            p95: Duration::from_millis(19),
+        })
+    );
+    assert_eq!(measurements.render.intervals.summary.map(|s| s.samples), Some(19));
+    measurements.delivered(second + Duration::from_millis(50));
+    measurements.render.sample(second + STATS_INTERVAL, true);
+    assert_eq!(measurements.render.calls.summary, None);
+    assert_eq!(
+        measurements.render.intervals.summary.map(|s| s.p95),
+        Some(Duration::from_millis(50))
+    );
+    measurements.reset_timings();
+    assert_eq!(measurements.render.fps, Some(1.));
+    assert_eq!(measurements.render.intervals.summary, None);
+    measurements.render.sample(second + STATS_INTERVAL, true);
+    measurements.delivered(second + STATS_INTERVAL);
+    measurements.render.sample(second + STATS_INTERVAL * 2, true);
+    assert_eq!(measurements.render.intervals.summary, None);
+}
+
+#[test]
 fn delivery_rate_measures_wall_time_and_restarts_after_pause_or_seek() {
     let start = Instant::now();
     let mut measurements = Measurements::default();
