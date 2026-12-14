@@ -5,6 +5,7 @@ mod hover;
 
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
     sync::Arc,
@@ -29,7 +30,8 @@ use counter::Counter;
 use hover::Interaction;
 use crate::ui::{Palette, emote};
 
-const EMOTE_LEAD: f64 = 2.;
+const PRELOAD_LEAD: f64 = 2.;
+const MAX_PREPARED_ADVANCED: usize = 64;
 
 pub const HOVER_HEIGHT: Pixels = px(30.);
 
@@ -267,19 +269,21 @@ impl Overlay {
                     }
                 };
 
-                let layout_style = Style { opacity: 1., ..style };
+                let scale = window.scale_factor();
                 let font = Font {
                     weight: FontWeight(f32::from(style.font_weight)),
                     ..window.text_style().font()
                 };
                 if layout.as_ref().is_none_or(|layout| {
                     layout.size != regular_size
-                        || layout.style != layout_style
+                        || layout.scale != scale
+                        || (layout.style.opacity < 1.) != (style.opacity < 1.)
+                        || Style { opacity: style.opacity, ..layout.style } != style
                         || layout.font != font
                         || layout.duration != duration
                 }) {
                     *layout =
-                        Some(Layout::new(cues.clone(), layout_style, regular_size, font, duration));
+                        Some(Layout::new(cues.clone(), style, regular_size, font, duration, scale));
                     interaction.clear();
                 }
                 let Some(layout) = layout.as_mut() else {
@@ -356,13 +360,23 @@ struct Layout {
     position: f64,
     next: usize,
     warmed: usize,
+    prepared: VecDeque<(usize, Option<AdvancedText>)>,
+    scale: f32,
+    fonts_ready: bool,
     animating_content: bool,
     active: Vec<Item>,
     advanced: Vec<AdvancedEntry>,
 }
 
 impl Layout {
-    fn new(cues: Arc<Vec<Cue>>, style: Style, size: Size<Pixels>, font: Font, duration: f64) -> Self {
+    fn new(
+        cues: Arc<Vec<Cue>>,
+        style: Style,
+        size: Size<Pixels>,
+        font: Font,
+        duration: f64,
+        scale: f32,
+    ) -> Self {
         Self {
             cues,
             size,
@@ -372,6 +386,9 @@ impl Layout {
             position: f64::NEG_INFINITY,
             next: 0,
             warmed: 0,
+            prepared: VecDeque::new(),
+            scale,
+            fonts_ready: false,
             animating_content: false,
             active: Vec::new(),
             advanced: Vec::new(),
@@ -400,6 +417,7 @@ impl Layout {
             self.position = f64::NEG_INFINITY;
         }
         self.warmed = 0;
+        self.prepared.clear();
         self.cues = cues;
     }
 
@@ -413,6 +431,7 @@ impl Layout {
             self.active.clear();
             self.advanced.clear();
             self.warmed = 0;
+            self.prepared.clear();
             let from = position - self.history();
             self.next = self.cues.partition_point(|cue| cue.position < from);
             start = 0;
@@ -437,26 +456,21 @@ impl Layout {
     fn update(&mut self, position: f64, hovered: Option<NonZeroU64>, window: &mut Window, cx: &mut App) {
         let pending = self.advance(position, hovered);
         let end = pending.end;
-        let warm_end = self.cues.partition_point(|cue| cue.position <= position + EMOTE_LEAD);
-        for index in self.warmed.max(end)..warm_end {
-            for part in &self.cues[index].parts {
-                if let Part::Emote { url, .. } = part {
-                    emote::warm(url, cx);
-                }
-            }
-        }
-        self.warmed = warm_end;
         let previous_count = self.advanced.len();
         for index in pending {
             let cue = &self.cues[index];
             if let Some(motion) = &cue.advanced {
+                let prepared = self.prepared.pop_front_if(|(at, _)| *at == index);
                 if position < cue.position + motion.duration {
+                    let text = prepared.and_then(|(_, text)| text).unwrap_or_else(|| {
+                        AdvancedText::new(cue, motion, &self.font, self.style.opacity < 1., window, cx)
+                    });
                     self.advanced.push(AdvancedEntry {
                         id: cue.occurrences.first().map(|entry| entry.id),
                         start: cue.position,
                         motion: motion.clone(),
                         time: CueTime::default(),
-                        text: AdvancedText::new(cue, motion, &self.font, window, cx),
+                        text,
                     });
                 }
                 continue;
@@ -540,6 +554,39 @@ impl Layout {
                 }
             }
         }
+        self.preload(window, cx);
+    }
+
+    fn preload(&mut self, window: &mut Window, cx: &mut App) {
+        let until = self.position + PRELOAD_LEAD;
+        self.warmed = self.warmed.max(self.next);
+        while let Some(cue) = self.cues.get(self.warmed).filter(|cue| cue.position <= until) {
+            if cue.advanced.is_some() && self.prepared.len() < MAX_PREPARED_ADVANCED {
+                self.prepared.push_back((self.warmed, None));
+            }
+            for part in &cue.parts {
+                if let Part::Emote { url, .. } = part {
+                    emote::warm(url, cx);
+                }
+            }
+            self.warmed += 1;
+        }
+        if !self.fonts_ready && (!self.advanced.is_empty() || !self.prepared.is_empty()) {
+            self.fonts_ready = window.use_asset::<advanced::SvgFonts>(&(), cx).is_some();
+        }
+        if !self.fonts_ready || self.prepared.back().is_none_or(|(_, text)| text.is_some()) {
+            return;
+        }
+        let pending = self.prepared.partition_point(|(_, text)| text.is_some());
+        let (index, slot) = &mut self.prepared[pending];
+        let cue = &self.cues[*index];
+        if let Some(motion) = &cue.advanced {
+            let mut text =
+                AdvancedText::new(cue, motion, &self.font, self.style.opacity < 1., window, cx);
+            text.warm(window, cx);
+            *slot = Some(text);
+        }
+        self.animating_content |= pending + 1 < self.prepared.len();
     }
 
     fn draw_cues(
@@ -569,7 +616,7 @@ impl Layout {
         });
         let advanced = self.advanced.iter().filter_map(move |item| {
             let elapsed = item.time.position(position) - item.start;
-            if elapsed < 0. {
+            if elapsed < 0. || (!self.fonts_ready && matches!(item.text, AdvancedText::Vector(_))) {
                 return None;
             }
             let ([x, y], opacity) = item.motion.sample(
@@ -594,8 +641,17 @@ impl Layout {
             .get(self.next)
             .map(|cue| cue.position)
             .into_iter()
-            .chain(self.cues.get(self.warmed).map(|cue| cue.position - EMOTE_LEAD))
+            .chain(self.cues.get(self.warmed).map(|cue| cue.position - PRELOAD_LEAD))
             .chain(self.active.iter().map(|item| item.motion.expires()))
+            .chain(self.advanced.iter().map(|item| {
+                let elapsed = item.time.position(self.position) - item.start;
+                let next = item
+                    .motion
+                    .movement_start()
+                    .filter(|start| *start > elapsed)
+                    .unwrap_or(item.motion.duration);
+                item.time.deadline(item.start + next)
+            }))
             .chain(self.active.iter().filter_map(|item| {
                 Some(item.motion.time.deadline(item.text.counter.as_ref()?.next_change()?))
             }))
@@ -610,7 +666,10 @@ impl Layout {
                     && !item.motion.time.paused()
                     && item.motion.expires() > self.position
             })
-            || self.advanced.iter().any(|item| !item.time.paused())
+            || self.advanced.iter().any(|item| {
+                !item.time.paused()
+                    && item.motion.animating(item.time.position(self.position) - item.start)
+            })
             || self
                 .cues
                 .get(self.next)
@@ -1183,7 +1242,7 @@ mod tests {
             fixed_speed: false,
         };
         let mut layout =
-            Layout::new(Arc::default(), style, size(px(500.), px(200.)), Font::default(), 0.);
+            Layout::new(Arc::default(), style, size(px(500.), px(200.)), Font::default(), 0., 1.);
         layout.position = 2.;
         layout
     }
@@ -1236,16 +1295,9 @@ mod tests {
         assert!(positions(&layout).is_empty());
     }
 
-    #[test]
-    fn fixed_and_advanced_cues_keep_their_remaining_time_after_hover() {
-        let mut layout = layout();
-        let fixed = NonZeroU64::new(1);
-        let advanced = NonZeroU64::new(2);
-        let text = sample_text();
-        let motion = Motion::new(0., Mode::Top, &text, layout.size.width, layout.style);
-        layout.active.push(Item { id: fixed, motion, text });
-        layout.advanced.push(AdvancedEntry {
-            id: advanced,
+    fn advanced_entry(id: Option<NonZeroU64>) -> AdvancedEntry {
+        AdvancedEntry {
+            id,
             start: 0.,
             time: CueTime::default(),
             motion: Arc::new(Advanced {
@@ -1266,7 +1318,90 @@ mod tests {
                 horizontal_scale: 1.,
             }),
             text: AdvancedText::Plain(sample_text()),
+        }
+    }
+
+    #[test]
+    fn advanced_preload_is_bounded_and_discarded_when_the_timeline_changes() {
+        let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.draw(Point::default(), size(px(500.), px(200.)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |_, _, window, cx| {
+                    let mut layout = layout();
+                    layout.fonts_ready = true;
+                    let mut motion = advanced_entry(None).motion;
+                    Arc::make_mut(&mut motion).alpha = (1., 1.);
+                    let cue = Cue {
+                        occurrences: Default::default(),
+                        position: 3.,
+                        mode: Mode::Advanced,
+                        font_size: None,
+                        color: 0xffffff,
+                        colorful: false,
+                        parts: Default::default(),
+                        advanced: Some(motion),
+                        own: false,
+                    };
+                    layout.cues = Arc::new(vec![cue; MAX_PREPARED_ADVANCED + 1]);
+                    layout.update(2., None, window, cx);
+                    assert_eq!(layout.prepared.len(), MAX_PREPARED_ADVANCED);
+                    assert!(layout.prepared[0].1.is_some());
+                    assert!(layout.prepared[1].1.is_none());
+                    assert!(layout.has_animation());
+                    layout.update_cues(layout.cues.clone());
+                    assert!(layout.prepared.is_empty());
+                    layout.update(2., None, window, cx);
+                    layout.update(3., None, window, cx);
+                    assert_eq!(layout.advanced.len(), MAX_PREPARED_ADVANCED + 1);
+                    assert!(layout.prepared.is_empty());
+                    layout.update(2., None, window, cx);
+                    assert!(!layout.prepared.is_empty());
+                    layout.advance(0., None);
+                    assert!(layout.prepared.is_empty());
+                },
+            )
         });
+    }
+
+    #[test]
+    fn advanced_refresh_tracks_delay_motion_fade_and_hover_expiry() {
+        let mut layout = layout();
+        let id = NonZeroU64::new(1);
+        let mut entry = advanced_entry(id);
+        let motion = Arc::make_mut(&mut entry.motion);
+        motion.alpha = (1., 1.);
+        motion.delay = 3.;
+        motion.travel = 1.;
+        layout.advanced.push(entry);
+        assert!(!layout.has_animation());
+        assert_eq!(layout.next_visual_change(), Some(3.));
+        layout.advance(3., None);
+        assert!(layout.has_animation());
+        layout.advance(4., None);
+        assert!(!layout.has_animation());
+        assert_eq!(layout.next_visual_change(), Some(8.));
+        layout.advance(5., id);
+        assert_eq!(layout.next_visual_change(), None);
+        layout.advance(6., None);
+        assert_eq!(layout.next_visual_change(), Some(10.));
+        Arc::make_mut(&mut layout.advanced[0].motion).alpha = (1., 0.);
+        assert!(layout.has_animation());
+        layout.advance(10., None);
+        assert!(!layout.has_animation());
+        assert!(layout.advanced.is_empty());
+    }
+
+    #[test]
+    fn fixed_and_advanced_cues_keep_their_remaining_time_after_hover() {
+        let mut layout = layout();
+        let fixed = NonZeroU64::new(1);
+        let advanced = NonZeroU64::new(2);
+        let text = sample_text();
+        let motion = Motion::new(0., Mode::Top, &text, layout.size.width, layout.style);
+        layout.active.push(Item { id: fixed, motion, text });
+        layout.advanced.push(advanced_entry(advanced));
         let stage = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(400.)));
         let positions: Vec<_> = layout.draw_cues(stage, true).map(|cue| cue.placement.origin).collect();
         assert_eq!(positions, [point(px(210.), px(120.)), point(px(228.75), px(20.))]);

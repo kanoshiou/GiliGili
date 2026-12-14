@@ -50,6 +50,8 @@ pub(super) fn escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
+pub(super) const MAX_RASTER_SIDE: f32 = 4096.;
+pub(super) const MAX_RASTER_PIXELS: f32 = 1_048_576.;
 pub(super) const VIP: [u32; 3] = [0xff65ae, 0xca9df5, 0x459fe9];
 pub(super) const STANDARD_OUTLINE: f32 = ui_core::preferences::danmaku::Style::STANDARD_OUTLINE;
 
@@ -114,6 +116,16 @@ impl Edge {
 }
 
 impl Text {
+    pub(super) fn warm_color(&mut self, window: &Window, cx: &mut App) {
+        for part in &mut self.parts {
+            if let Some(artwork) = &mut part.artwork
+                && let Some(source) = artwork.source(window)
+            {
+                ImageCache::warm::<ColoredLine>(source, cx);
+            }
+        }
+    }
+
     pub(super) fn update_color(&mut self, window: &mut Window, cx: &mut App) {
         for part in &mut self.parts {
             if let Some(artwork) = &mut part.artwork {
@@ -180,17 +192,20 @@ impl Text {
 }
 
 impl Artwork {
-    fn update(&mut self, window: &mut Window, cx: &mut App) {
+    fn source(&mut self, window: &Window) -> Option<&ColoredLine> {
         let scale = window.scale_factor();
         let raster_scale = scale * gpui::SMOOTH_SVG_SCALE_FACTOR;
         let width = f32::from(self.bounds.size.width) * raster_scale;
         let height = f32::from(self.bounds.size.height) * raster_scale;
         self.source.scale = scale.to_bits();
-        self.image = if width.max(height) <= 4096. && width * height <= 1_048_576. {
-            ImageCache::use_image::<ColoredLine>(&self.source, window, cx).flatten()
-        } else {
-            None
-        };
+        (width.max(height) <= MAX_RASTER_SIDE && width * height <= MAX_RASTER_PIXELS)
+            .then_some(&self.source)
+    }
+
+    fn update(&mut self, window: &mut Window, cx: &mut App) {
+        self.image = self
+            .source(window)
+            .and_then(|source| ImageCache::use_image::<ColoredLine>(source, window, cx).flatten());
     }
 
     pub(super) fn paint(&self, origin: gpui_kit::Point<Pixels>, window: &mut Window) -> bool {

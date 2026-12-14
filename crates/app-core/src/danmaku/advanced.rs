@@ -108,6 +108,22 @@ pub struct Advanced {
 }
 
 impl Advanced {
+    pub fn movement_start(&self) -> Option<f64> {
+        let moving = match &self.trajectory {
+            Trajectory::Line { from, to } => from != to,
+            Trajectory::Path(path) => !path.segments.is_empty(),
+        };
+        (moving && self.delay < self.duration).then_some(self.delay)
+    }
+
+    pub fn animating(&self, elapsed: f64) -> bool {
+        elapsed < self.duration
+            && (self.alpha.0 != self.alpha.1
+                || self
+                    .movement_start()
+                    .is_some_and(|start| elapsed >= start && elapsed < start + self.travel))
+    }
+
     pub fn sample(&self, elapsed: f64, viewport: [f32; 2], text: [f32; 2]) -> ([f32; 2], f32) {
         let t = if elapsed < self.delay {
             0.
