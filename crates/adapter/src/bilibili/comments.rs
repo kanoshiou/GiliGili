@@ -139,7 +139,7 @@ impl Comments for Api {
                 let result = data(envelope, "result")?;
                 let season = number(&result["media"]["season_id"])
                     .and_then(NonZeroU64::new)
-                    .ok_or_else(|| RequestError::Unavailable("此番剧没有可用的分集评论。".into()))?;
+                    .ok_or_else(episodes_unavailable)?;
                 self.comment_content(Source::Season(season), cookie)
             }
             Source::Dynamic(id) => self.comment_dynamic(id, cookie),
@@ -218,7 +218,7 @@ impl Comments for Api {
         let requested_root = root;
         let mut root = reply(&value["root"]).ok_or_else(comment_unavailable)?;
         if root.id != requested_root {
-            return Err(RequestError::InvalidResponse("楼中楼主评论不匹配。".into()));
+            return Err(RequestError::InvalidResponse("回复与原评论不匹配。".into()));
         }
         let items: Vec<_> = list(&value["replies"]).iter().filter_map(reply).collect();
         let pagination = &value["page"];
@@ -227,7 +227,7 @@ impl Comments for Api {
         let count = number(&pagination["count"]).unwrap_or(root.reply_count);
         root.reply_count = count;
         if current != u64::from(page.get()) || size == 0 {
-            return Err(RequestError::InvalidResponse("楼中楼分页信息有误。".into()));
+            return Err(RequestError::InvalidResponse("回复分页信息有误。".into()));
         }
         let next = (!items.is_empty() && current.saturating_mul(size) < count)
             .then(|| page.checked_add(1))
@@ -421,13 +421,18 @@ fn checked(envelope: &Value) -> Result<(), RequestError> {
     match status.code {
         0 => Ok(()),
         12006 | 12089 => Err(comment_unavailable()),
+        12061 => Err(RequestError::Unavailable("UP主已关闭评论区".into())),
         -403 => Err(RequestError::Retryable("哔哩哔哩限制了评论访问。".into())),
         code => Err(api_error(code, status.message)),
     }
 }
 
+fn episodes_unavailable() -> RequestError {
+    RequestError::Unavailable("暂无可用的分集评论".into())
+}
+
 fn comment_unavailable() -> RequestError {
-    RequestError::Unavailable("该评论在此评论区不可用。".into())
+    RequestError::Unavailable("该评论已不可用".into())
 }
 
 fn missing_data() -> RequestError {
@@ -437,6 +442,13 @@ fn missing_data() -> RequestError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_comments_show_only_the_reason() {
+        let error = required_data(json!({ "code": 12061, "message": "UP主已关闭评论区" })).unwrap_err();
+        assert!(!error.can_retry());
+        assert_eq!(error.to_string(), "UP主已关闭评论区");
+    }
 
     #[test]
     fn a_missing_comment_is_distinct_from_denied_requests() {

@@ -159,7 +159,7 @@ pub(super) fn album(value: &Value, target: Option<NonZeroU64>) -> Result<Content
     let (_, episode, oid) = episodes
         .iter()
         .find(|(id, _, _)| target.is_none_or(|target| target == *id))
-        .ok_or_else(|| RequestError::Unavailable("此番剧没有可用的分集评论。".into()))?;
+        .ok_or_else(super::episodes_unavailable)?;
     let title = text(&value["season_title"])
         .or_else(|| text(&value["title"]))
         .unwrap_or("番剧");
@@ -187,7 +187,7 @@ pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestErro
         .zip(small_number(&basic["comment_type"]).filter(|kind| *kind > 0))
         .filter(|_| field_id(detail, "id", "id_str") == Some(id))
         .map(|(oid, kind)| Subject { kind: subject_kind(kind), oid })
-        .ok_or_else(|| RequestError::Unavailable("此动态没有可用的评论区。".into()))?;
+        .ok_or_else(|| RequestError::Unavailable("此动态没有评论区".into()))?;
     let modules = list(&detail["modules"]);
     let title = modules
         .iter()

@@ -683,7 +683,7 @@ pub const FIXED: &[FixedShortcut] = &[
         .action(FixedAction::Comment(CommentCommand::Previous)),
     FixedShortcut::new("下一条评论", &["down", "j"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::Next)),
-    FixedShortcut::new("展开／收起楼中楼", &["shift-enter"], FixedScope::CommentReplies),
+    FixedShortcut::new("展开／收起回复", &["shift-enter"], FixedScope::CommentReplies),
     FixedShortcut::new("查看评论图片", &["enter"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::OpenPicture)),
     FixedShortcut::new("写评论", &["/"], FixedScope::Comments)

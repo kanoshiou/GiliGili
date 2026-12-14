@@ -199,29 +199,28 @@ impl DetailView {
     ) -> AnyElement {
         let player_layout = PlayerLayout::Expanded(layout);
         let [_, height] = layout.stage;
-        let player = match (self.playback_kind(), &self.detail) {
-            (PlaybackKind::LocalFile, _) => Some(self.player(None, player_layout, None, window, cx)),
-            (_, Load::Ready(video)) => {
-                video.start.as_ref().ok().map(|start| {
+        let player =
+            match (self.playback_kind(), &self.detail) {
+                (PlaybackKind::LocalFile, _) => Some(self.player(None, player_layout, None, window, cx)),
+                (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
                     self.player(Some(*start), player_layout, self.player_cover(), window, cx)
-                })
-            }
-            (_, Load::Loading) => Some(ui::theme::PlayerTheme::scope(
-                player::stage(height, false)
-                    .child(self.player_poster(self.player_cover(), true))
-                    .child(player::Waiting::loading())
-                    .child(self.fullscreen_header(layout, 1., window, cx)),
-                cx,
-            )),
-            (_, Load::Failed(error)) => Some(
-                player::stage(height, false)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::notice(self.palette.player(), "无法打开视频", Some(&error.to_string())))
-                    .into_any_element(),
-            ),
-        };
+                }),
+                (_, Load::Loading) => Some(ui::theme::PlayerTheme::scope(
+                    player::stage(height, false)
+                        .child(self.player_poster(self.player_cover(), true))
+                        .child(player::Waiting::loading())
+                        .child(self.fullscreen_header(layout, 1., window, cx)),
+                    cx,
+                )),
+                (_, Load::Failed(error)) => Some(
+                    player::stage(height, false)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(self.detail_error(self.palette.player(), error, cx))
+                        .into_any_element(),
+                ),
+            };
         let pane = self.player_pane(window, cx).size_full().children(player);
         PlaybackShell::expanded(
             root.size_full(),
@@ -357,6 +356,28 @@ impl DetailView {
         .into_any_element()
     }
 
+    fn detail_error(&self, palette: ui::Palette, error: &RequestError, cx: &Context<Self>) -> Div {
+        if error.needs_sign_in() {
+            return ui::status(palette, ui::Notice::SignIn, "登录后播放", None).child(
+                ui_account::login_button("login-detail", Purpose::Playback, cx, |view, window, cx| {
+                    view.fetch_detail(window, cx)
+                }),
+            );
+        }
+        if let RequestError::Unavailable(message) = error
+            && self.playback_kind().is_offline()
+        {
+            return ui::notice(palette, "缓存不可用", Some(message));
+        }
+        ui::request_notice(
+            palette,
+            "详情加载失败",
+            error,
+            ui::button("retry-detail", "重试", true)
+                .on_click(cx.listener(|this, _, window, cx| this.fetch_detail(window, cx))),
+        )
+    }
+
     fn page_stage(
         &mut self,
         layout: PageLayout,
@@ -376,37 +397,7 @@ impl DetailView {
                     player::frame(self.palette).child(stage).into_any_element()
                 }
             }
-            Load::Failed(RequestError::Retryable(message) | RequestError::InvalidResponse(message)) => {
-                ui::notice(self.palette, "详情加载失败", Some(message))
-                    .child(
-                        ui::button("retry-detail", "重试", true)
-                            .on_click(cx.listener(|this, _, window, cx| this.fetch_detail(window, cx))),
-                    )
-                    .into_any_element()
-            }
-            Load::Failed(RequestError::Unavailable(message)) => ui::notice(
-                self.palette,
-                if self.playback_kind().is_offline() {
-                    "缓存不可用"
-                } else {
-                    "游客不可播放"
-                },
-                Some(message),
-            )
-            .into_any_element(),
-            Load::Failed(RequestError::PlaybackRestricted(restriction)) => {
-                ui::notice(self.palette, "无法播放", Some(restriction.explanation())).into_any_element()
-            }
-            Load::Failed(RequestError::SignIn(message)) => {
-                ui::notice(self.palette, "需要登录", Some(message))
-                    .child(ui_account::login_button(
-                        "login-detail",
-                        Purpose::Playback,
-                        cx,
-                        |view, window, cx| view.fetch_detail(window, cx),
-                    ))
-                    .into_any_element()
-            }
+            Load::Failed(error) => self.detail_error(self.palette, error, cx).into_any_element(),
             Load::Ready(video) => {
                 let notice = video.saved.as_ref().err().cloned();
                 let player = match &video.start {

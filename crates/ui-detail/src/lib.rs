@@ -2772,7 +2772,7 @@ impl DetailView {
                 .into_any_element(),
             Playback::Failed { error: RequestError::Unavailable(message), .. } => stage
                 .child(
-                    ui::status(Palette::DARK, ui::Notice::Error, "无法播放此内容", Some(message))
+                    ui::notice(Palette::DARK, message.trim_end_matches('。'), None)
                         .children(self.official_episode_button())
                         .size_full(),
                 )
@@ -2784,11 +2784,10 @@ impl DetailView {
                 let restriction = self.episode_restriction(*restriction);
                 stage
                     .child(
-                        ui::status(
+                        ui::notice(
                             Palette::DARK,
-                            ui::Notice::Error,
-                            "无法播放此内容",
-                            Some(restriction.explanation()),
+                            restriction.explanation().trim_end_matches('。'),
+                            None,
                         )
                         .children(self.preview_account_action(restriction, cx))
                         .children(self.official_episode_button())
@@ -2796,9 +2795,9 @@ impl DetailView {
                     )
                     .into_any_element()
             }
-            Playback::Failed { error: RequestError::SignIn(message), .. } => stage
+            Playback::Failed { error: RequestError::SignIn(_), .. } => stage
                 .child(
-                    ui::status(Palette::DARK, ui::Notice::SignIn, "播放此视频需要登录", Some(message))
+                    ui::status(Palette::DARK, ui::Notice::SignIn, "登录后播放", None)
                         .child(ui_account::login_button("login-play", Purpose::Playback, cx, Self::play))
                         .children(self.official_episode_button())
                         .size_full(),

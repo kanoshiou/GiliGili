@@ -613,12 +613,13 @@ impl Render for SpaceAccountView {
         let section = self.section;
         let content = match &self.data {
             Load::Loading => ui::notice(palette, "正在读取账号信息…", None),
-            Load::Failed(error) => ui::notice(palette, "无法读取账号信息", Some(&error.to_string()))
-                .child(
-                    ui::button("space-account-retry", "重试", false).on_click(
-                        cx.listener(move |this, _, window, cx| this.load(section, window, cx)),
-                    ),
-                ),
+            Load::Failed(error) => ui::request_notice(
+                palette,
+                "无法读取账号信息",
+                error,
+                ui::button("space-account-retry", "重试", false)
+                    .on_click(cx.listener(move |this, _, window, cx| this.load(section, window, cx))),
+            ),
             Load::Ready(SectionData::Profile(profile)) => self.render_profile(profile, cx),
             Load::Ready(SectionData::Privacy(form)) => form
                 .render(

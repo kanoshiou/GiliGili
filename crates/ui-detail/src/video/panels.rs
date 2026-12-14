@@ -747,13 +747,13 @@ impl DetailView {
         Some(match self.tools.related.as_ref()? {
             Load::Loading => related_loading(site, || ui::related_cover(None, window), cx),
             Load::Ready(cards) => self.related_video_cards(cards, site, window, cx),
-            Load::Failed(error) => {
-                ui::notice(site.palette(self.palette), "相关推荐加载失败", Some(&error.to_string()))
-                    .child(
-                        ui::button("retry-page-recommendations", "重试", false)
-                            .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
-                    )
-            }
+            Load::Failed(error) => ui::request_notice(
+                site.palette(self.palette),
+                "相关推荐加载失败",
+                error,
+                ui::button("retry-page-recommendations", "重试", false)
+                    .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
+            ),
         })
     }
 
@@ -770,12 +770,13 @@ impl DetailView {
             SeasonRecommendations::Loading { .. } => {
                 related_loading(site, || div().w(cover_width).h(cover_height).rounded_md(), cx)
             }
-            SeasonRecommendations::Failed(error) => {
-                ui::notice(palette, "相关推荐加载失败", Some(&error.to_string())).child(
-                    ui::button("retry-season-recommendations", "重试", false)
-                        .on_click(cx.listener(|view, _, _, cx| view.load_season_recommendations(cx))),
-                )
-            }
+            SeasonRecommendations::Failed(error) => ui::request_notice(
+                palette,
+                "相关推荐加载失败",
+                error,
+                ui::button("retry-season-recommendations", "重试", false)
+                    .on_click(cx.listener(|view, _, _, cx| view.load_season_recommendations(cx))),
+            ),
             SeasonRecommendations::Ready(cards) if cards.is_empty() => caption("暂无相关推荐"),
             SeasonRecommendations::Ready(cards) => {
                 related_grid(related_list(), cards, columns, |_, card| {

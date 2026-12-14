@@ -5,7 +5,10 @@ use std::{
     rc::Rc,
 };
 
-use app_core::comments::{Comment, Replies, ReplyWindow, Sort};
+use app_core::{
+    RequestError,
+    comments::{Comment, Replies, ReplyWindow, Sort},
+};
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Pixels, px};
 
 use super::{CommentsView, Id, Panel, ReturnToComments};
@@ -65,7 +68,7 @@ pub(super) struct Thread {
     pub sort: Sort,
     pub mode: ThreadMode,
     pub open_branches: HashSet<Id>,
-    pub(super) page_error: Option<(Request, String)>,
+    pub(super) page_error: Option<(Request, RequestError)>,
     target: Option<ThreadTarget>,
 
     pub scroll: super::scroll::ReplyScroll,
@@ -125,10 +128,10 @@ impl Thread {
     }
 
     fn next_request(&self) -> Option<Request> {
-        if let Some((retry, _)) = &self.page_error
+        if let Some((retry, error)) = &self.page_error
             && matches!(self.data, Load::Ready(_))
         {
-            return Some(*retry);
+            return error.can_retry().then_some(*retry);
         }
         match &self.data {
             Load::Ready(data) => {
@@ -468,7 +471,7 @@ impl CommentsView {
                             }
                             Err(error) => {
                                 if matches!(thread.data, Load::Ready(_)) {
-                                    thread.page_error = Some((request, error.to_string()));
+                                    thread.page_error = Some((request, error));
                                 } else {
                                     thread.data = Load::Failed(error);
                                 }
@@ -596,7 +599,9 @@ mod tests {
             },
         );
         let seek = Request::Seek(120);
-        thread.page_error = Some((seek, "加载失败".into()));
+        thread.page_error = Some((seek, RequestError::Unavailable("该评论已不可用".into())));
+        assert_eq!(thread.next_request(), None);
+        thread.page_error = Some((seek, RequestError::Retryable("加载失败".into())));
         assert_eq!(thread.next_request(), Some(seek));
         assert_eq!(thread.rows(0, |_| true)[0].comment.id, reply.id);
         thread.page_error = None;

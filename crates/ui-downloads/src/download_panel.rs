@@ -834,12 +834,14 @@ impl Render for DownloadPanel {
             .child(match &self.selection {
                 Read::Ready(selection) => self.ready(selection, palette, cx),
                 Read::Idle | Read::Loading { .. } => ui::notice(palette, "正在读取缓存分集…", None),
-                Read::Failed(error) => ui::notice(palette, "无法读取缓存分集", Some(&error.to_string()))
-                    .child(
-                        Button::new("retry-download-catalog")
-                            .label("重试")
-                            .on_click(cx.listener(|panel, _, _, cx| panel.load(cx))),
-                    ),
+                Read::Failed(error) => ui::request_notice(
+                    palette,
+                    "无法读取缓存分集",
+                    error,
+                    Button::new("retry-download-catalog")
+                        .label("重试")
+                        .on_click(cx.listener(|panel, _, _, cx| panel.load(cx))),
+                ),
             })
     }
 }

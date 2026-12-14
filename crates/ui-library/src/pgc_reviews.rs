@@ -804,7 +804,10 @@ impl PgcReviews {
         let feed = match &self.list {
             Load::Loading => return ui::notice(palette, "正在加载评价…", None),
             Load::Failed(error) => {
-                return ui::notice(palette, "评价加载失败", Some(&error.to_string())).child(
+                return ui::request_notice(
+                    palette,
+                    "评价加载失败",
+                    error,
                     Button::new("pgc-review-retry")
                         .secondary()
                         .label("重试")
@@ -828,7 +831,7 @@ impl PgcReviews {
         };
         match &feed.pagination {
             Pagination::Failed(error) => {
-                ui::notice(palette, "未能加载更多评价", Some(&error.to_string())).child(retry("重试"))
+                ui::request_notice(palette, "未能加载更多评价", error, retry("重试"))
             }
             Pagination::Manual => flow().justify_center().child(retry("加载更多")),
             Pagination::Automatic if self.list_request.is_some() => div()

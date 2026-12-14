@@ -712,6 +712,25 @@ pub fn notice(palette: Palette, title: &str, message: Option<&str>) -> Div {
     status(palette, Notice::Empty, title, message)
 }
 
+pub fn request_notice(
+    palette: Palette,
+    title: &str,
+    error: &RequestError,
+    retry: impl IntoElement,
+) -> Div {
+    let message = error.to_string();
+    if error.can_retry() {
+        notice(palette, title, Some(&message)).child(retry)
+    } else {
+        let state = if error.needs_sign_in() {
+            Notice::SignIn
+        } else {
+            Notice::Empty
+        };
+        status(palette, state, message.trim_end_matches('。'), None)
+    }
+}
+
 pub fn status(palette: Palette, state: Notice, title: &str, message: Option<&str>) -> Div {
     let (icon, tint) = match state {
         Notice::Empty => (IconName::Inbox, palette.muted),

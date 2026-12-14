@@ -102,7 +102,7 @@ impl DetailView {
             single("右侧栏", Pane(P::Right)),
             single("相关推荐", Pane(P::Recommendations)),
             pair("选择评论", Comment(C::Previous), Some(Comment(C::Next))),
-            single("楼中楼", Comment(C::ToggleReplies)),
+            single("回复", Comment(C::ToggleReplies)),
             pair("选择条目", Sidebar(S::Previous), Some(Sidebar(S::Next))),
             pair("切换标签", Sidebar(S::PreviousTab), Some(Sidebar(S::NextTab))),
             hints

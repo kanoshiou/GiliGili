@@ -158,7 +158,7 @@ impl CooldownReason {
     pub(super) fn explanation(self) -> &'static str {
         match self {
             Self::RiskControl => "哔哩哔哩风控检查拦截了请求",
-            Self::RateLimited => "哔哩哔哩限制了访问频率",
+            Self::RateLimited => "请求过于频繁",
         }
     }
 }

@@ -46,7 +46,7 @@ impl CommentsView {
             Read::Ready(packages) => packages,
             Read::Failed(error) => {
                 return self
-                    .retry("表情加载失败", error.to_string(), Self::fetch_emotes, cx)
+                    .request_notice("表情加载失败", error, Self::fetch_emotes, cx)
                     .into_any_element();
             }
             _ => return ui::notice(self.palette, "正在加载表情…", None).into_any_element(),

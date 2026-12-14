@@ -3,6 +3,7 @@ mod emotes;
 use std::{cell::Cell, collections::BTreeMap, ops::Range, rc::Rc, sync::Arc};
 
 use app_core::{
+    RequestError,
     accounts::Purpose,
     download,
     comments::{Action, Comment, Pin, Sort, Source, Vote},
@@ -188,27 +189,10 @@ impl Render for CommentsView {
 
         let body = match &self.content {
             Load::Loading => ui::notice(self.palette, "正在加载内容…", None).into_any_element(),
-            Load::Failed(error) if error.needs_sign_in() => ui::status(
-                self.palette,
-                ui::Notice::SignIn,
-                "登录后查看此评论",
-                Some(&error.to_string()),
-            )
-            .child((self.integrations.login_button)(
-                "login-comment-content",
-                Purpose::Main,
-                cx,
-                |view, _, cx| {
-                    if !view.sync_reader(cx) {
-                        view.start(cx);
-                    }
-                },
-            ))
-            .into_any_element(),
             Load::Failed(error) => self
-                .retry(
+                .request_notice(
                     "内容加载失败",
-                    error.to_string(),
+                    error,
                     |view, cx| {
                         if !view.sync_reader(cx) {
                             view.start(cx);
@@ -593,29 +577,10 @@ impl CommentsView {
                 Load::Loading => {
                     Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element())
                 }
-                Load::Failed(error) if error.needs_sign_in() => Some(
-                    ui::status(
-                        self.palette,
-                        ui::Notice::SignIn,
-                        "登录后查看此评论",
-                        Some(&error.to_string()),
-                    )
-                    .child((self.integrations.login_button)(
-                        "login-comment-list",
-                        Purpose::Main,
-                        cx,
-                        |view, _, cx| {
-                            if !view.sync_reader(cx) {
-                                view.load_page(true, cx);
-                            }
-                        },
-                    ))
-                    .into_any_element(),
-                ),
                 Load::Failed(error) => Some(
-                    self.retry(
+                    self.request_notice(
                         "评论加载失败",
-                        error.to_string(),
+                        error,
                         |view, cx| {
                             if !view.sync_reader(cx) {
                                 view.load_page(true, cx);
@@ -677,7 +642,7 @@ impl CommentsView {
         };
         let rows = match &self.pagination {
             Pagination::Failed(error) => {
-                rows.child(self.retry("更多评论加载失败", error.to_string(), Self::append_page, cx))
+                rows.child(self.request_notice("更多评论加载失败", error, Self::append_page, cx))
             }
             Pagination::Manual => rows.child(self.more_button(
                 "more-comments",
@@ -887,12 +852,12 @@ impl CommentsView {
         let data = match &thread.data {
             Load::Loading => {
                 return body
-                    .child(ui::notice(self.palette, "正在加载楼中楼…", None))
+                    .child(ui::notice(self.palette, "正在加载回复…", None))
                     .into_any_element();
             }
             Load::Failed(error) => {
                 return body
-                    .child(self.retry("楼中楼加载失败", error.to_string(), Self::load_thread, cx))
+                    .child(self.request_notice("回复加载失败", error, Self::load_thread, cx))
                     .into_any_element();
             }
             Load::Ready(replies) => replies,
@@ -997,27 +962,25 @@ impl CommentsView {
                     }),
             )
         })
-        .when_some(thread.page_error.clone(), |body, (_, error)| {
+        .when_some(thread.page_error.as_ref(), |body, (_, error)| {
             body.child(
                 flow()
                     .flex_none()
                     .child(
                         div()
-                            .id("reply-page-error")
                             .text_xs()
                             .text_color(rgb(self.palette.muted))
-                            .child("加载回复失败")
-                            .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx)),
+                            .child(error.to_string()),
                     )
-                    .child(
+                    .children(error.can_retry().then(|| {
                         self.row_button("retry-replies")
                             .px_0()
                             .text_xs()
                             .text_color(rgb(self.palette.accent))
                             .disabled(self.work.is_some())
                             .child("重试")
-                            .on_click(cx.listener(|view, _, _, cx| view.load_thread(cx))),
-                    ),
+                            .on_click(cx.listener(|view, _, _, cx| view.load_thread(cx)))
+                    })),
             )
         })
         .into_any_element()
@@ -1956,14 +1919,26 @@ impl CommentsView {
             )
     }
 
-    fn retry(
+    fn request_notice(
         &self,
         title: &str,
-        error: String,
+        error: &RequestError,
         retry: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Div {
-        ui::notice(self.palette, title, Some(&error)).child(
+        if error.needs_sign_in() {
+            let login =
+                (self.integrations.login_button)("login-comments", Purpose::Main, cx, |view, _, cx| {
+                    if !view.sync_reader(cx) {
+                        view.start(cx);
+                    }
+                });
+            return ui::status(self.palette, ui::Notice::SignIn, "登录后查看评论", None).child(login);
+        }
+        ui::request_notice(
+            self.palette,
+            title,
+            error,
             Button::new("retry-comments")
                 .secondary()
                 .label("重试")

@@ -796,33 +796,25 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
             );
         }
         ALREADY_LIKED => return RequestError::Unavailable("已经点过赞啦~".into()),
+        -403 => return RequestError::Unavailable("此内容访问受限".into()),
+        -404 | 62002 | 62004 | 62012 => return RequestError::Unavailable("此内容不可用".into()),
+        60004 => return RequestError::Unavailable("直播间不存在".into()),
+        87008 => return RequestError::Unavailable("付费后可观看".into()),
         _ => {}
     }
-    let (retryable, explanation) = match code {
-        -403 => (false, "哔哩哔哩限制了此内容的访问"),
-        -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
-        60004 => (false, "直播间不存在"),
-        87008 => (false, "此视频需要付费才能观看"),
-        _ => (true, "哔哩哔哩未能完成请求"),
-    };
-    let explanation = if let Some(reason) = network::CooldownReason::from_api_code(code) {
-        format!("{}，请稍后重试", reason.explanation())
-    } else {
-        explanation.into()
-    };
-    let details = message
+    if let Some(reason) = network::CooldownReason::from_api_code(code) {
+        return RequestError::Retryable(format!("{}，请稍后重试", reason.explanation()));
+    }
+    let reason = message
         .as_deref()
         .map(str::trim)
-        .filter(|message| !message.is_empty() && !message.eq_ignore_ascii_case("success"));
-    let text = match details {
-        Some(details) => format!("{explanation}（{details}）。"),
-        None => format!("{explanation}。"),
-    };
-    if retryable {
-        RequestError::Retryable(text)
-    } else {
-        RequestError::Unavailable(text)
-    }
+        .filter(|message| {
+            !message.is_empty()
+                && !message.eq_ignore_ascii_case("success")
+                && !message.eq_ignore_ascii_case("ok")
+        })
+        .unwrap_or("请求失败");
+    RequestError::Retryable(reason.into())
 }
 
 #[cfg(test)]
@@ -879,6 +871,19 @@ mod tests {
     }
 
     #[test]
+    fn request_errors_prefer_actionable_reasons() {
+        for message in [None, Some(" "), Some("Success"), Some("OK")] {
+            assert_eq!(super::api_error(12345, message.map(str::to_owned)).to_string(), "请求失败");
+        }
+        let paid = super::api_error(87008, Some("付费观看".into()));
+        assert!(!paid.can_retry());
+        assert_eq!(paid.to_string(), "付费后可观看");
+        let limited = super::api_error(-429, Some("too many requests".into()));
+        assert!(limited.can_retry());
+        assert_eq!(limited.to_string(), "请求过于频繁，请稍后重试");
+    }
+
+    #[test]
     fn generic_request_errors_do_not_add_status_codes_to_user_messages() {
         let error = Envelope::<u64>::decode(
             serde_json::from_str(r#"{"code":12345,"message":"服务暂不可用"}"#).unwrap(),
@@ -886,7 +891,7 @@ mod tests {
         .unwrap()
         .checked()
         .unwrap_err();
-        assert_eq!(error.to_string(), "哔哩哔哩未能完成请求（服务暂不可用）。");
+        assert_eq!(error.to_string(), "服务暂不可用");
         assert_eq!(
             http_error(HttpError::StatusCode(503)).to_string(),
             "无法完成对哔哩哔哩的请求。"

@@ -101,7 +101,7 @@ pub(super) fn matches(card: Card, title: &str, query: &str) -> bool {
     let labels: &[&str] = match (card, title) {
         (Card::Comments, "快速收藏") => &["默认收藏夹"],
         (Card::Comments, DISPLAY) => &["显示视频评论区", "显示番剧评论区"],
-        (Card::Comments, FOLD) => &["长评论折叠行数", "评论线程折叠深度", "楼中楼"],
+        (Card::Comments, FOLD) => &["长评论折叠行数", "评论线程折叠深度", "回复", "楼中楼"],
         (Card::Filters, USERS) => &[
             "屏蔽与黑名单",
             "本地搜索黑名单",
@@ -190,7 +190,7 @@ impl SettingsView {
             .child(picker("长评论", "行", self.settings.comments.fold_lines, |s| {
                 &mut s.comments.fold_lines
             }))
-            .child(picker("楼中楼", "层", self.settings.comments.fold_depth, |s| {
+            .child(picker("回复", "层", self.settings.comments.fold_depth, |s| {
                 &mut s.comments.fold_depth
             }))
     }
@@ -408,6 +408,7 @@ mod tests {
         ] {
             assert!(matches(Card::Filters, entry, query));
         }
+        assert!(matches(Card::Comments, FOLD, "回复"));
         assert!(matches(Card::Comments, FOLD, "楼中楼"));
         assert!(matches(Card::Comments, DISPLAY, "番剧"));
     }

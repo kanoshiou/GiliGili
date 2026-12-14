@@ -464,17 +464,15 @@ impl DynamicsView {
                     .child(div().px(ui::rem(DETAIL_GUTTER)).child(self.post_card(post, true, cx)))
                     .child(self.discussion(post, cx)),
                 Load::Failed(error) => {
-                    ui::notice(self.palette, "无法打开动态", Some(&error.to_string()))
+                    ui::request_notice(self.palette, "无法打开动态", error, self.refresh_button(cx))
                         .mx(ui::rem(DETAIL_GUTTER))
                         .my_3()
-                        .child(self.refresh_button(cx))
                 }
             },
             Body::Topics { results, keyword, .. } => match results {
                 Load::Loading => ui::notice(self.palette, "正在加载话题…", None),
                 Load::Failed(error) => {
-                    ui::notice(self.palette, "无法加载话题", Some(&error.to_string()))
-                        .child(self.refresh_button(cx))
+                    ui::request_notice(self.palette, "无法加载话题", error, self.refresh_button(cx))
                 }
                 Load::Ready(items) if items.is_empty() => ui::notice(
                     self.palette,
@@ -883,22 +881,25 @@ impl DynamicsView {
             .when(loading, |body| body.child(ui::notice(self.palette, "正在加载动态…", None)))
             .children(state.error.as_ref().map(|error| {
                 let append = error.append;
-                let retry = if error.error.needs_sign_in() {
-                    ui_account::login_button(
-                        "dynamic-feed-login",
-                        Purpose::Main,
-                        cx,
-                        move |view, _, cx| view.load_feed(append, cx),
-                    )
-                    .secondary()
-                    .into_any_element()
-                } else {
+                if error.error.needs_sign_in() {
+                    return ui::status(self.palette, ui::Notice::SignIn, "登录后查看动态", None).child(
+                        ui_account::login_button(
+                            "dynamic-feed-login",
+                            Purpose::Main,
+                            cx,
+                            move |view, _, cx| view.load_feed(append, cx),
+                        )
+                        .secondary(),
+                    );
+                }
+                ui::request_notice(
+                    self.palette,
+                    "无法加载动态",
+                    &error.error,
                     Button::new("dynamic-feed-retry")
                         .label("重试")
-                        .on_click(cx.listener(move |view, _, _, cx| view.load_feed(append, cx)))
-                        .into_any_element()
-                };
-                ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string())).child(retry)
+                        .on_click(cx.listener(move |view, _, _, cx| view.load_feed(append, cx))),
+                )
             }))
     }
 
@@ -923,14 +924,13 @@ impl DynamicsView {
                 .border_1()
                 .border_color(self.palette.panel_border())
                 .pl_3()
-                .child(self.muted("动态刷新失败"))
-                .child(
+                .child(self.muted(error.to_string()))
+                .children(error.can_retry().then(|| {
                     Button::new("dynamic-refresh-retry")
                         .ghost()
                         .label("重试")
-                        .tooltip(error.to_string())
-                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-                )
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
+                }))
         } else if entry.has_new_page() && !entry.loading_head() {
             status.child(
                 Button::new("dynamic-new-posts")

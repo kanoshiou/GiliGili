@@ -158,13 +158,14 @@ impl DynamicsView {
                 ),
             Panel::Vote { details, selected, .. } => match details {
                 Load::Loading => ui::notice(self.palette, "正在加载投票…", None),
-                Load::Failed(error) => {
-                    ui::notice(self.palette, "无法加载投票", Some(&error.to_string())).child(
-                        Button::new("dynamic-retry-vote")
-                            .label("重试")
-                            .on_click(cx.listener(|view, _, _, cx| view.load_vote(cx))),
-                    )
-                }
+                Load::Failed(error) => ui::request_notice(
+                    self.palette,
+                    "无法加载投票",
+                    error,
+                    Button::new("dynamic-retry-vote")
+                        .label("重试")
+                        .on_click(cx.listener(|view, _, _, cx| view.load_vote(cx))),
+                ),
                 Load::Ready(vote) => {
                     let voted = !vote.selected.is_empty();
                     let ended = vote_ended(vote);

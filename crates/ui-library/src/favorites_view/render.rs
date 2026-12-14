@@ -484,7 +484,7 @@ impl FavoritesView {
         match &self.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
             Read::Failed(error) if error.needs_sign_in() => {
-                ui::notice(self.palette, "需要登录", Some(&error.to_string())).child(
+                ui::status(self.palette, ui::Notice::SignIn, "登录后查看收藏", None).child(
                     ui_account::login_button(
                         "login-favorites",
                         app_core::accounts::Purpose::Main,
@@ -495,14 +495,14 @@ impl FavoritesView {
                     ),
                 )
             }
-            Read::Failed(error) => {
-                let title = "无法加载收藏";
-                ui::notice(self.palette, title, Some(&error.to_string())).child(
-                    Button::new("retry-favorites")
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
-                )
-            }
+            Read::Failed(error) => ui::request_notice(
+                self.palette,
+                "无法加载收藏",
+                error,
+                Button::new("retry-favorites")
+                    .label("重试")
+                    .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
+            ),
             Read::Ready(Page::Guest) => {
                 AuthGateEmptyState::Favorites.render(self.palette, cx, ui_account::open_guest_login)
             }

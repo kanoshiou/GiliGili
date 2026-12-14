@@ -59,13 +59,14 @@ impl Render for SpaceView {
         let feed = matches!(self.panel, Panel::Dynamics { .. });
         let page = match &self.profile {
             Load::Loading => ui::notice(self.palette, "正在加载用户空间…", None),
-            Load::Failed(error) => {
-                ui::notice(self.palette, "用户空间加载失败", Some(&error.to_string())).child(
-                    Button::new("retry-space")
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx))),
-                )
-            }
+            Load::Failed(error) => ui::request_notice(
+                self.palette,
+                "用户空间加载失败",
+                error,
+                Button::new("retry-space")
+                    .label("重试")
+                    .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx))),
+            ),
             Load::Ready(profile) => self.profile_page(profile, window, cx),
         };
         div()
@@ -1002,7 +1003,10 @@ impl SpaceView {
         let entry = profile.tabs.iter().find(|entry| entry.kind == tab);
         let results = match &content.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
-            Read::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string())).child(
+            Read::Failed(error) => ui::request_notice(
+                self.palette,
+                "加载失败",
+                error,
                 Button::new("retry-space-content")
                     .label("重试")
                     .on_click(cx.listener(|view, _, _, cx| view.load_content(cx))),
@@ -1269,13 +1273,14 @@ impl SpaceView {
     fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {
         match medals {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载粉丝勋章…", None),
-            Read::Failed(error) => {
-                ui::notice(self.palette, "粉丝勋章加载失败", Some(&error.to_string())).child(
-                    Button::new("retry-space-medals")
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
-                )
-            }
+            Read::Failed(error) => ui::request_notice(
+                self.palette,
+                "粉丝勋章加载失败",
+                error,
+                Button::new("retry-space-medals")
+                    .label("重试")
+                    .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
+            ),
             Read::Ready(medals) if medals.is_empty() => ui::status_panel(
                 self.palette,
                 IconName::Medal,
