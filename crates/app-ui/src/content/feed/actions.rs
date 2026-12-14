@@ -178,7 +178,9 @@ impl MainView {
             move |view, owner, window, cx| {
                 view.home_feeds.platform_request = None;
                 if view.home_feeds.platform_owner == owner {
-                    view.home_feeds.platform_blocks.insert(uid);
+                    let mut blocks = view.home_feeds.platform_blocks.clone();
+                    std::sync::Arc::make_mut(&mut blocks.0).insert(uid);
+                    view.publish_blocks(blocks, cx);
                 } else {
                     view.refresh_platform_blocks(cx);
                 }

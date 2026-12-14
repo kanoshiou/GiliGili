@@ -381,7 +381,7 @@ impl SearchView {
             _ => {}
         }
         let interactive = results.key.account == SearchAccount::current(cx);
-        let empty = results.ready.visible_items(self.history.as_ref().ok()).next().is_none();
+        let empty = results.ready.visible_items(self.visibility()).next().is_none();
         div()
             .flex()
             .flex_col()

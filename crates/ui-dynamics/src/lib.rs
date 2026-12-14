@@ -560,7 +560,8 @@ pub struct DynamicsView {
     column_width: Option<f32>,
     scale: f32,
     prefs: DynamicsPrefs,
-    blocked_authors: HashSet<NonZeroU64>,
+    blocked_authors: BlockedAuthors,
+    _platform_events: Subscription,
     comment_prefs: CommentPrefs,
     interactions: InteractionPrefs,
 }
@@ -571,11 +572,16 @@ struct InlineComments {
     _count: Subscription,
 }
 
-fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &HashSet<NonZeroU64>, post: &Post) -> bool {
-    let blocked = post
-        .author
-        .as_ref()
-        .is_some_and(|author| blocked_authors.contains(&author.id));
+#[derive(Default)]
+struct BlockedAuthors {
+    local: HashSet<NonZeroU64>,
+    platform: ui_core::feed::PlatformBlocks,
+}
+
+fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &BlockedAuthors, post: &Post) -> bool {
+    let blocked = post.author.as_ref().is_some_and(|author| {
+        blocked_authors.local.contains(&author.id) || blocked_authors.platform.contains(author.id)
+    });
     let commercial = prefs.filters.hide_commercial && post.commercial;
     let keywords = &prefs.keywords;
     let keyword = !keywords.is_empty()
@@ -672,7 +678,15 @@ impl DynamicsView {
             column_width: None,
             scale: 1.,
             prefs: DynamicsPrefs::default(),
-            blocked_authors: HashSet::new(),
+            blocked_authors: BlockedAuthors {
+                platform: ui_core::feed::PlatformBlocks::current(cx),
+                local: HashSet::new(),
+            },
+            _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
+                view.blocked_authors.platform = ui_core::feed::PlatformBlocks::current(cx);
+                view.body.for_each_listing(|listing| listing.viewport.invalidate());
+                cx.notify();
+            }),
             comment_prefs: CommentPrefs::default(),
             interactions: InteractionPrefs::default(),
         }
@@ -843,9 +857,9 @@ impl DynamicsView {
     pub fn refresh_local_blocks(&mut self, cx: &Context<Self>) {
         if let Ok(blocked) = local_blocks(cx) {
             let blocked = blocked.into_keys().collect();
-            if self.blocked_authors != blocked {
+            if self.blocked_authors.local != blocked {
                 self.body.for_each_listing(|listing| listing.viewport.invalidate());
-                self.blocked_authors = blocked;
+                self.blocked_authors.local = blocked;
             }
         }
     }

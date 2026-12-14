@@ -71,7 +71,7 @@ impl SearchView {
                 width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
             }
         };
-        let items = results.ready.visible_items(self.history.as_ref().ok());
+        let items = results.ready.visible_items(self.visibility());
         let groups: Vec<_> = [
             CardKind::User,
             CardKind::Season,

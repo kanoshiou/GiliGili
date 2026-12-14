@@ -518,6 +518,18 @@ mod tests {
     }
 
     #[test]
+    fn blocked_author_is_filtered_for_roots_and_replies() {
+        let uid = Id::MIN;
+        let prefs = Default::default();
+        for root in [None, Some(uid)] {
+            let mut comment = row(Id::new(2).unwrap(), root);
+            comment.author.id = Some(uid);
+            assert!(!crate::comment_visible(&comment, &prefs, None, |id| id == uid));
+            assert!(crate::comment_visible(&comment, &prefs, None, |_| false));
+        }
+    }
+
+    #[test]
     fn sent_reply_target_pages_until_the_reply_is_selected() {
         let root = row(Id::MIN, None);
         let reply = row(Id::new(3).unwrap(), Some(root.id));

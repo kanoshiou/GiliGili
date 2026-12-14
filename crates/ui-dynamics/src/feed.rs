@@ -1134,6 +1134,26 @@ mod tests {
     }
 
     #[test]
+    fn platform_blocks_apply_to_quoted_authors_independently_of_local_blocks() {
+        use super::super::{BlockedAuthors, allows_post};
+        let mut original = post(20);
+        let id = NonZeroU64::MIN;
+        original.author = Some(app_core::dynamics::Person { id, name: "UP".into(), avatar: None });
+        let mut reshare = post(11);
+        reshare.original = Some(Box::new(original));
+        let mut blocked = BlockedAuthors {
+            platform: ui_core::feed::PlatformBlocks(std::collections::HashSet::from([id]).into()),
+            ..Default::default()
+        };
+        let prefs = Default::default();
+        assert!(!allows_post(&prefs, &blocked, &reshare));
+        blocked.platform = Default::default();
+        assert!(allows_post(&prefs, &blocked, &reshare));
+        blocked.local.insert(id);
+        assert!(!allows_post(&prefs, &blocked, &reshare));
+    }
+
+    #[test]
     fn hiding_attachments_keeps_posts_and_reposts_until_whole_post_blocking_is_enabled() {
         use app_core::dynamics::{AttachmentKind, Media, MediaKind};
         use super::super::{DynamicsPrefs, allows_post};

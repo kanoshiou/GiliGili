@@ -223,6 +223,16 @@ impl RelationsView {
                                 Err(error) => errors.push(error),
                             }
                         }
+                        if !succeeded.is_empty()
+                            && matches!(
+                                edit,
+                                ConnectionEdit::Relationship(
+                                    RelationshipChange::Block | RelationshipChange::Unblock
+                                )
+                            )
+                        {
+                            cx.set_global(ui_core::feed::PlatformBlocksChanged);
+                        }
                         view.selection.retain(|uid| !succeeded.contains(uid));
                         if view.relation_list() == scope {
                             view.apply_feed_changes(&succeeded, &staged, &edit, cx);

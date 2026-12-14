@@ -79,7 +79,7 @@ pub struct DetailSnapshot {
     source: SnapshotSource,
     video: ReadyVideo,
     card: Option<VideoCard>,
-    related: Option<(Filters, Vec<VideoCard>)>,
+    related: Option<(Filters, ui_core::feed::PlatformBlocks, Vec<VideoCard>)>,
     comments: Option<Arc<HistoryComments>>,
     scroll: ScrollPosition,
     episode_scroll: ScrollPosition,
@@ -115,7 +115,7 @@ impl DetailSnapshot {
             + source
             + video_bytes(video)
             + self.card.as_ref().map_or(0, card_bytes)
-            + self.related.as_ref().map_or(0, |(filters, cards)| {
+            + self.related.as_ref().map_or(0, |(filters, _, cards)| {
                 cards.iter().map(card_bytes).sum::<usize>()
                     + filters
                         .titles
@@ -249,10 +249,13 @@ impl DetailView {
             source,
             video: video.clone(),
             card: self.card.clone(),
-            related: self
-                .tools
-                .history_related()
-                .map(|cards| (self.related_filters.clone(), cards)),
+            related: self.tools.history_related().map(|cards| {
+                (
+                    self.related_filters.clone(),
+                    ui_core::feed::PlatformBlocks::current(cx),
+                    cards,
+                )
+            }),
             comments: self
                 .comments
                 .as_ref()
@@ -347,7 +350,9 @@ impl DetailView {
             if view.playback_kind() == PlaybackKind::Vod {
                 view.update_lists(cx);
             }
-            if let Some((filters, cards)) = &snapshot.related {
+            if let Some((filters, blocks, cards)) = &snapshot.related
+                && *blocks == ui_core::feed::PlatformBlocks::current(cx)
+            {
                 view.related_filters = filters.clone();
                 view.tools.set_history_related(cards.clone());
             }

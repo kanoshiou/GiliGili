@@ -182,7 +182,12 @@ impl CommentsView {
             title: content.title.clone(),
             footer: self.interactions.image_source.then(|| self.link_for(&root).to_string()),
             prefs: self.prefs.clone(),
-            blocked: self.blocked.iter().map(|author| author.uid).collect(),
+            blocked: self
+                .blocked
+                .iter()
+                .map(|author| author.uid)
+                .chain(self.platform.0.iter().copied())
+                .collect(),
             description: self.source.is_none().then(|| content.description.clone()),
             root,
         };

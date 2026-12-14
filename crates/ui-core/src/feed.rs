@@ -7,10 +7,29 @@ use app_core::{
     Application, RequestError,
     accounts::{Buvid, Purpose, Session},
 };
-use gpui_kit::App;
+use gpui_kit::{App, Global};
 use http::HeaderValue;
 
 use crate::{incognito::Incognito, services::LocalHistory};
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PlatformBlocks(pub std::sync::Arc<HashSet<NonZeroU64>>);
+
+impl Global for PlatformBlocks {}
+
+impl PlatformBlocks {
+    pub fn contains(&self, uid: NonZeroU64) -> bool {
+        self.0.contains(&uid)
+    }
+
+    pub fn current(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+}
+
+pub struct PlatformBlocksChanged;
+
+impl Global for PlatformBlocksChanged {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BrowseIdentity {

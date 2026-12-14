@@ -611,6 +611,10 @@ impl RelationsView {
         let creating_connection_group = matches!(edit, RelationEdit::CreateGroup(_))
             && matches!(self.presentation, Presentation::Connections(_));
         let refresh_counts = matches!(edit, RelationEdit::Relationship(..));
+        let changes_blocks = matches!(
+            edit,
+            RelationEdit::Relationship(_, RelationshipChange::Block | RelationshipChange::Unblock)
+        );
         let blocked = matches!(edit, RelationEdit::Relationship(_, RelationshipChange::Block)).then(
             || match &self.editor {
                 Some(Editor::Confirm { subject, .. }) => subject.clone(),
@@ -628,6 +632,9 @@ impl RelationsView {
                 match result {
                     Ok(()) => {
                         view.close_editor(cx);
+                        if changes_blocks {
+                            cx.set_global(ui_core::feed::PlatformBlocksChanged);
+                        }
                         if creating_connection_group {
                             view.load_groups(cx);
                             view.submit_due_unfollows(cx);

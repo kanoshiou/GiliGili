@@ -184,22 +184,39 @@ impl Results {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Visibility<'a> {
+    history: Option<&'a History>,
+    platform: &'a ui_core::feed::PlatformBlocks,
+}
+
+impl Visibility<'_> {
+    fn shows(self, item: &SearchItem) -> bool {
+        item.uid.is_none_or(|uid| {
+            !self.platform.contains(uid)
+                && self.history.is_none_or(|history| {
+                    !history.blocked.contains(&uid) && !history.local_blocks.contains(&uid)
+                })
+        })
+    }
+}
+
 impl ReadyResults {
     fn visible_items<'a>(
         &'a self,
-        history: Option<&'a History>,
+        visibility: Visibility<'a>,
     ) -> impl Iterator<Item = (usize, &'a SearchItem)> + Clone {
         self.items
             .iter()
             .enumerate()
-            .filter(move |(_, item)| history.is_none_or(|history| history.shows(item)))
+            .filter(move |(_, item)| visibility.shows(item))
     }
 
     fn video_entries<'a>(
         &'a self,
-        history: Option<&'a History>,
+        visibility: Visibility<'a>,
     ) -> impl Iterator<Item = (usize, Episode)> + 'a {
-        self.visible_items(history).filter_map(|(row, item)| {
+        self.visible_items(visibility).filter_map(|(row, item)| {
             let LinkTarget::Video(link) = &item.target else {
                 return None;
             };
@@ -253,11 +270,6 @@ impl History {
             local_blocks: store.blocked_authors()?.into_iter().map(|author| author.uid).collect(),
         })
     }
-
-    fn shows(&self, item: &SearchItem) -> bool {
-        item.uid
-            .is_none_or(|uid| !self.blocked.contains(&uid) && !self.local_blocks.contains(&uid))
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -297,6 +309,7 @@ pub struct SearchView {
     results: Option<Results>,
     suggestions: Suggestions,
     back_on_escape: bool,
+    platform: ui_core::feed::PlatformBlocks,
     history: Result<History, String>,
     account_revision: u64,
     notice: Option<String>,
@@ -304,6 +317,7 @@ pub struct SearchView {
     results_focus: FocusHandle,
     palette: Palette,
     layout: SearchLayout,
+    _platform_events: Subscription,
     _input_events: Subscription,
     _browse_hints: Subscription,
     _follow_changes: Subscription,
@@ -361,6 +375,11 @@ impl SearchView {
             _ => {}
         });
         Self {
+            _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
+                view.platform = ui_core::feed::PlatformBlocks::current(cx);
+                cx.notify();
+            }),
+            platform: ui_core::feed::PlatformBlocks::current(cx),
             input,
             category: Category::default(),
             filters: SearchFilters::new(window, cx),
@@ -736,11 +755,11 @@ impl SearchView {
         if key.account != SearchAccount::current(cx) {
             return;
         }
-        let history = self.history.as_ref().ok();
+        let visibility = self.visibility();
         let Some(item) = ready
             .items
             .get(index)
-            .filter(|item| item.target == *target && history.is_none_or(|history| history.shows(item)))
+            .filter(|item| item.target == *target && visibility.shows(item))
         else {
             return;
         };
@@ -749,7 +768,7 @@ impl SearchView {
         let playlist = if matches!(target, LinkTarget::Video(_)) {
             let mut selected = None;
             let entries = ready
-                .video_entries(history)
+                .video_entries(visibility)
                 .enumerate()
                 .map(|(position, (row, episode))| {
                     if row == index {
@@ -822,6 +841,13 @@ impl SearchView {
                 cx.notify();
             });
         }));
+    }
+
+    fn visibility(&self) -> Visibility<'_> {
+        Visibility {
+            history: self.history.as_ref().ok(),
+            platform: &self.platform,
+        }
     }
 
     fn suggestions_visible(&self) -> bool {
@@ -897,18 +923,26 @@ mod tests {
             }]),
             ..ReadyResults::default()
         };
+        let count = |history: Option<&History>, platform: &ui_core::feed::PlatformBlocks| {
+            ready.visible_items(Visibility { history, platform }).count()
+        };
+        let blocked = ui_core::feed::PlatformBlocks(std::collections::HashSet::from([uid]).into());
+        let empty = Default::default();
         let mut history = History {
             terms: Vec::new(),
             suggestions_visible: true,
             blocked: Vec::new(),
             local_blocks: Vec::new(),
         };
-
-        assert_eq!(ready.visible_items(Some(&history)).count(), 1);
+        assert_eq!(count(None, &blocked), 0);
+        assert_eq!(count(Some(&history), &blocked), 0);
+        assert_eq!(count(Some(&history), &empty), 1);
         history.blocked.push(uid);
-        assert_eq!(ready.visible_items(Some(&history)).count(), 0);
+        assert_eq!(count(Some(&history), &empty), 0);
         history.blocked.clear();
-        assert_eq!(ready.visible_items(Some(&history)).count(), 1);
+        assert_eq!(count(Some(&history), &empty), 1);
+        history.local_blocks.push(uid);
+        assert_eq!(count(Some(&history), &empty), 0);
     }
 
     #[test]

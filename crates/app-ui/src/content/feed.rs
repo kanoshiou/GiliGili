@@ -24,7 +24,7 @@ use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
 use ui_core::{
     accounts::AccountChanges,
-    feed::{BrowseIdentity, Reader, local_blocks},
+    feed::{BrowseIdentity, PlatformBlocks, Reader, local_blocks},
     snapshot::{LoadMode, Read, SnapshotRead},
 };
 use crate::{
@@ -526,7 +526,7 @@ pub(crate) struct HomeFeeds {
     account_revision: AccountRevision,
     recommendation_account: Option<Account>,
     platform_owner: Option<NonZeroU64>,
-    platform_blocks: HashSet<NonZeroU64>,
+    platform_blocks: PlatformBlocks,
     pub(crate) local_blocks: BTreeMap<NonZeroU64, String>,
     platform_notice: Option<String>,
     platform_request: Option<Task<()>>,
@@ -540,7 +540,7 @@ impl HomeFeeds {
             account_revision: AccountRevision::read(cx),
             recommendation_account: recommendation_account(cx),
             platform_owner: None,
-            platform_blocks: HashSet::new(),
+            platform_blocks: PlatformBlocks::current(cx),
             local_blocks: BTreeMap::new(),
             platform_notice: None,
             platform_request: None,
@@ -557,7 +557,7 @@ impl HomeFeeds {
 
     fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
         let blocked = card.owner_id.is_some_and(|uid| {
-            self.platform_blocks.contains(&uid) || self.local_blocks.contains_key(&uid)
+            self.platform_blocks.contains(uid) || self.local_blocks.contains_key(&uid)
         });
         !blocked
             && !self.actions.hidden(feed, &card.target, self.feedback_uid(feed))
@@ -617,9 +617,8 @@ impl MainView {
         };
         if previous.main != revision.main {
             self.home_feeds.platform_request = None;
-            if tab.is_some() {
-                self.refresh_platform_blocks(cx);
-            }
+            self.publish_blocks(PlatformBlocks::default(), cx);
+            self.refresh_platform_blocks(cx);
         }
         if previous.recommendations != revision.recommendations {
             self.home_feeds.recommendation_account = recommendation_account(cx);
@@ -643,7 +642,6 @@ impl MainView {
 
     pub(crate) fn enter_home_tab(&mut self, tab: HomeTab, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_local_blocks(cx);
-        self.refresh_platform_blocks(cx);
         if tab == HomeTab::Recommend {
             self.sync_recommendations(false, cx);
         } else if let Some(page) = self.feed_page() {
@@ -1079,7 +1077,20 @@ impl MainView {
         cx.notify();
     }
 
-    fn refresh_platform_blocks(&mut self, cx: &mut Context<Self>) {
+    fn publish_blocks(&mut self, blocks: PlatformBlocks, cx: &mut Context<Self>) {
+        if self.home_feeds.platform_blocks != blocks {
+            self.home_feeds.platform_blocks = blocks.clone();
+            cx.set_global(blocks);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reload_platform_blocks(&mut self, cx: &mut Context<Self>) {
+        self.home_feeds.platform_request = None;
+        self.refresh_platform_blocks(cx);
+    }
+
+    pub(crate) fn refresh_platform_blocks(&mut self, cx: &mut Context<Self>) {
         let reader = match Reader::selected(&crate::application(cx), Purpose::Main) {
             Ok(reader) => reader,
             Err(error) => {
@@ -1090,7 +1101,7 @@ impl MainView {
         };
         if self.home_feeds.platform_owner != reader.uid() {
             self.home_feeds.platform_owner = reader.uid();
-            self.home_feeds.platform_blocks.clear();
+            self.publish_blocks(PlatformBlocks::default(), cx);
             self.home_feeds.platform_request = None;
         }
         if reader.uid().is_none() {
@@ -1111,7 +1122,7 @@ impl MainView {
                 view.home_feeds.platform_request = None;
                 match result {
                     Ok(blocked) => {
-                        view.home_feeds.platform_blocks = blocked;
+                        view.publish_blocks(PlatformBlocks(blocked.into()), cx);
                         view.home_feeds.platform_notice = None;
                     }
                     Err(error) => {

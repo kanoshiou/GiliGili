@@ -472,6 +472,8 @@ impl MainView {
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
+        cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
+            .detach();
         view.apply_theme(window, cx);
         view.show_current(window, cx);
         view
@@ -1920,6 +1922,7 @@ impl MainView {
             cx.notify();
             return;
         }
+        self.refresh_platform_blocks(cx);
         let subpage = self.history.subpage();
         match self.history.current() {
             Route::List(page, _) => {

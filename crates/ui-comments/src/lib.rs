@@ -291,6 +291,8 @@ pub struct CommentsView {
     section_heading: Option<SectionHeading>,
     seek_timestamp: Option<SeekTimestamp>,
     reader: Result<Reader, RequestError>,
+    _platform_events: gpui_kit::Subscription,
+    platform: ui_core::feed::PlatformBlocks,
     blocked: Vec<BlockedAuthor>,
     sort: Sort,
     opening: Option<CommentAnchor>,
@@ -433,6 +435,12 @@ impl CommentsView {
             section_heading: None,
             seek_timestamp: None,
             reader: Reader::selected(&application(cx)),
+            _platform_events: cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
+                view.platform = ui_core::feed::PlatformBlocks::current(cx);
+                view.invalidate_visibility();
+                cx.notify();
+            }),
+            platform: ui_core::feed::PlatformBlocks::current(cx),
             blocked: Vec::new(),
             sort: Sort::Hot,
             opening: anchor,
@@ -511,11 +519,7 @@ impl CommentsView {
             self.width = width;
             self.palette = palette;
             if self.prefs != *prefs {
-                self.feed_layout.invalidate_filter();
-                if let Panel::Thread(thread) = &mut self.panel {
-                    thread.invalidate();
-                    thread.list.remeasure();
-                }
+                self.invalidate_visibility();
                 self.prefs = prefs.clone();
             }
             self.interactions = interactions;
@@ -970,6 +974,14 @@ impl CommentsView {
         }
     }
 
+    fn invalidate_visibility(&mut self) {
+        self.feed_layout.invalidate_filter();
+        if let Panel::Thread(thread) = &mut self.panel {
+            thread.invalidate();
+            thread.list.remeasure();
+        }
+    }
+
     fn load_blocked(&mut self, cx: &Context<Self>) {
         match cx
             .global::<LocalHistory>()
@@ -978,10 +990,7 @@ impl CommentsView {
         {
             Ok(blocked) => {
                 self.blocked = blocked;
-                self.feed_layout.invalidate_filter();
-                if let Panel::Thread(thread) = &mut self.panel {
-                    thread.invalidate();
-                }
+                self.invalidate_visibility();
             }
             Err(error) => self.notice = Some(format!("无法读取已屏蔽作者。{error}")),
         }
@@ -1018,7 +1027,7 @@ impl CommentsView {
             .flatten()
             .map(|content| content.description.as_str());
         comment_visible(row, &self.prefs, description, |id| {
-            self.blocked.iter().any(|blocked| blocked.uid == id)
+            self.platform.contains(id) || self.blocked.iter().any(|blocked| blocked.uid == id)
         })
     }
 
