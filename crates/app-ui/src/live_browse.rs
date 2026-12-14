@@ -44,7 +44,7 @@ use crate::{
     ui::{
         self, DialogSize, Palette,
         reveal::{CoverReveal, CoverStyle},
-        browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
+        browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar, sub_tab_row},
     },
 };
 
@@ -623,7 +623,7 @@ impl MainView {
                     }))
             }),
             palette,
-            SubTabAlignment::Start,
+            StripPlacement::InPage,
         );
         let tools = selection.and_then(|selection| {
             let area = areas.iter().find(|area| area.id == selection.parent)?;

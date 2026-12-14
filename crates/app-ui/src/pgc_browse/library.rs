@@ -28,7 +28,6 @@ use gpui_kit::{
     component::{
         ActiveTheme,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-        scroll::ScrollableMask,
     },
     div, point,
     prelude::*,
@@ -46,7 +45,7 @@ use crate::{
     content::{CardGrid, copy_link_menu},
     ui::{
         self, Palette,
-        browse::{BrowseSections, SubTabAlignment, filter_button, scroll_by, sub_tab, sub_tab_bar},
+        browse::{BrowseSections, StripPlacement, filter_button, scroll_by, sub_tab, sub_tab_bar},
         reveal::CoverReveal,
     },
 };
@@ -77,6 +76,14 @@ impl RailReveal {
             self.posters = posters.clone();
         }
     }
+}
+
+fn continue_following_rail(rail: &ScrollHandle, row: Div) -> gpui_kit::Stateful<Div> {
+    ui::browse::horizontal_strip(
+        div().id("continue-following").group("continue-following"),
+        row.id("continue-following-rail").flex().w_full(),
+        rail,
+    )
 }
 
 fn visible_rail_posters(
@@ -867,7 +874,7 @@ impl MainView {
                 )
             }),
             palette,
-            SubTabAlignment::Start,
+            StripPlacement::InPage,
         );
         let pill = |id, active| filter_button(id, active, palette, cx).rounded_full().px_3();
         let update = pill("follow-updates", updates_only)
@@ -1114,38 +1121,21 @@ impl MainView {
                         }),
                 )
         });
-        Some(
-            section.child(
-                div()
-                    .id("continue-following")
-                    .group("continue-following")
-                    .relative()
-                    .child(
-                        div()
-                            .id("continue-following-rail")
-                            .flex()
-                            .w_full()
-                            .gap(px(gap))
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(rail)
-                            .child(coordinate_row)
-                            .children(recent.into_iter().enumerate().map(|(index, item)| {
-                                div().flex_none().w(px(width)).child(Self::pgc_card(
-                                    page,
-                                    ("continue-following-card", item.id.get()),
-                                    &PgcCardPreview::Following(item, FollowCardPresentation::Compact),
-                                    super::PgcPoster::Rail { batch: prepared.clone(), index },
-                                    style,
-                                    palette,
-                                    cx,
-                                ))
-                            })),
-                    )
-                    .child(ScrollableMask::vertical_wheel(rail))
-                    .children(arrows),
-            ),
-        )
+        let row = div()
+            .gap(px(gap))
+            .child(coordinate_row)
+            .children(recent.into_iter().enumerate().map(|(index, item)| {
+                div().flex_none().w(px(width)).child(Self::pgc_card(
+                    page,
+                    ("continue-following-card", item.id.get()),
+                    &PgcCardPreview::Following(item, FollowCardPresentation::Compact),
+                    super::PgcPoster::Rail { batch: prepared.clone(), index },
+                    style,
+                    palette,
+                    cx,
+                ))
+            }));
+        Some(section.child(continue_following_rail(rail, row).children(arrows)))
     }
 
     pub(super) fn follow_menu(
@@ -1512,6 +1502,61 @@ mod tests {
         let mut again = FollowList::default();
         assert_eq!(again.begin(&store, kind, change.account, false), (true, false));
         assert_eq!(continue_ids(&again), [2, 1]);
+    }
+
+    #[test]
+    fn continue_following_keeps_vertical_scroll_on_the_page() {
+        use gpui_kit::{ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, TouchPhase};
+
+        struct Page(ScrollHandle, ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let row = div().child(div().flex_none().w(px(900.)).h(px(180.)));
+                div()
+                    .id("page")
+                    .w(px(400.))
+                    .h(px(300.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(continue_following_rail(&self.1, row))
+                    .child(div().h(px(600.)))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let page = ScrollHandle::new();
+        let rail = ScrollHandle::new();
+        let (_, cx) = app.add_window_view(|_, _| Page(page.clone(), rail.clone()));
+        cx.run_until_parked();
+        let mut scroll = |source, delta| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(50.), px(60.)),
+                source,
+                delta,
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1.)));
+        let top = page.offset().y;
+        assert!(top < px(0.));
+        assert_eq!(rail.offset().x, px(0.));
+        scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(-30.), px(-3.))));
+        assert_eq!(rail.offset().x, px(-30.));
+        assert_eq!(page.offset().y, top);
+        scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(-1.), px(-25.))));
+        assert_eq!(rail.offset().x, px(-30.));
+        assert!(page.offset().y < top);
+        let top = page.offset().y;
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1000., 0.)));
+        assert_eq!(rail.offset().x, -rail.max_offset().x);
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1., 0.)));
+        assert_eq!(page.offset().y, top);
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., 1000.)));
+        assert_eq!(page.offset().y, px(0.));
+        assert_eq!(rail.offset().x, -rail.max_offset().x);
     }
 
     #[test]

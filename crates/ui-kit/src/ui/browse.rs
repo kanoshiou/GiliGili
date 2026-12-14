@@ -1,8 +1,8 @@
 use std::{cell::Cell, time::Duration};
 
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce,
-    Rgba, ScrollHandle, SharedString, Stateful, Window,
+    Animation, AnimationExt, AnyElement, App, Axis, ClickEvent, Div, ElementId, Pixels, Rems,
+    RenderOnce, Rgba, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -117,15 +117,17 @@ pub fn sub_tab_row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
 }
 
-pub enum SubTabAlignment {
-    Start,
+#[derive(Clone, Copy)]
+pub enum StripPlacement {
+    InPage,
+    Standalone,
 }
 
 pub fn sub_tab_bar(
     id: &'static str,
     tabs: impl IntoIterator<Item = SubTab>,
     palette: Palette,
-    alignment: SubTabAlignment,
+    placement: StripPlacement,
 ) -> Tabs {
     let mut selected_item = None;
     let tabs = tabs.into_iter().enumerate().map(|(index, tab)| {
@@ -134,7 +136,7 @@ pub fn sub_tab_bar(
         }
         tab.into_tab().into_any_element()
     });
-    let mut strip = ScrollStrip::new(id, tabs, palette, alignment);
+    let mut strip = ScrollStrip::new(id, tabs, palette, placement);
     strip.selected_item = selected_item;
     Tabs::new(id).flex().w_full().min_w_0().child(strip)
 }
@@ -251,7 +253,7 @@ impl RenderOnce for FilterBar {
             FilterLayout::Scroll { id, palette } => bar
                 .w_full()
                 .min_w_0()
-                .child(ScrollStrip::new(id, self.filters, palette, SubTabAlignment::Start))
+                .child(ScrollStrip::new(id, self.filters, palette, StripPlacement::InPage))
                 .when(!self.actions.is_empty(), |bar| {
                     bar.child(div().flex().flex_none().items_center().gap_1().children(self.actions))
                 }),
@@ -350,7 +352,7 @@ struct ScrollStrip {
     id: &'static str,
     items: Vec<AnyElement>,
     palette: Palette,
-    alignment: SubTabAlignment,
+    placement: StripPlacement,
     selected_item: Option<usize>,
 }
 
@@ -367,13 +369,13 @@ impl ScrollStrip {
         id: &'static str,
         items: impl IntoIterator<Item = impl IntoElement>,
         palette: Palette,
-        alignment: SubTabAlignment,
+        placement: StripPlacement,
     ) -> Self {
         Self {
             id,
             items: items.into_iter().map(IntoElement::into_any_element).collect(),
             palette,
-            alignment,
+            placement,
             selected_item: None,
         }
     }
@@ -414,14 +416,9 @@ impl RenderOnce for ScrollStrip {
             .min_w_0()
             .items_center()
             .gap_1()
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(&scroll)
+            .justify_start()
             .children(items);
-        let viewport = match self.alignment {
-            SubTabAlignment::Start => viewport.justify_start(),
-        };
-        let strip = div().relative().flex_1().h(ROW_HEIGHT).min_w_0().child(viewport);
+        let strip = div().flex_1().h(ROW_HEIGHT).min_w_0();
         let view = window.current_view();
         let edges = overflow_edges(&scroll);
         let palette = self.palette;
@@ -444,13 +441,39 @@ impl RenderOnce for ScrollStrip {
                     window.on_next_frame(move |_, cx| cx.notify(view));
                 }
             })
+            .id(self.id);
+        let strip = match self.placement {
+            StripPlacement::InPage => horizontal_strip(strip, viewport, &scroll),
+            StripPlacement::Standalone => standalone_strip(strip, viewport, &scroll),
+        };
+        strip
             .children(edges.left.then(|| scroll_arrow(&scroll, Edge::Left, palette)))
-            .children(edges.right.then(|| scroll_arrow(&scroll, Edge::Right, palette)));
-        with_horizontal_wheel(strip.id(self.id), &scroll)
+            .children(edges.right.then(|| scroll_arrow(&scroll, Edge::Right, palette)))
     }
 }
 
-pub(super) fn with_horizontal_wheel(strip: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+pub fn horizontal_strip(
+    strip: Stateful<Div>,
+    viewport: Stateful<Div>,
+    scroll: &ScrollHandle,
+) -> Stateful<Div> {
+    strip
+        .relative()
+        .child(viewport.overflow_hidden().track_scroll(scroll))
+        .child(ScrollableMask::new(Axis::Horizontal, scroll))
+}
+
+fn standalone_strip(
+    strip: Stateful<Div>,
+    viewport: Stateful<Div>,
+    scroll: &ScrollHandle,
+) -> Stateful<Div> {
+    let strip = strip.relative().child(
+        viewport
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(scroll),
+    );
     let scroll = scroll.clone();
     strip
         .child(ScrollableMask::vertical_wheel(&scroll))
@@ -553,4 +576,82 @@ fn scroll_arrow(scroll: &ScrollHandle, edge: Edge, palette: Palette) -> impl Int
                     scroll_by(&scroll, scroll.bounds().size.width * (0.75 * direction), window);
                 }),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+    use gpui_kit::{
+        Context, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, canvas, point,
+    };
+    use super::*;
+
+    #[test]
+    fn only_standalone_strips_turn_vertical_wheel_input_into_horizontal_motion() {
+        struct Page {
+            scroll: ScrollHandle,
+            first_item_x: Rc<Cell<Pixels>>,
+            placement: StripPlacement,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let first_item_x = self.first_item_x.clone();
+                let item = canvas(move |bounds, _, _| first_item_x.set(bounds.left()), |_, _, _, _| {})
+                    .w(px(800.))
+                    .h(px(24.));
+                let strip = ScrollStrip::new("strip", [item], Palette::DARK, self.placement);
+                let header = div().flex().child(strip);
+                let page = div()
+                    .id("page")
+                    .h(px(240.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll);
+                let content = div().h(px(600.));
+                let root = div().w(px(320.));
+                match self.placement {
+                    StripPlacement::InPage => root.child(page.child(header).child(content)),
+                    StripPlacement::Standalone => root.child(header).child(page.child(content)),
+                }
+            }
+        }
+
+        for placement in [StripPlacement::InPage, StripPlacement::Standalone] {
+            let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+            app.update(gpui_kit::init);
+            let page = ScrollHandle::new();
+            let x = Rc::new(Cell::new(px(0.)));
+            let (_, cx) = app.add_window_view(|_, _| Page {
+                scroll: page.clone(),
+                first_item_x: x.clone(),
+                placement,
+            });
+            cx.run_until_parked();
+            let mut wheel = |dx, dy| {
+                cx.simulate_event(ScrollEvent {
+                    position: point(px(100.), px(12.)),
+                    source: ScrollSource::Wheel,
+                    delta: ScrollDelta::Lines(point(dx, dy)),
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            };
+            let start = x.get();
+            wheel(-1., 0.);
+            assert!(x.get() < start);
+            assert_eq!(page.offset().y, px(0.));
+            let left = x.get();
+            wheel(0., -1.);
+            match placement {
+                StripPlacement::InPage => {
+                    assert_eq!(x.get(), left);
+                    assert!(page.offset().y < px(0.));
+                }
+                StripPlacement::Standalone => {
+                    assert!(x.get() < left);
+                    assert_eq!(page.offset().y, px(0.));
+                }
+            }
+        }
+    }
 }

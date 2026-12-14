@@ -30,7 +30,7 @@ use crate::{
     ui::{
         self, Palette,
         reveal::CoverStyle,
-        browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar},
+        browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar},
     },
 };
 
@@ -204,7 +204,7 @@ impl MainView {
             sub_tab(label, label, None, region == category, palette)
                 .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
         });
-        sub_tab_bar("ranking-categories", tabs, palette, SubTabAlignment::Start)
+        sub_tab_bar("ranking-categories", tabs, palette, StripPlacement::InPage)
     }
 
     pub(crate) fn feed_status_bar(

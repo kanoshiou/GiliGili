@@ -45,7 +45,7 @@ use crate::{
     ui::{
         self, Palette,
         browse::{
-            BrowseSections, FilterBar, FilterSelection, SubTabAlignment, filter_select, reset_filters,
+            BrowseSections, FilterBar, FilterSelection, StripPlacement, filter_select, reset_filters,
             sort_select, sub_tab, sub_tab_bar,
         },
         page::section_more_link,
@@ -1509,7 +1509,7 @@ impl MainView {
                 }))
             }),
             palette,
-            SubTabAlignment::Start,
+            StripPlacement::InPage,
         );
         BrowseSections::tabbed(dates, palette).render().child(contents)
     }

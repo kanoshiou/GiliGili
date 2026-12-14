@@ -25,7 +25,7 @@ use ui_kit::{
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
     ui::{
         self,
-        browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
+        browse::{BrowseSections, StripPlacement, sub_tab, sub_tab_bar, sub_tab_row},
         grid::selection_outline,
     },
 };
@@ -345,7 +345,7 @@ impl SearchView {
                 ))
             }),
             self.palette,
-            SubTabAlignment::Start,
+            StripPlacement::Standalone,
         );
         let header = if SearchFilters::available(self.category) {
             let controls = self.filters.render(self.category, self.palette, cx);

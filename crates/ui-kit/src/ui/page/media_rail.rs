@@ -93,12 +93,8 @@ impl<'a> MediaRail<'a> {
             .w_full()
             .flex()
             .gap_x(px(self.grid.gap))
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .track_scroll(self.scroll)
             .children(items);
-        let strip = div().id("media-row").relative().w_full().child(viewport);
-        crate::ui::browse::with_horizontal_wheel(strip, self.scroll)
+        crate::ui::browse::horizontal_strip(div().id("media-row").w_full(), viewport, self.scroll)
     }
 
     pub fn items<V: 'static>(
@@ -190,7 +186,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wheel_moves_the_rail_until_its_edge_and_trackpad_scrolls_the_page() {
+    fn vertical_wheels_scroll_the_page_and_horizontal_wheels_scroll_only_the_rail() {
         use gpui_kit::{
             ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, TouchPhase, Window,
             point,
@@ -229,19 +225,20 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        let down = ScrollDelta::Lines(point(0., -1.));
-        scroll(ScrollSource::Wheel, down);
-        let first = rail.offset().x;
-        assert!(first < px(0.));
-        assert_eq!(page.offset().y, px(0.));
-        scroll(ScrollSource::Wheel, ScrollDelta::Pixels(point(px(0.), px(-10.))));
-        assert_eq!(rail.offset().x, first - px(10.));
-        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1000.)));
-        assert_eq!(rail.offset().x, -rail.max_offset().x);
-        assert_eq!(page.offset().y, px(0.));
-        scroll(ScrollSource::Wheel, down);
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1.)));
         let top = page.offset().y;
         assert!(top < px(0.));
+        assert_eq!(rail.offset().x, px(0.));
+        scroll(ScrollSource::Wheel, ScrollDelta::Pixels(point(px(0.), px(-10.))));
+        assert_eq!(page.offset().y, top - px(10.));
+        assert_eq!(rail.offset().x, px(0.));
+        let top = page.offset().y;
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1., 0.)));
+        assert!(rail.offset().x < px(0.));
+        assert_eq!(page.offset().y, top);
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(-1000., 0.)));
+        assert_eq!(rail.offset().x, -rail.max_offset().x);
+        assert_eq!(page.offset().y, top);
         scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(0.), px(5.))));
         assert!(page.offset().y > top);
         assert_eq!(rail.offset().x, -rail.max_offset().x);
