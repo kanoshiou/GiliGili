@@ -10,7 +10,7 @@ pub fn open(value: &str, cx: &App) {
     }
 }
 
-pub(crate) fn can_open(address: &Url) -> bool {
+pub fn can_open(address: &Url) -> bool {
     matches!(address.scheme(), "http" | "https")
         && address.has_host()
         && address.username().is_empty()

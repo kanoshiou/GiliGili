@@ -80,22 +80,40 @@ impl MessagesView {
     pub(super) fn message_text(&self, chat: Option<&Chat>, source: &str, cx: &Context<Self>) -> Div {
         let rem_size = ui::BASE_REM_SIZE * self.layout.scale;
         let (text, images) = inline_emotes(source, rem_size, |token| chat?.emote_url(token));
-        let (ranges, targets): (Vec<_>, Vec<_>) = links(&text).into_iter().unzip();
+        let targets = links(&text);
+        div()
+            .min_w_0()
+            .text_sm()
+            .line_height(ui::rem(22.))
+            .child(self.linked_text("chat-text", text, images, targets, cx))
+    }
+
+    pub(crate) fn linked_text(
+        &self,
+        id: &'static str,
+        text: String,
+        images: Vec<InlineImage>,
+        links: Vec<(Range<usize>, MessageTarget)>,
+        cx: &Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let (ranges, targets): (Vec<_>, Vec<_>) = links.into_iter().unzip();
         let accent = HighlightStyle {
             color: Some(rgb(self.palette.accent).into()),
             ..Default::default()
         };
         let highlights = ranges.iter().cloned().map(|range| (range, accent)).collect();
         let view = cx.weak_entity();
-        div().min_w_0().text_sm().line_height(ui::rem(22.)).child(
-            InlineText::new("chat-text", text.into(), self.palette)
-                .images(images, false)
-                .highlights(highlights)
-                .on_activate(ranges, move |index, window, cx| {
-                    let _ = view.update(cx, |view, cx| view.open_target(&targets[index], window, cx));
-                })
-                .build(),
-        )
+        InlineText::new(id, text.into(), self.palette)
+            .images(images, false)
+            .highlights(highlights)
+            .link_previews(targets.iter().map(|target| match target {
+                MessageTarget::Web(url) => Some(url),
+                _ => None,
+            }))
+            .on_activate(ranges, move |index, window, cx| {
+                let _ = view.update(cx, |view, cx| view.open_target(&targets[index], window, cx));
+            })
+            .build()
     }
 }
 

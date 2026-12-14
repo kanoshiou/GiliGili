@@ -25,7 +25,6 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use url::Url;
 
 use ui_core::preferences::{CommentPrefs, InteractionPrefs};
 use ui_core::snapshot::Read;
@@ -807,6 +806,59 @@ fn column_width(width: f32) -> f32 {
 }
 
 fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Palette) -> AnyElement {
+    let block = div()
+        .text_size(px(16.))
+        .line_height(px(29.))
+        .text_color(rgb(palette.ink).opacity(
+            if palette.is_dark() && !matches!(kind, TextKind::Heading) {
+                0.88
+            } else {
+                1.
+            },
+        ));
+    if !matches!(kind, TextKind::Code) && spans.iter().any(|span| span.link.is_some()) {
+        let mut text = String::new();
+        let mut highlights = Vec::new();
+        let mut ranges = Vec::new();
+        let mut links = Vec::new();
+        for span in spans {
+            let start = text.len();
+            text.push_str(&span.text);
+            let range = start..text.len();
+            if let Some(url) = &span.link {
+                ranges.push(range.clone());
+                links.push(url.clone());
+            }
+            highlights.push((
+                range,
+                gpui_kit::HighlightStyle {
+                    color: span.link.as_ref().map(|_| rgb(palette.accent).into()),
+                    font_weight: span.bold.then_some(FontWeight::BOLD),
+                    font_style: span.italic.then_some(gpui_kit::FontStyle::Italic),
+                    strikethrough: span
+                        .strike
+                        .then_some(gpui_kit::StrikethroughStyle { thickness: px(1.), color: None }),
+                    ..Default::default()
+                },
+            ));
+        }
+        let paragraph = ui::inline_text::InlineText::new(("article-text", index), text.into(), palette)
+            .highlights(highlights)
+            .link_previews(links.iter().map(Some))
+            .on_activate(ranges, move |index, window, cx| {
+                window.dispatch_action(Box::new(OpenContentLink(links[index].clone())), cx);
+            })
+            .build();
+        return block
+            .when(matches!(kind, TextKind::Heading), |el| {
+                el.text_xl().font_weight(FontWeight::BOLD)
+            })
+            .when(matches!(kind, TextKind::Quote), |el| {
+                el.border_l_2().border_color(rgb(palette.border)).pl_3()
+            })
+            .child(paragraph)
+            .into_any_element();
+    }
     let mut html = String::new();
     let (open, close) = match kind {
         TextKind::Paragraph => ("<p>", "</p>"),
@@ -820,9 +872,6 @@ fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Pale
         if matches!(kind, TextKind::Code) {
             html.push_str(&text);
             continue;
-        }
-        if let Some(url) = &span.link {
-            html.push_str(&format!("<a href=\"{}\">", escape(url.as_str())));
         }
         for (enabled, tag) in [(span.bold, "<strong>"), (span.italic, "<em>"), (span.strike, "<del>")] {
             if enabled {
@@ -839,28 +888,10 @@ fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Pale
                 html.push_str(tag);
             }
         }
-        if span.link.is_some() {
-            html.push_str("</a>");
-        }
     }
     html.push_str(close);
-    div()
-        .text_size(px(16.))
-        .line_height(px(29.))
-        .text_color(rgb(palette.ink).opacity(
-            if palette.is_dark() && !matches!(kind, TextKind::Heading) {
-                0.88
-            } else {
-                1.
-            },
-        ))
-        .child(
-            TextView::html(("article-text", index), html).on_link_click(|link, _, window, cx| {
-                if let Ok(url) = Url::parse(link) {
-                    window.dispatch_action(Box::new(OpenContentLink(url)), cx);
-                }
-            }),
-        )
+    block
+        .child(TextView::html(("article-text", index), html))
         .into_any_element()
 }
 

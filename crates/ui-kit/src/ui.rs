@@ -41,6 +41,7 @@ pub mod inline_text;
 pub(crate) mod image_cache;
 mod image_policy;
 pub mod keycaps;
+pub mod link_preview;
 pub mod page;
 pub mod picture_input;
 pub mod player;

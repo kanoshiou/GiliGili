@@ -154,7 +154,11 @@ impl RenderOnce for BodyText {
         let plan = self.plan;
         let (text, ranges, actions) =
             inline_body(("dynamic-body", self.id.0.get()), &plan, self.palette, EMOJI_SIZE, window, cx);
-        text.on_activate(ranges, move |index, _, cx| {
+        text.link_previews(actions.iter().map(|index| match &plan.spans[*index].kind {
+            SpanKind::Accent(Some(TextAction::Link(url))) => Some(url),
+            _ => None,
+        }))
+        .on_activate(ranges, move |index, _, cx| {
             let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
                 SpanKind::Accent(Some(TextAction::User(id))) => cx.emit(DynamicsEvent::User(*id)),
                 SpanKind::Accent(Some(TextAction::Topic(topic))) => {

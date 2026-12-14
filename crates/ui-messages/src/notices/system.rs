@@ -1,9 +1,6 @@
-use std::ops::Range;
-
 use app_core::messages::{MessageTarget, Notification, SystemNoticeSegment};
 use gpui_kit::{
-    App, Context, FontWeight, HighlightStyle, InteractiveText, IntoElement, RenderOnce, StyledText,
-    UnderlineStyle, WeakEntity, Window, assets::IconName, component::Icon, div, prelude::*, px, rgb,
+    Context, FontWeight, IntoElement, assets::IconName, component::Icon, div, prelude::*, px, rgb,
 };
 
 use ui_kit::ui;
@@ -36,12 +33,7 @@ impl MessagesView {
                 }
             }
         }
-        SystemBody {
-            text,
-            links,
-            color: self.palette.accent,
-            view: cx.weak_entity(),
-        }
+        self.linked_text("system-notice-links", text, Vec::new(), links, cx)
     }
 
     pub(super) fn system_notice(
@@ -158,54 +150,5 @@ fn system_icon(title: &str, palette: ui::Palette) -> (&'static str, u32, u32) {
         ("iconoir/check-circle.svg", palette.success.ink, palette.success.tint)
     } else {
         ("iconoir/bell.svg", palette.muted, palette.hover)
-    }
-}
-
-#[derive(IntoElement)]
-struct SystemBody {
-    text: String,
-    links: Vec<(Range<usize>, MessageTarget)>,
-    color: u32,
-    view: WeakEntity<MessagesView>,
-}
-
-impl RenderOnce for SystemBody {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let root = div().id("system-notice-body");
-        if self.links.is_empty() {
-            return root.child(self.text);
-        }
-        let hovered = window.use_keyed_state("system-link-hover", cx, |_, _| None::<usize>);
-        let active = *hovered.read(cx);
-        let (ranges, targets): (Vec<_>, Vec<_>) = self.links.into_iter().unzip();
-        let highlights = ranges.iter().enumerate().map(|(index, range)| {
-            (
-                range.clone(),
-                HighlightStyle {
-                    color: Some(rgb(self.color).into()),
-                    underline: (Some(index) == active)
-                        .then_some(UnderlineStyle { thickness: px(1.), ..Default::default() }),
-                    ..Default::default()
-                },
-            )
-        });
-        let styled = StyledText::new(self.text).with_highlights(highlights);
-        let hover_ranges = ranges.clone();
-        root.child(
-            InteractiveText::new("system-notice-links", styled)
-                .on_click(ranges, move |index, window, cx| {
-                    let _ = self
-                        .view
-                        .update(cx, |view, cx| view.open_target(&targets[index], window, cx));
-                })
-                .on_hover(move |index, _, window, cx| {
-                    let link = index
-                        .and_then(|index| hover_ranges.iter().position(|range| range.contains(&index)));
-                    if link != *hovered.read(cx) {
-                        hovered.update(cx, |current, _| *current = link);
-                        window.refresh();
-                    }
-                }),
-        )
     }
 }

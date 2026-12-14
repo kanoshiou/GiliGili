@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     rc::Rc,
     sync::Arc,
@@ -21,7 +22,9 @@ use gpui_kit::{
     px, quad, rgb, size, transparent_black,
 };
 
-use super::{INLINE_OBJECT, Palette, inline_text, load_contained_image};
+use url::Url;
+
+use super::{link_preview, INLINE_OBJECT, Palette, inline_text, load_contained_image};
 
 const CLICK_SLOP: f64 = 4.;
 
@@ -135,6 +138,7 @@ pub struct InlineText {
     show_tooltips: bool,
     targets: Rc<[Range<usize>]>,
     activate: Option<Activate>,
+    previews: BTreeMap<usize, Url>,
 }
 
 impl InlineText {
@@ -148,6 +152,7 @@ impl InlineText {
             show_tooltips: false,
             targets: Rc::default(),
             activate: None,
+            previews: BTreeMap::new(),
         }
     }
 
@@ -166,6 +171,18 @@ impl InlineText {
         });
         self.images = images;
         self.show_tooltips = show_tooltips;
+        self
+    }
+
+    pub fn link_previews<'a>(mut self, links: impl IntoIterator<Item = Option<&'a Url>>) -> Self {
+        self.previews = links
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, url)| {
+                let url = url.filter(|url| link_preview::external(url))?;
+                Some((index, url.clone()))
+            })
+            .collect();
         self
     }
 
@@ -195,6 +212,7 @@ impl InlineText {
             show_tooltips: self.show_tooltips,
             targets: self.targets,
             activate: self.activate,
+            previews: self.previews,
             palette: self.palette,
         }
         .into_any_element()
@@ -209,6 +227,7 @@ struct TextElement {
     show_tooltips: bool,
     targets: Rc<[Range<usize>]>,
     activate: Option<Activate>,
+    previews: BTreeMap<usize, Url>,
     palette: Palette,
 }
 
@@ -253,13 +272,48 @@ impl TextElement {
             if range.is_empty() || self.text.get(range.clone()).is_none() {
                 continue;
             }
-            let Some(bounds) =
-                target_bounds(layout, visible, range).map(|bounds| bounds.intersect(&clip))
-            else {
+            let Some(lines) = target_bounds(layout, visible, range) else {
                 continue;
             };
-            if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            let mut lines = lines
+                .take_while(|line| line.top() < clip.bottom())
+                .enumerate()
+                .filter_map(|(row, line)| {
+                    let bounds = line.intersect(&clip);
+                    (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then_some((row, bounds))
+                })
+                .peekable();
+            let Some(&(_, bounds)) = lines.peek() else {
                 continue;
+            };
+            if let Some(url) = self.previews.get(&index) {
+                let palette = self.palette;
+                let mut key = DefaultHasher::new();
+                (range.start, url).hash(&mut key);
+                let id = key.finish();
+                for (row, bounds) in lines {
+                    let url = url.clone();
+                    let trigger = div()
+                        .w(bounds.size.width)
+                        .h(bounds.size.height)
+                        .hover(move |style| style.border_b_1().border_color(accent));
+                    let mut hover = link_preview::card(
+                        id.wrapping_add(row as u64),
+                        url,
+                        palette,
+                        bounds,
+                        trigger,
+                        window,
+                    )
+                    .into_any_element();
+                    hover.prepaint_as_root(
+                        bounds.origin,
+                        bounds.size.map(AvailableSpace::Definite),
+                        window,
+                        cx,
+                    );
+                    overlays.push(hover);
+                }
             }
             let handle = focus
                 .entry(range.start)
@@ -358,20 +412,36 @@ impl TextElement {
     }
 }
 
-fn target_bounds(layout: &TextLayout, visible: &str, range: &Range<usize>) -> Option<Bounds<Pixels>> {
+fn target_bounds(
+    layout: &TextLayout,
+    visible: &str,
+    range: &Range<usize>,
+) -> Option<impl Iterator<Item = Bounds<Pixels>> + use<>> {
     let first = visible.get(range.start..)?.chars().next()?;
     let leading = layout.position_for_index(range.start)?;
     let trailing = layout.position_for_index(range.start + first.len_utf8())?;
-    let end = layout.position_for_index(range.end);
-    let left = if leading.y == trailing.y {
-        leading.x
-    } else {
-        layout.bounds().left()
-    };
-    let right = end
-        .filter(|end| end.y == trailing.y)
-        .map_or_else(|| layout.bounds().right(), |end| end.x);
-    Some(Bounds::new(point(left, trailing.y), size(right - left, layout.line_height())))
+    let end = layout.position_for_index(range.end.min(visible.len()))?;
+    let bounds = layout.bounds();
+    let height = layout.line_height();
+    let mut top = trailing.y;
+    Some(std::iter::from_fn(move || {
+        if top > end.y || height <= px(0.) {
+            return None;
+        }
+        let left = if top == leading.y {
+            leading.x
+        } else {
+            bounds.left()
+        };
+        let right = if top + height > end.y {
+            end.x
+        } else {
+            bounds.right()
+        };
+        let line = Bounds::new(point(left, top), size(right - left, height));
+        top += height;
+        Some(line)
+    }))
 }
 
 fn target_at(
@@ -636,6 +706,7 @@ mod tests {
             show_tooltips: false,
             targets: Rc::default(),
             activate: None,
+            previews: BTreeMap::new(),
             palette: Palette::LIGHT,
         };
         assert_eq!(text.copy_range("前".len()..text.text.len()), "[表情]后标题");

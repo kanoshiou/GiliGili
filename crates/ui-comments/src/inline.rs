@@ -182,6 +182,10 @@ impl Message {
         InlineText::new("comment-message", self.text, palette)
             .highlights(styles)
             .images(self.images, hints)
+            .link_previews(actions.iter().map(|action| match action {
+                InlineAction::Open(url) => Some(url),
+                _ => None,
+            }))
             .on_activate(ranges, move |index, window, cx| {
                 actions[index].activate(seek.as_ref(), window, cx)
             })
@@ -294,6 +298,45 @@ mod tests {
             cx.run_until_parked();
             cx.update(|_, cx| assert_eq!(view.read(cx).opened, vec![url.clone(); count]));
         }
+    }
+
+    #[test]
+    fn wrapped_web_link_shows_a_hoverable_preview_without_opening() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let executor = app.executor();
+        let view = app.update(|cx| {
+            cx.new(|_| TestComment {
+                text: "https://example.org/music/score/abcdefghijklmnop",
+                width: Some(px(170.)),
+                ..Default::default()
+            })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(view.clone(), window, cx));
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("message").unwrap();
+        let line = LINE_HEIGHT.to_pixels(cx.update(|window, _| window.rem_size())).round();
+        cx.simulate_mouse_move(bounds.origin + point(px(5.), line * 1.5), None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("web-preview").is_none());
+        executor.advance_clock(std::time::Duration::from_millis(550));
+        cx.run_until_parked();
+        let card = cx.debug_bounds("web-preview").unwrap();
+        assert!(card.size.width < rem(300.).to_pixels(cx.update(|window, _| window.rem_size())));
+        assert!(card.top() >= bounds.top() + line * 2.);
+        cx.simulate_mouse_move(card.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        executor.advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("web-preview").is_some());
+        cx.simulate_click(point(card.right() - px(46.), card.center().y), Modifiers::default());
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("https://example.org/music/score/abcdefghijklmnop"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("web-preview").is_none());
+        cx.update(|_, cx| assert!(view.read(cx).opened.is_empty()));
     }
 
     #[test]
