@@ -1146,7 +1146,8 @@ impl MainView {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let id = item.id;
         let status = item.status;
-        let copy_link = copy_link_menu(item.card.target.address());
+        let target = item.card.target;
+        let copy_link = copy_link_menu(move || target.address());
         let pending = self.pgc_library.list(kind).writes.contains_key(&id);
         let label = item.position().map_or_else(
             || "继续观看".to_owned(),
