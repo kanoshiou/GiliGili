@@ -87,15 +87,18 @@ impl<'a> MediaRail<'a> {
         self.grid.gap
     }
 
-    pub fn row(&self) -> Stateful<Div> {
-        div()
-            .id("media-row")
+    pub fn row(&self, items: impl IntoIterator<Item = impl IntoElement>) -> Stateful<Div> {
+        let viewport = div()
+            .id("viewport")
             .w_full()
             .flex()
             .gap_x(px(self.grid.gap))
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(self.scroll)
+            .children(items);
+        let strip = div().id("media-row").relative().w_full().child(viewport);
+        crate::ui::browse::with_horizontal_wheel(strip, self.scroll)
     }
 
     pub fn items<V: 'static>(
@@ -106,10 +109,9 @@ impl<'a> MediaRail<'a> {
         let width = self.width();
         let grid = CardGrid { width, ..self.grid };
         let height = self.height();
-        self.row()
-            .child(grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
-                item(view, index, width, cx)
-            }))
+        self.row([grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
+            item(view, index, width, cx)
+        })])
     }
 
     pub fn heading(&self, title: impl IntoElement, actions: Div, more: Button) -> Div {
@@ -186,6 +188,64 @@ pub fn media_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_moves_the_rail_until_its_edge_and_trackpad_scrolls_the_page() {
+        use gpui_kit::{
+            ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher, TouchPhase, Window,
+            point,
+        };
+
+        struct Page(ScrollHandle, ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 2), 1., &self.1, 15);
+                div()
+                    .id("page")
+                    .w(px(650.))
+                    .h(px(300.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(rail.items(cx, |_, _, width, _| {
+                        Some(div().w(px(width)).flex_none().into_any_element())
+                    }))
+                    .child(div().h(px(600.)))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let page = ScrollHandle::new();
+        let rail = ScrollHandle::new();
+        let (_, cx) = app.add_window_view(|_, _| Page(page.clone(), rail.clone()));
+        cx.run_until_parked();
+        let mut scroll = |source, delta| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(50.), px(60.)),
+                source,
+                delta,
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        };
+        let down = ScrollDelta::Lines(point(0., -1.));
+        scroll(ScrollSource::Wheel, down);
+        let first = rail.offset().x;
+        assert!(first < px(0.));
+        assert_eq!(page.offset().y, px(0.));
+        scroll(ScrollSource::Wheel, ScrollDelta::Pixels(point(px(0.), px(-10.))));
+        assert_eq!(rail.offset().x, first - px(10.));
+        scroll(ScrollSource::Wheel, ScrollDelta::Lines(point(0., -1000.)));
+        assert_eq!(rail.offset().x, -rail.max_offset().x);
+        assert_eq!(page.offset().y, px(0.));
+        scroll(ScrollSource::Wheel, down);
+        let top = page.offset().y;
+        assert!(top < px(0.));
+        scroll(ScrollSource::Trackpad, ScrollDelta::Pixels(point(px(0.), px(5.))));
+        assert!(page.offset().y > top);
+        assert_eq!(rail.offset().x, -rail.max_offset().x);
+    }
 
     #[test]
     fn preview_keeps_card_width_and_following_section_position_while_loading() {

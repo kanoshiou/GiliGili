@@ -406,10 +406,7 @@ impl MainView {
             )
         };
         if compact {
-            section.child(
-                rail.row()
-                    .children((0..count).filter_map(|index| render(self, index, card_width, cx))),
-            )
+            section.child(rail.row((0..count).filter_map(|index| render(self, index, card_width, cx))))
         } else {
             section.child(rail.items(cx, render))
         }

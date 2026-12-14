@@ -2,7 +2,7 @@ use std::{cell::Cell, time::Duration};
 
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce,
-    Rgba, ScrollHandle, SharedString, Window,
+    Rgba, ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -421,13 +421,7 @@ impl RenderOnce for ScrollStrip {
         let viewport = match self.alignment {
             SubTabAlignment::Start => viewport.justify_start(),
         };
-        let strip = div()
-            .relative()
-            .flex_1()
-            .h(ROW_HEIGHT)
-            .min_w_0()
-            .child(viewport)
-            .child(ScrollableMask::vertical_wheel(&scroll));
+        let strip = div().relative().flex_1().h(ROW_HEIGHT).min_w_0().child(viewport);
         let view = window.current_view();
         let edges = overflow_edges(&scroll);
         let palette = self.palette;
@@ -452,7 +446,15 @@ impl RenderOnce for ScrollStrip {
             })
             .children(edges.left.then(|| scroll_arrow(&scroll, Edge::Left, palette)))
             .children(edges.right.then(|| scroll_arrow(&scroll, Edge::Right, palette)));
-        strip.id(self.id).on_scroll(move |event, window, cx| {
+        with_horizontal_wheel(strip.id(self.id), &scroll)
+    }
+}
+
+pub(super) fn with_horizontal_wheel(strip: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
+    let scroll = scroll.clone();
+    strip
+        .child(ScrollableMask::vertical_wheel(&scroll))
+        .on_scroll(move |event, window, cx| {
             let delta = event.delta.pixel_delta(window.line_height());
             if event.delta.precise()
                 && !event.source.is_trackpad()
@@ -462,7 +464,6 @@ impl RenderOnce for ScrollStrip {
                 cx.stop_propagation();
             }
         })
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
