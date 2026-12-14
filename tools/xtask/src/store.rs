@@ -39,6 +39,8 @@ pub fn run() -> Result<()> {
     };
     let source = run_number("STORE_SOURCE_BUILD_RUN_ID")?;
     let attempt = run_number("STORE_SOURCE_BUILD_RUN_ATTEMPT")?;
+    let resume = run_number("STORE_RESUME_SUBMISSION_ID")?.map(|id| id.to_string());
+    ensure!(resume.is_none() || submit, "Resuming a draft requires submit-store.");
     ensure!(
         attempt.is_none() || source.is_some(),
         "An expected attempt requires a source build run ID."
@@ -78,16 +80,26 @@ pub fn run() -> Result<()> {
             && template.get("Publisher") == Some(&app.publisher_name),
         "The Store product does not match the published GiliGili package."
     );
-    if let Some(pending) = app.pending_application_submission {
-        let draft = store.submission(&pending.id)?;
+    let pending = app
+        .pending_application_submission
+        .as_ref()
+        .map(|submission| submission.id.as_str());
+    if submit {
+        verify_resume_target(pending, resume.as_deref())?;
+        return store.submit(
+            &package,
+            version.context("No verified Store package.")?,
+            &published.id,
+            pending,
+        );
+    }
+    if let Some(id) = pending {
+        let draft = store.submission(id)?;
         let status = draft["status"]
             .as_str()
             .filter(|s| s.bytes().all(|b| b.is_ascii_alphabetic()))
             .context("Invalid Store submission status.")?;
-        println!(
-            "Pending Store submission {}: {status}. Last published: {}.",
-            pending.id, published.id
-        );
+        println!("Pending Store submission {}: {status}. Last published: {}.", id, published.id);
         if status == "PendingCommit" {
             let previous = store.submission(&published.id)?;
             match verify_unchanged_draft(&previous, &draft) {
@@ -95,17 +107,17 @@ pub fn run() -> Result<()> {
                 Err(error) => println!("Cannot resume this draft: {error}"),
             }
         }
-        ensure!(
-            !submit,
-            "Finish the existing Store submission before uploading a new package."
-        );
     }
-    if submit {
-        store.submit(&package, version.context("No verified Store package.")?, &published.id)
-    } else {
-        println!("Authenticated to Microsoft Store product {PRODUCT_ID} and verified its identity.");
-        Ok(())
-    }
+    println!("Authenticated to Microsoft Store product {PRODUCT_ID} and verified its identity.");
+    Ok(())
+}
+
+fn verify_resume_target(pending: Option<&str>, expected: Option<&str>) -> Result<()> {
+    ensure!(
+        pending == expected,
+        "The pending Store submission does not match the requested draft. Run check-store before retrying."
+    );
+    Ok(())
 }
 
 fn setting(name: &str) -> Result<String> {
@@ -351,9 +363,16 @@ impl Store {
         Ok(submission)
     }
 
-    fn submit(&self, package: &Path, version: MsixVersion, published_id: &str) -> Result<()> {
+    fn submit(
+        &self,
+        package: &Path,
+        version: MsixVersion,
+        published_id: &str,
+        resume: Option<&str>,
+    ) -> Result<()> {
         let submissions = format!("{}/submissions", self.product_url);
-        let published = PublishedSubmission::deserialize(&self.submission(published_id)?)
+        let previous = self.submission(published_id)?;
+        let published = PublishedSubmission::deserialize(&previous)
             .map_err(|_| anyhow::anyhow!("Invalid published Store submission."))?;
         let mut latest = None;
         for package in published.application_packages {
@@ -367,17 +386,23 @@ impl Store {
         let bundle = package.with_extension("zip");
         let upload_name = format!("giligili-windows-{ARCHITECTURE}-{version}.msix");
         archive_package(package, &bundle, &upload_name)?;
-        let mut draft: Value = receive_json(
-            self.empty_post(&submissions).timeout(Duration::from_secs(180)),
-            "Creating a Store submission",
-        )?;
+        let mut draft: Value = if let Some(id) = resume {
+            let draft = self.submission(id)?;
+            verify_unchanged_draft(&previous, &draft)?;
+            draft
+        } else {
+            receive_json(
+                self.empty_post(&submissions).timeout(Duration::from_secs(180)),
+                "Creating a Store submission",
+            )?
+        };
         let id = draft
             .get("id")
             .and_then(Value::as_str)
             .context("Missing draft submission ID.")?
             .to_owned();
         ensure_submission_id(&id)?;
-        println!("Created Microsoft Store submission {id}.");
+        println!("Preparing Microsoft Store submission {id}.");
         let draft_url = format!("{submissions}/{id}");
         let upload_url = upload_url(&draft)?;
         update_packages(&mut draft, version, &upload_name)?;
@@ -430,7 +455,10 @@ fn verify_unchanged_draft(published: &Value, draft: &Value) -> Result<()> {
     let published = published.as_object().context("Invalid published submission.")?;
     let draft = draft.as_object().context("Invalid draft.")?;
     for key in published.keys().chain(draft.keys()) {
-        if matches!(key.as_str(), "id" | "status" | "statusDetails" | "fileUploadUrl") {
+        if matches!(
+            key.as_str(),
+            "id" | "status" | "statusDetails" | "fileUploadUrl" | "friendlyName"
+        ) {
             continue;
         }
         if published.get(key) != draft.get(key) {
@@ -526,10 +554,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resume_requires_an_exact_pending_submission_id() {
+        assert!(verify_resume_target(None, None).is_ok());
+        assert!(verify_resume_target(Some("123"), Some("123")).is_ok());
+        assert!(verify_resume_target(Some("123"), None).is_err());
+        assert!(verify_resume_target(None, Some("123")).is_err());
+        assert!(verify_resume_target(Some("123"), Some("124")).is_err());
+    }
+
+    #[test]
     fn store_draft_must_match_the_published_content() -> Result<()> {
         let published = json!({"id":"1","status":"Published","listings":{},"applicationPackages":[]});
         let mut draft = published.clone();
         draft["id"] = json!("2");
+        draft["friendlyName"] = json!("Submission 2");
         draft["status"] = json!("PendingCommit");
         draft["fileUploadUrl"] = json!("https://example.blob.core.windows.net/upload");
         verify_unchanged_draft(&published, &draft)?;

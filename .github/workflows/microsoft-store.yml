@@ -16,6 +16,9 @@ on:
       source_build_run_attempt:
         description: Expected attempt number of the source build
         type: string
+      resume_submission_id:
+        description: Resume this unchanged pending draft instead of creating a submission
+        type: string
 
 permissions:
   actions: read
@@ -48,6 +51,7 @@ jobs:
           STORE_OPERATION: ${{ inputs.operation }}
           STORE_SOURCE_BUILD_RUN_ID: ${{ inputs.source_build_run_id }}
           STORE_SOURCE_BUILD_RUN_ATTEMPT: ${{ inputs.source_build_run_attempt }}
+          STORE_RESUME_SUBMISSION_ID: ${{ inputs.resume_submission_id }}
           AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
           AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
           AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
