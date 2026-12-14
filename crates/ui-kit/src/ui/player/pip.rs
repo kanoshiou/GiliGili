@@ -499,7 +499,7 @@ impl<T: PipSource> MiniPlayer<T> {
             .or_else(|| window.display(cx))
             .or_else(|| cx.primary_display())
             .ok_or("找不到显示器。")?;
-        let overlay = wayland && pinned;
+        let overlay = wayland && pinned && Self::can_pin(cx);
         let area = if wayland {
             let scale = window.scale_factor();
             Bounds::new(
@@ -558,8 +558,6 @@ impl<T: PipSource> MiniPlayer<T> {
                 window_decorations: Some(WindowDecorations::Client),
                 ..options
             }
-        } else if wayland {
-            WindowOptions { kind: gpui_kit::WindowKind::Floating, ..options }
         } else {
             options
         };
@@ -682,14 +680,21 @@ impl<T: PipSource> MiniPlayer<T> {
         cx.global_mut::<PipWindowState>().placement = Some(placement);
     }
 
-    fn hide_parent(window: &mut Window, cx: &App) {
-        if is_wayland(cx) {
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        hide_after_transition(window, cx);
+    fn can_pin(_cx: &App) -> bool {
         #[cfg(target_os = "linux")]
-        window.minimize_window();
+        if is_wayland(_cx) {
+            return platform::desktop::WaylandCapabilities::get(_cx).layer_shell_on_demand;
+        }
+        true
+    }
+
+    fn hide_parent(window: &mut Window, _cx: &App) {
+        #[cfg(target_os = "macos")]
+        hide_after_transition(window, _cx);
+        #[cfg(target_os = "linux")]
+        if !is_wayland(_cx) || platform::desktop::WaylandCapabilities::get(_cx).activation {
+            window.minimize_window();
+        }
         #[cfg(windows)]
         platform::desktop::minimize_without_activation(window);
     }

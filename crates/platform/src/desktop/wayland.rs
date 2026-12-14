@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use gpui_kit::Window;
+use gpui_kit::{App, Global, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
@@ -12,6 +12,51 @@ use wayland_client::{
     },
 };
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+
+#[derive(Clone, Copy, Default)]
+pub struct WaylandCapabilities {
+    pub activation: bool,
+    pub layer_shell_on_demand: bool,
+}
+
+impl Global for WaylandCapabilities {}
+
+impl WaylandCapabilities {
+    pub fn get(cx: &App) -> Self {
+        cx.try_global::<Self>().copied().unwrap_or_default()
+    }
+
+    fn detect() -> Result<Self, Box<dyn Error>> {
+        let connection = Connection::connect_to_env()?;
+        let (globals, _queue) = registry_queue_init::<Activation>(&connection)?;
+        let capabilities = globals.contents().with_list(|list| {
+            let supports = |name: &str, version| {
+                list.iter()
+                    .any(|global| global.interface == name && global.version >= version)
+            };
+            Self {
+                activation: supports(XdgActivationV1::interface().name, 1),
+                layer_shell_on_demand: supports("zwlr_layer_shell_v1", 4),
+            }
+        });
+        globals.destroy();
+        Ok(capabilities)
+    }
+
+    pub(super) fn init(cx: &mut App) {
+        if cx.compositor_name() != "Wayland" {
+            return;
+        }
+        let detection = cx
+            .background_executor()
+            .spawn(async { Self::detect().map_err(|error| error.to_string()) });
+        cx.spawn(async move |cx| match detection.await {
+            Ok(capabilities) => cx.update(|cx| cx.set_global(capabilities)),
+            Err(error) => eprintln!("无法检测 Wayland 窗口协议：{error}"),
+        })
+        .detach();
+    }
+}
 
 struct Activation;
 

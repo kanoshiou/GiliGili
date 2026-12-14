@@ -162,12 +162,14 @@ impl<T: PipSource> MiniPlayer<T> {
                 ));
             }
         }
-        right = right
-            .child(if self.locked {
+        if self.locked {
+            right = right.child(
                 Self::control(cx, "pip-unlock", "arrow-up", "解锁", false)
                     .icon(IconName::Lock)
-                    .on_click(cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)))
-            } else {
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx))),
+            );
+        } else if Self::can_pin(cx) {
+            right = right.child(
                 Self::control(
                     cx,
                     "pin-pip",
@@ -176,12 +178,13 @@ impl<T: PipSource> MiniPlayer<T> {
                     !self.pinned,
                 )
                 .icon(IconName::Pin)
-                .on_click(cx.listener(|view, _, window, cx| view.toggle_pin(window, cx)))
-            })
-            .child(
-                Self::control(cx, "return-from-pip", "external-link", "返回主窗口", false)
-                    .on_click(cx.listener(|view, _, window, cx| view.exit(PipExit::Return, window, cx))),
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_pin(window, cx))),
             );
+        }
+        right = right.child(
+            Self::control(cx, "return-from-pip", "external-link", "返回主窗口", false)
+                .on_click(cx.listener(|view, _, window, cx| view.exit(PipExit::Return, window, cx))),
+        );
 
         let close = capsule().absolute().top(CONTROL_INSET).left(CONTROL_INSET).child(
             Self::control(cx, "close-pip", "xmark", "关闭画中画", false)

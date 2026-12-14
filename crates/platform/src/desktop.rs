@@ -10,6 +10,8 @@ mod tray;
 pub mod video;
 #[cfg(target_os = "linux")]
 mod wayland;
+#[cfg(target_os = "linux")]
+pub use wayland::WaylandCapabilities;
 
 use std::{collections::HashMap, time::Duration};
 
@@ -173,6 +175,8 @@ impl<T: DesktopView> Desktop<T> {
         prefs: WindowPrefs,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
+        #[cfg(target_os = "linux")]
+        WaylandCapabilities::init(cx);
         cx.set_global(Self {
             prefs,
             placement: Placement::load(),
