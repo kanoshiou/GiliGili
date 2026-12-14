@@ -139,14 +139,9 @@ fn status_reserve(scale: f32) -> f32 {
     RoomStatus::badge_width(scale) + STATUS_GAP * scale
 }
 
-pub(super) fn title_span(
-    custom_titlebar: bool,
-    center: f32,
-    left: f32,
-    right: f32,
-) -> Option<(f32, f32)> {
+pub(super) fn title_span(center: f32, left: f32, right: f32) -> Option<(f32, f32)> {
     let half = (center - left).min(right - center);
-    (custom_titlebar && half > 0.).then_some((center - half, 2. * half))
+    (half > 0.).then_some((center - half, 2. * half))
 }
 
 fn title_is_truncated(shaped_width: Pixels, available_width: Pixels) -> bool {
@@ -249,20 +244,22 @@ mod tests {
     }
 
     #[test]
-    fn centered_between_asymmetric_native_controls() {
-        for (viewport, start, end) in [(800., 80., 0.), (800., 12., 102.), (365., 80., 0.)] {
+    fn toolbar_title_is_centered_with_or_without_window_controls() {
+        for (viewport, start, end) in
+            [(800., 0., 0.), (800., 80., 0.), (800., 12., 102.), (365., 80., 0.)]
+        {
             let center = viewport / 2. - start;
-            let (x, w) = title_span(true, center, 80., viewport - start - end - 80.).unwrap();
+            let (x, w) = title_span(center, 80., viewport - start - end - 80.).unwrap();
             assert_eq!(start + x + w / 2., viewport / 2.);
             assert!(w > 0. && x >= 80. && start + x + w <= viewport - end - 80.);
         }
     }
 
     #[test]
-    fn title_stays_in_the_page_without_custom_chrome_or_room_to_draw() {
-        assert_eq!(title_span(false, 100., 50., 150.), None);
-        assert_eq!(title_span(true, 30., 35., 45.), None);
-        assert!(title_span(true, 100., 50., 150.).is_some());
+    fn title_stays_in_the_page_without_room_to_draw() {
+        assert_eq!(title_span(100., 50., 100.), None);
+        assert_eq!(title_span(30., 35., 45.), None);
+        assert!(title_span(100., 50., 150.).is_some());
     }
 
     #[test]

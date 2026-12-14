@@ -85,7 +85,7 @@ fn composer_title_span(scale: f32, window: &Window, cx: &App) -> Option<(f32, f3
         GLOBAL_ACTIONS_WIDTH,
         scale,
     );
-    theater::title_span(true, viewport / 2. - start, left, right)
+    theater::title_span(viewport / 2. - start, left, right)
         .filter(|&(_, width)| width >= COMPOSER_TITLE_MIN_WIDTH * scale)
 }
 
@@ -745,7 +745,7 @@ impl TitleBarSpec {
                         )
                 }),
             TitleBarCenter::Article(title) => {
-                let span = theater::title_span(true, window_center, center_left, center_right)
+                let span = theater::title_span(window_center, center_left, center_right)
                     .unwrap_or((center_left, (center_right - center_left).max(0.)));
                 let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
                 Some(theater::title(
@@ -758,32 +758,30 @@ impl TitleBarSpec {
                     window,
                 ))
             }
-            TitleBarCenter::PlaybackTitle(title) => theater::title_span(
-                titlebar,
-                window_center,
-                center_left,
-                center_right,
-            )
-            .and_then(|span| {
-                let title = match title {
-                    PlaybackTitle::Video(title) => (title, None),
-                    PlaybackTitle::Live(title, status) if theater::live_title_fits(span.1, scale) => {
-                        (title, status)
-                    }
-                    PlaybackTitle::Live(..) => return None,
-                };
-                let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
-                title_placement = PlaybackTitlePlacement::TitleBar;
-                Some(theater::title(
-                    title,
-                    span,
-                    scale,
-                    palette,
-                    titlebar_controls,
-                    font_family.to_owned().into(),
-                    window,
-                ))
-            }),
+            TitleBarCenter::PlaybackTitle(title) => {
+                theater::title_span(window_center, center_left, center_right).and_then(|span| {
+                    let title = match title {
+                        PlaybackTitle::Video(title) => (title, None),
+                        PlaybackTitle::Live(title, status)
+                            if theater::live_title_fits(span.1, scale) =>
+                        {
+                            (title, status)
+                        }
+                        PlaybackTitle::Live(..) => return None,
+                    };
+                    let font_family = cx.global::<ui_kit::ui::theme::InterfaceFonts>().resolve(settings);
+                    title_placement = PlaybackTitlePlacement::TitleBar;
+                    Some(theater::title(
+                        title,
+                        span,
+                        scale,
+                        palette,
+                        titlebar_controls,
+                        font_family.to_owned().into(),
+                        window,
+                    ))
+                })
+            }
             TitleBarCenter::SearchInput(search) | TitleBarCenter::TopicSearch(search) => {
                 let search = search(scale, palette, window, cx);
                 let available = 2. * (window_center - center_left).min(center_right - window_center);
