@@ -168,7 +168,7 @@ impl DetailView {
 
     pub(super) fn player_sidebar_viewport_width(&self, window: &Window) -> f32 {
         if self.is_player_fullscreen(window) {
-            f32::from(window.viewport_size().width)
+            f32::from(gpui_kit::component::window_content_size(window).width)
         } else {
             self.content_width
         }
@@ -190,7 +190,7 @@ impl DetailView {
             cx,
         );
         let viewport = match mode {
-            ExpandedPlayerMode::Fullscreen => window.viewport_size(),
+            ExpandedPlayerMode::Fullscreen => gpui_kit::component::window_content_size(window),
             ExpandedPlayerMode::Theater => {
                 gpui_kit::size(px(self.player_sidebar_viewport_width(window)), px(self.content_height))
             }
@@ -395,7 +395,7 @@ impl DetailView {
                 .mb_2()
                 .w_full()
                 .max_w(px(520.))
-                .max_h(window.viewport_size().height * 0.55)
+                .max_h(gpui_kit::component::window_content_size(window).height * 0.55)
                 .overflow_y_scroll()
                 .block_mouse_except_scroll()
                 .children((feedback.is_some() || relation.is_some()).then(|| {

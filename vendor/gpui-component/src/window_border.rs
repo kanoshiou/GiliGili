@@ -114,6 +114,10 @@ pub fn window_paddings(window: &Window) -> Edges<Pixels> {
     }
 }
 
+pub fn window_content_size(window: &Window) -> Size<Pixels> {
+    frame_bounds(window.viewport_size(), window_content_insets(window)).size
+}
+
 /// Per-side inset from the window bounds to the visible frame's content area.
 ///
 /// This is [`window_paddings`] plus the frame's own border, which the window

@@ -2069,7 +2069,6 @@ impl Render for MainView {
             _ => ui::FeedCoverFrame::Other,
         };
         ui::begin_feed_cover_frame(window, feed_cover_frame, cx);
-        let viewport = f32::from(window.viewport_size().width);
         let (player_fullscreen, theater_view) = match self.history.current() {
             Route::Detail { view, .. } => {
                 let detail = view.read(cx);
@@ -2090,21 +2089,16 @@ impl Render for MainView {
         let theater = theater_view.is_some();
         self.set_theater_view(theater_view, window, cx);
         self.cancel_unavailable_history_swipe(window, cx);
+        let scale = self.settings.scale();
+        let [viewport, mut height] =
+            navigation::chrome::workspace_size(window, scale, player_fullscreen);
         let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
         let sidebar_width = sidebar.as_ref().map(|layout| layout.width);
         let width = viewport - sidebar_width.unwrap_or(0.);
-        let scale = self.settings.scale();
-        let chrome = if player_fullscreen {
-            0.
-        } else {
-            navigation::chrome::TOP_HEIGHT
-                + if sidebar.is_none() && !theater {
-                    navigation::chrome::BOTTOM_HEIGHT
-                } else {
-                    0.
-                }
-        };
-        let height = (f32::from(window.viewport_size().height) - chrome * scale).max(1.);
+        let bottom_navigation = !player_fullscreen && !theater && sidebar.is_none();
+        if bottom_navigation {
+            height = (height - navigation::chrome::BOTTOM_HEIGHT * scale).max(1.);
+        }
         let mini_player = self.mini_player([width, height], window, cx);
         let preview = self
             .current_settings_visit()
@@ -2117,8 +2111,13 @@ impl Render for MainView {
         let palette = preview.unwrap_or_else(|| self.palette(window));
         let (palette, background) = if let Some((image, adjustments)) = wallpaper {
             let playback = matches!(self.history.current(), Route::Detail { .. } | Route::Live { .. });
-            let (palette, layer) =
-                ui::wallpaper::layer(image, adjustments, palette, playback, window.viewport_size());
+            let (palette, layer) = ui::wallpaper::layer(
+                image,
+                adjustments,
+                palette,
+                playback,
+                gpui_kit::component::window_content_size(window),
+            );
             (palette, Some(layer))
         } else {
             (palette, None)
@@ -2244,9 +2243,7 @@ impl Render for MainView {
         };
         let active = self.history.destination();
         let hide_chrome = self.current_page().is_some_and(|state| state.chrome_hidden.get());
-        let bar = (!player_fullscreen
-            && !theater
-            && sidebar.is_none()
+        let bar = (bottom_navigation
             && (!hide_chrome
                 || !self.settings.hide_bottom_on_scroll
                 || self.bottom_navigation_focus.contains_focused(window, cx)))

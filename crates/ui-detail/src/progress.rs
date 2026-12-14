@@ -396,7 +396,7 @@ impl DetailView {
         let style = self.options.progress_style;
         let meter = !visible && style != ProgressStyle::Hidden && sample.duration > 0.;
         let width = if self.is_player_fullscreen(window) {
-            f32::from(window.viewport_size().width)
+            f32::from(gpui_kit::component::window_content_size(window).width)
         } else {
             self.controls.read(cx).width
         };

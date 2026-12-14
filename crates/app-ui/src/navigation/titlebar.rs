@@ -78,7 +78,7 @@ fn composer_title_span(scale: f32, window: &Window, cx: &App) -> Option<(f32, f3
         return None;
     }
     let (start, end) = titlebar_insets(window, cx);
-    let viewport = f32::from(window.viewport_size().width);
+    let viewport = f32::from(gpui_kit::component::window_content_size(window).width);
     let (left, right) = toolbar_center_bounds(
         viewport - start - end,
         HISTORY_BUTTONS_WIDTH,
@@ -677,7 +677,7 @@ impl TitleBarSpec {
         let requested_scale = settings.scale();
         let title_search = center.is_search();
         let titlebar_controls = titlebar && cfg!(target_os = "windows");
-        let viewport = f32::from(window.viewport_size().width);
+        let viewport = f32::from(gpui_kit::component::window_content_size(window).width);
         let (start, end) = if titlebar {
             titlebar_insets(window, cx)
         } else {

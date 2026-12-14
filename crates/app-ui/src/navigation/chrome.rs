@@ -215,7 +215,7 @@ impl MainView {
     ) {
         if self.sidebar.finish_drag(
             event,
-            f32::from(window.viewport_size().width),
+            f32::from(gpui_kit::component::window_content_size(window).width),
             self.settings.scale(),
             !cx.reduce_motion(),
         ) {
@@ -673,4 +673,64 @@ fn bottom_marker(scale: f32, palette: Palette) -> Div {
         .ml(px(-12. * scale))
         .w(px(24. * scale))
         .h(px(2. * scale))
+}
+
+pub(crate) fn workspace_size(window: &Window, scale: f32, player_fullscreen: bool) -> [f32; 2] {
+    let size = gpui_kit::component::window_content_size(window);
+    let toolbar = if player_fullscreen { 0. } else { TOP_HEIGHT * scale };
+    [f32::from(size.width), (f32::from(size.height) - toolbar).max(1.)]
+}
+
+#[test]
+fn theater_controls_fit_inside_the_window_frame() {
+    use gpui_kit::{Decorations, TestAppContext, TestDispatcher, Tiling, component::Root};
+
+    struct Theater;
+
+    impl Render for Theater {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let [width, height] = workspace_size(window, 1.25, false);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().h(px(TOP_HEIGHT * 1.25)).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .debug_selector(|| "available".into())
+                        .child(
+                            ui::player::stage(height, false).w(px(width)).child(
+                                ui::player::strip(ui::player::VOD_STRIP, false)
+                                    .absolute()
+                                    .bottom_0()
+                                    .debug_selector(|| "controls".into()),
+                            ),
+                        ),
+                )
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    app.update(gpui_kit::init);
+    let (_, cx) = app.add_window_view(|window, cx| Root::new(cx.new(|_| Theater), window, cx));
+    let handle = cx.update(|window, _| window.window_handle());
+    for decorations in [
+        Decorations::Client { tiling: Tiling::default() },
+        Decorations::Client {
+            tiling: Tiling { top: true, left: true, ..Default::default() },
+        },
+        Decorations::Client { tiling: Tiling::tiled() },
+        Decorations::Server,
+    ] {
+        cx.simulate_window_decorations_change(handle, decorations);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let available = cx.debug_bounds("available").unwrap();
+        let controls = cx.debug_bounds("controls").unwrap();
+        assert_eq!(controls.bottom(), available.bottom(), "{decorations:?}");
+        assert_eq!(controls.right(), available.right(), "{decorations:?}");
+    }
 }

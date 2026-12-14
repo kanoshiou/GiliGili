@@ -108,7 +108,7 @@ impl Render for LiveView {
             .flex_1()
             .min_h_0();
         if expanded {
-            let viewport = window.viewport_size();
+            let viewport = gpui_kit::component::window_content_size(window);
             let available = if fullscreen {
                 [f32::from(viewport.width), f32::from(viewport.height)]
             } else {
