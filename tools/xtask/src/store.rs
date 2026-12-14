@@ -78,8 +78,23 @@ pub fn run() -> Result<()> {
             && template.get("Publisher") == Some(&app.publisher_name),
         "The Store product does not match the published GiliGili package."
     );
-    if app.pending_application_submission.is_some() {
-        println!("GiliGili has a pending Store submission.");
+    if let Some(pending) = app.pending_application_submission {
+        let draft = store.submission(&pending.id)?;
+        let status = draft["status"]
+            .as_str()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_alphabetic()))
+            .context("Invalid Store submission status.")?;
+        println!(
+            "Pending Store submission {}: {status}. Last published: {}.",
+            pending.id, published.id
+        );
+        if status == "PendingCommit" {
+            let previous = store.submission(&published.id)?;
+            match verify_unchanged_draft(&previous, &draft) {
+                Ok(()) => println!("The draft matches the published submission."),
+                Err(error) => println!("Cannot resume this draft: {error}"),
+            }
+        }
         ensure!(
             !submit,
             "Finish the existing Store submission before uploading a new package."
@@ -249,7 +264,7 @@ struct Product {
     id: String,
     package_identity_name: String,
     publisher_name: String,
-    pending_application_submission: Option<Value>,
+    pending_application_submission: Option<Submission>,
     last_published_application_submission: Option<Submission>,
 }
 
@@ -326,13 +341,20 @@ impl Store {
         self.request(Method::POST, url).header(CONTENT_LENGTH, "0")
     }
 
-    fn submit(&self, package: &Path, version: MsixVersion, published_id: &str) -> Result<()> {
-        ensure_submission_id(published_id)?;
-        let submissions = format!("{}/submissions", self.product_url);
-        let published: PublishedSubmission = receive_json(
-            self.request(Method::GET, &format!("{submissions}/{published_id}")),
-            "Reading the published submission",
+    fn submission(&self, id: &str) -> Result<Value> {
+        ensure_submission_id(id)?;
+        let submission: Value = receive_json(
+            self.request(Method::GET, &format!("{}/submissions/{id}", self.product_url)),
+            "Reading a Store submission",
         )?;
+        ensure!(submission["id"] == id, "Unexpected Store submission ID.");
+        Ok(submission)
+    }
+
+    fn submit(&self, package: &Path, version: MsixVersion, published_id: &str) -> Result<()> {
+        let submissions = format!("{}/submissions", self.product_url);
+        let published = PublishedSubmission::deserialize(&self.submission(published_id)?)
+            .map_err(|_| anyhow::anyhow!("Invalid published Store submission."))?;
         let mut latest = None;
         for package in published.application_packages {
             latest = latest.max(package.x64_version()?);
@@ -345,8 +367,10 @@ impl Store {
         let bundle = package.with_extension("zip");
         let upload_name = format!("giligili-windows-{ARCHITECTURE}-{version}.msix");
         archive_package(package, &bundle, &upload_name)?;
-        let mut draft: Value =
-            receive_json(self.empty_post(&submissions), "Creating a Store submission")?;
+        let mut draft: Value = receive_json(
+            self.empty_post(&submissions).timeout(Duration::from_secs(180)),
+            "Creating a Store submission",
+        )?;
         let id = draft
             .get("id")
             .and_then(Value::as_str)
@@ -398,6 +422,23 @@ impl Store {
         println!("Microsoft Store accepted submission {id}. Status: {}.", commit.status);
         Ok(())
     }
+}
+
+fn verify_unchanged_draft(published: &Value, draft: &Value) -> Result<()> {
+    ensure!(draft["status"] == "PendingCommit", "The submission is not a draft.");
+    upload_url(draft)?;
+    let published = published.as_object().context("Invalid published submission.")?;
+    let draft = draft.as_object().context("Invalid draft.")?;
+    for key in published.keys().chain(draft.keys()) {
+        if matches!(key.as_str(), "id" | "status" | "statusDetails" | "fileUploadUrl") {
+            continue;
+        }
+        if published.get(key) != draft.get(key) {
+            ensure!(key.bytes().all(|b| b.is_ascii_alphabetic()), "Unexpected Store field.");
+            bail!("Draft differs from the published submission in {key}.");
+        }
+    }
+    Ok(())
 }
 
 fn update_packages(draft: &mut Value, version: MsixVersion, upload_name: &str) -> Result<()> {
@@ -483,6 +524,27 @@ fn send(request: RequestBuilder, operation: &str) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_draft_must_match_the_published_content() -> Result<()> {
+        let published = json!({"id":"1","status":"Published","listings":{},"applicationPackages":[]});
+        let mut draft = published.clone();
+        draft["id"] = json!("2");
+        draft["status"] = json!("PendingCommit");
+        draft["fileUploadUrl"] = json!("https://example.blob.core.windows.net/upload");
+        verify_unchanged_draft(&published, &draft)?;
+        for (key, value) in [
+            ("listings", json!({"en-us":{}})),
+            ("status", json!("Certification")),
+            ("applicationPackages", json!([{}])),
+            ("pricing", json!({})),
+        ] {
+            let mut changed = draft.clone();
+            changed[key] = value;
+            assert!(verify_unchanged_draft(&published, &changed).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn empty_store_post_sends_zero_content_length() -> Result<()> {
