@@ -11,11 +11,12 @@ use gpui::Subscription;
 use gpui::{
     AnyElement, App, Background, ClickEvent, Context, Corners, Decorations, DefiniteLength, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce, Rgba,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions, Window,
+    Role, StatefulInteractiveElement as _, StyleRefinement, Styled, TitlebarOptions, Window,
     WindowButton, WindowButtonLayout, WindowControlArea, WindowOptions, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::TestSupportExt as _;
+use rust_i18n::t;
 use smallvec::SmallVec;
 
 pub const TITLE_BAR_HEIGHT: Pixels = px(34.);
@@ -212,13 +213,16 @@ impl ControlIcon {
         }
     }
 
-    fn label(&self) -> &'static str {
+    /// The name assistive technology reads for the button, which has only an
+    /// icon.
+    fn label(&self) -> String {
         match self {
-            Self::Minimize => "Minimize",
-            Self::Restore => "Restore",
-            Self::Maximize => "Maximize",
-            Self::Close { .. } => "Close window",
+            Self::Minimize => t!("TitleBar.minimize"),
+            Self::Restore => t!("TitleBar.restore"),
+            Self::Maximize => t!("TitleBar.maximize"),
+            Self::Close { .. } => t!("TitleBar.close"),
         }
+        .to_string()
     }
 
     fn icon(&self) -> IconName {
@@ -294,7 +298,8 @@ impl RenderOnce for WindowControl {
             ControlIcon::Maximize | ControlIcon::Restore => !controls.maximize,
             ControlIcon::Close { .. } => false,
         };
-        let label = if disabled { "当前窗口管理器不支持此操作" } else { icon.label() };
+        let label = gpui::SharedString::from(icon.label());
+        let tooltip = if disabled { "当前窗口管理器不支持此操作".into() } else { label.clone() };
         let clicked = icon.clone();
         let on_close_window = match &icon {
             ControlIcon::Close { on_close_window } => on_close_window.clone(),
@@ -304,7 +309,9 @@ impl RenderOnce for WindowControl {
         div()
             .id(icon.id())
             .test_support()
-            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+            .role(Role::Button)
+            .aria_label(label)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .flex()
             .w(TITLE_BAR_HEIGHT)
             .h_full()
@@ -314,7 +321,6 @@ impl RenderOnce for WindowControl {
             .items_center()
             .rounded_tl(self.corner_radii.top_left)
             .rounded_tr(self.corner_radii.top_right)
-            .text_color(cx.theme().foreground)
             .when(disabled, |this| this.opacity(0.4))
             .when(!disabled, |this| {
                 this.hover(|style| style.bg(hover_bg).text_color(hover_fg))
@@ -563,6 +569,9 @@ impl RenderOnce for TitleBar {
                     cx.theme().title_bar,
                     cx.theme().background,
                 ))
+                // The window controls inherit this, so a `text_color` given to
+                // the bar reaches their icons too.
+                .text_color(cx.theme().foreground)
                 .refine_style(&self.style)
                 .when(is_linux && window_controls.maximize, |this| {
                     this.on_double_click(|_, window, _| window.zoom_window())
@@ -862,6 +871,53 @@ mod tests {
         assert!(has_window_controls(&mut shown));
         let mut hidden = open_bar(false, None, cx);
         assert!(!has_window_controls(&mut hidden));
+    }
+
+    #[cfg(feature = "test-support")]
+    #[cfg(not(any(target_os = "macos", target_family = "wasm")))]
+    #[gpui::test]
+    fn window_controls_are_named_buttons(cx: &mut TestAppContext) {
+        use gpui::{ElementId, Role};
+
+        let mut cx = open_bar(true, None, cx);
+        // The bar draws its own controls only for client-side decorations;
+        // the test window reports server-side ones by default.
+        #[cfg(target_os = "linux")]
+        {
+            let window_handle = cx.update(|window, _| window.window_handle());
+            cx.simulate_window_decorations_change(
+                window_handle,
+                Decorations::Client {
+                    tiling: gpui::Tiling::default(),
+                },
+            );
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        cx.update(|window, _| {
+            let controls = [
+                ("minimize", "Minimize"),
+                ("maximize", "Maximize"),
+                ("restore", "Restore"),
+                ("close", "Close"),
+            ]
+            .into_iter()
+            .filter_map(|(id, name)| {
+                gpui_base::test_support::find(window, &[], &ElementId::from(id))
+                    .map(|control| (id, name, control))
+            })
+            .collect::<Vec<_>>();
+            assert!(
+                controls.iter().any(|(id, _, _)| *id == "close"),
+                "the close button is drawn"
+            );
+            for (id, name, control) in controls {
+                assert_eq!(control.role(), Some(Role::Button), "{id}");
+                assert_eq!(control.label(), Some(name), "{id}");
+            }
+        });
     }
 
     #[gpui::test]

@@ -7,7 +7,7 @@ documentation = "https://docs.rs/gpui-component"
 homepage = "https://gpui-kit.com"
 repository = "https://github.com/longbridge/gpui-kit"
 readme = false
-version = "0.13.0"
+version = "1.0.0"
 publish = true
 edition = "2024"
 
@@ -121,7 +121,7 @@ tree-sitter-sql = ["tree-sitter", "dep:tree-sitter-sequel"]
 tree-sitter-svelte = ["tree-sitter", "dep:tree-sitter-svelte-next"]
 tree-sitter-swift = ["tree-sitter", "dep:tree-sitter-swift"]
 tree-sitter-toml = ["tree-sitter", "dep:tree-sitter-toml-ng"]
-tree-sitter-tsx = ["tree-sitter", "dep:tree-sitter-typescript"]
+tree-sitter-tsx = ["tree-sitter", "dep:tree-sitter-typescript", "dep:tree-sitter-javascript"]
 tree-sitter-typescript = ["tree-sitter", "dep:tree-sitter-typescript"]
 tree-sitter-yaml = ["tree-sitter", "dep:tree-sitter-yaml"]
 tree-sitter-zig = ["tree-sitter", "dep:tree-sitter-zig"]
@@ -134,11 +134,11 @@ similar = { version = "2.7", features = ["unicode"] }
 regex = "1"
 anyhow = { version = "1" }
 gpui = { version = "=0.3.0", optional = true }
-gpui-fast = { package = "gpui-fast", version = "0.1.22", optional = true, features = ["windows-manifest-provided-by-host"] }
-gpui_macros = { package = "gpui-macros", version = "0.3.0" }
-gpui-base = { version = "0.13.0", default-features = false, git = "https://github.com/longbridge/gpui-kit.git", rev = "a0b3f49ebe838fa9c02e2cddcbc77e690b1c2ff4" }
-gpui-component-macros = { version = "0.13.0", git = "https://github.com/longbridge/gpui-kit.git", rev = "a0b3f49ebe838fa9c02e2cddcbc77e690b1c2ff4" }
-gpui-kit-assets = { version = "0.13.0", default-features = false, git = "https://github.com/longbridge/gpui-kit.git", rev = "a0b3f49ebe838fa9c02e2cddcbc77e690b1c2ff4" }
+gpui-fast = { package = "gpui-fast", version = "0.1.23", optional = true }
+gpui_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
+gpui-base = { version = "1.0.0", default-features = false, git = "https://github.com/longbridge/gpui-kit.git", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f" }
+gpui-component-macros = { version = "1.0.0", git = "https://github.com/longbridge/gpui-kit.git", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f" }
+gpui-kit-assets = { version = "1.0.0", default-features = false, git = "https://github.com/longbridge/gpui-kit.git", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f" }
 notify = { version = "9.0.0" }
 ropey = { version = "=2.0.0-beta.1", features = ["metric_chars", "metric_lines_lf", "metric_utf16"] }
 rust-i18n = { version = "4.2.0" }
@@ -207,8 +207,8 @@ smol = { version = "2" }
 cpal = { version = "0.15.3", optional = true }
 tree-sitter-bash = { version = "0.23.3", optional = true }
 tree-sitter-c = { version = "0.24.1", optional = true }
-tree-sitter-c-sharp = { version = "0.23.1", optional = true }
-tree-sitter-cmake = { version = "0.7.1", optional = true }
+tree-sitter-c-sharp = { version = "0.23.5", optional = true }
+tree-sitter-cmake = { version = "0.7.4", optional = true }
 tree-sitter-cpp = { version = "0.23.4", optional = true }
 tree-sitter-lua = { version = "0.4.1", optional = true }
 tree-sitter-sequel = { version = "0.3.8", optional = true }
@@ -264,7 +264,9 @@ windows-future = { version = "0.3", optional = true }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support", "bench-support"] }
-gpui-fast = { package = "gpui-fast", version = "0.1.22", features = ["windows-manifest-provided-by-host", "test-support", "bench-support"] }
+gpui-fast = { package = "gpui-fast", version = "0.1.23", features = ["test-support", "bench-support"] }
+gpui-component = { path = ".", default-features = false, features = ["test-support"] }
+gpui-kit-assets = { version = "1.0.0", default-features = false, git = "https://github.com/longbridge/gpui-kit.git", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f", features = ["bundled"] }
 indoc = "2"
 
 # The theme font-probe tests borrow the platform's real text system. macOS

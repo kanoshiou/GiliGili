@@ -36,7 +36,19 @@ fn gpui_and_video_frames_share_one_pinned_revision() -> Result<()> {
             continue;
         }
         assert!(seen.insert(name), "Multiple copies of {name} in Cargo.lock");
-        assert_eq!(package["source"].as_str(), Some(source.as_str()), "{name}");
+        if let Some(path) = manifest["patch"]
+            .get(git)
+            .and_then(|patches| patches.get(name))
+            .and_then(|patch| patch.get("path"))
+            .and_then(|path| path.as_str())
+        {
+            let local = read(Path::new(path).join("Cargo.toml"))?;
+            assert!(package.get("source").is_none(), "{name} should use the local patch");
+            assert_eq!(local["package"]["name"], package["name"]);
+            assert_eq!(local["package"]["version"], package["version"], "{name}");
+        } else {
+            assert_eq!(package["source"].as_str(), Some(source.as_str()), "{name}");
+        }
     }
     assert!(seen.contains("gpui"));
     assert!(seen.contains(frame["package"].as_str().context("Missing shared frame package")?));
