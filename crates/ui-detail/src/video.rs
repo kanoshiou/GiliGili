@@ -682,11 +682,14 @@ impl DetailView {
                     while row.len() < total {
                         let mut more = toggle(total - row.len()).into_any_element();
                         let width = more.layout_as_root(available, window, cx).width;
-                        if origin.x + width <= bounds.right() || row.is_empty() {
-                            row.push((origin, more));
-                            break;
+                        if origin.x + width > bounds.right()
+                            && let Some((previous_origin, _)) = row.pop()
+                        {
+                            origin = previous_origin;
+                            continue;
                         }
-                        origin = row.pop().unwrap().0;
+                        row.push((origin, more));
+                        break;
                     }
                     for (origin, element) in &mut row {
                         element.prepaint_at(*origin, window, cx);
