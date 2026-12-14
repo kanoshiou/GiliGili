@@ -3,7 +3,7 @@ use gpui_kit::{
     AnyElement, App, IntoElement, SharedString, Window, component::searchable_list::SearchableListItem,
     div, prelude::*,
 };
-use media_core::playback::SuperResolution;
+use media_core::playback::{EnhancementState, SuperResolution};
 use ui_core::preferences::media::EnhancementPreset;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,19 +19,34 @@ impl EnhancementChoice {
         let fixed = |mode: SuperResolution| Self {
             preset: Some(EnhancementPreset::Fixed(mode)),
             name: mode.label(),
-            detail: mode.high_load().then_some("高负载"),
+            detail: match mode {
+                Apple => Some("macOS 26+"),
+                _ => mode.high_load().then_some("高负载"),
+            },
         };
-        let recommended = Self {
+        let detail = match automatic {
+            Some(Adaptive) | None if cfg!(target_os = "macos") => "按分辨率",
+            Some(mode) => mode.label(),
+            None => "按内容",
+        };
+        let auto = Self {
             preset: Some(EnhancementPreset::Automatic),
             name: "自动",
-            detail: Some(automatic.map_or("按内容选择", SuperResolution::label)),
+            detail: Some(detail),
         };
         let modes = if automatic == Some(Efficiency) {
             [Efficiency, Quality, Fsrcnnx, Eco, Text, Fsr]
         } else {
             [Fsrcnnx, Eco, Text, Efficiency, Quality, Fsr]
         };
-        [fixed(Off), recommended].into_iter().chain(modes.map(fixed))
+        [
+            fixed(Off),
+            auto,
+            #[cfg(target_os = "macos")]
+            fixed(Apple),
+        ]
+        .into_iter()
+        .chain(modes.map(fixed))
     }
 
     pub fn follow(name: &'static str, mode: SuperResolution) -> Self {
@@ -39,9 +54,7 @@ impl EnhancementChoice {
     }
 
     fn content(self, menu: bool) -> gpui_kit::Div {
-        let detail = self
-            .detail
-            .filter(|_| menu || !matches!(self.preset, Some(EnhancementPreset::Fixed(_))));
+        let detail = self.detail.filter(|_| menu || self.preset.is_none());
         div()
             .flex()
             .items_center()
@@ -81,6 +94,19 @@ impl SearchableListItem for EnhancementChoice {
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
         self.content(true)
+    }
+}
+
+pub fn enhancement_status(state: EnhancementState) -> Option<&'static str> {
+    use EnhancementState::*;
+    match state {
+        Off | Submitted => None,
+        Pending => Some("准备中"),
+        Direct => Some("原画直出"),
+        Bypassed => Some("放大倍率不足"),
+        Unavailable => Some("当前不可用"),
+        Failed => Some("加载失败，使用原画"),
+        Recovered => Some("已改用 FSRCNNX 8"),
     }
 }
 
@@ -133,16 +159,34 @@ mod tests {
             assert_eq!(follow.preset, None);
             assert_eq!(choices[1].preset, Some(EnhancementPreset::Automatic));
             assert_eq!(choices[1].detail, follow.detail);
-            assert_eq!(choices[2].preset, Some(EnhancementPreset::Fixed(mode)));
+            let first = choices.iter().find(|item| {
+                matches!(item.preset, Some(EnhancementPreset::Fixed(Efficiency | Fsrcnnx)))
+            });
+            assert_eq!(first.and_then(|item| item.preset), Some(EnhancementPreset::Fixed(mode)));
             for fixed in SuperResolution::ALL {
                 let mut items = choices
                     .iter()
                     .filter(|entry| entry.preset == Some(EnhancementPreset::Fixed(fixed)));
-                let hint = matches!(fixed, Fsrcnnx | Quality | Text).then_some("高负载");
+                let hint = match fixed {
+                    Apple => Some("macOS 26+"),
+                    Fsrcnnx | Quality | Text => Some("高负载"),
+                    _ => None,
+                };
                 assert_eq!(items.next().map(|item| item.detail), Some(hint));
                 assert!(items.next().is_none());
             }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn inherited_automatic_mode_is_distinct_from_a_temporary_override() {
+        let follow = EnhancementChoice::follow("跟随设置", SuperResolution::Adaptive);
+        let auto = EnhancementChoice::options(Some(SuperResolution::Adaptive))
+            .nth(1)
+            .unwrap();
+        assert_eq!(follow.title(), "跟随设置 · 自动");
+        assert_eq!(auto.title(), "自动 · 按分辨率");
     }
 
     #[test]

@@ -358,6 +358,7 @@ fn native_frames_resume_after_downsizing() {
             .unwrap();
     let mut video = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
     video.write_all(include_bytes!("bt709.mp4")).unwrap();
+    renderer.set_wake(Some(crate::playback::wake::Wake::new()));
     load(&mpv, video.path());
     for (size, direct) in [([640, 360], true), ([1280, 720], false), ([320, 180], true)] {
         let start = Instant::now();
@@ -377,6 +378,95 @@ fn native_frames_resume_after_downsizing() {
                 break;
             }
             assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    renderer.set_super_resolution(SuperResolution::Quality);
+    for pipeline in [Some(Pipeline::Anime4kX2M), Some(Pipeline::Anime4kX2S), None] {
+        let start = Instant::now();
+        loop {
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
+                renderer.frame(Some([640, 360]), 0, [1280, 720], true).unwrap()
+            {
+                assert!(frame.yuv().is_some());
+                assert_eq!(
+                    frame.size(),
+                    if pipeline.is_some() {
+                        [1280, 720]
+                    } else {
+                        [640, 360]
+                    }
+                );
+                assert_eq!(renderer.enhancement().pipeline, pipeline);
+                assert!(mpv.get_property::<String>("glsl-shaders").unwrap().is_empty());
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(1));
+        }
+        renderer.super_resolution.downgrade();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires bundled libmpv and Apple low-latency super resolution"]
+fn apple_scaling_preserves_paused_frame_and_colors_across_resizes() {
+    use media_core::playback::{SharedFrame, Target};
+    let mpv = player();
+    mpv.set_property("sub-visibility", false).unwrap();
+    mpv.set_property("secondary-sub-visibility", false).unwrap();
+    mpv.set_property("options/gpu-dumb-mode", "yes").unwrap();
+    let mut renderer = Renderer::new(
+        &mpv,
+        HardwareDecode::Auto,
+        SuperResolution::Adaptive,
+        Some(&Target::CoreVideo),
+    )
+    .unwrap();
+    let mut video = tempfile::Builder::new().suffix(".mp4").tempfile().unwrap();
+    video.write_all(include_bytes!("bt709.mp4")).unwrap();
+    renderer.set_wake(Some(crate::playback::wake::Wake::new()));
+    load(&mpv, video.path());
+    let mut original = None;
+    for (size, mirrored) in [
+        ([640, 360], false),
+        ([1280, 720], false),
+        ([640, 360], false),
+        ([1280, 720], true),
+    ] {
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(5), "{:?}", renderer.enhancement());
+            if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
+                renderer.frame(Some([640, 360]), 0, size, mirrored).unwrap()
+                && frame.size() == size
+            {
+                let yuv = frame.yuv().unwrap();
+                let mut pixels = frame.capture_within([64, 36]).unwrap().into_bgra();
+                if mirrored {
+                    image::imageops::flip_horizontal_in_place(&mut pixels);
+                }
+                if size == [640, 360] {
+                    assert_eq!(renderer.enhancement().state, EnhancementState::Direct);
+                    original = Some((yuv, pixels));
+                } else {
+                    assert_eq!(
+                        renderer.enhancement().pipeline,
+                        Some(Pipeline::Preset(SuperResolution::Apple))
+                    );
+                    let (source, reference) = original.as_ref().unwrap();
+                    assert_eq!((source.pts, source.generation), (yuv.pts, yuv.generation));
+                    assert_eq!(source.color.matrix, yuv.color.matrix);
+                    let error: f64 = pixels
+                        .pixels()
+                        .zip(reference.pixels())
+                        .map(|(a, b)| (0..3).map(|c| f64::from(a[c].abs_diff(b[c]))).sum::<f64>())
+                        .sum();
+                    assert!(error / (64. * 36. * 3.) < 12., "color error: {error}");
+                }
+                break;
+            }
             thread::sleep(Duration::from_millis(1));
         }
     }

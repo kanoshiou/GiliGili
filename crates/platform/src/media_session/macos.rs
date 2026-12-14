@@ -1,6 +1,7 @@
 use std::{
     future::pending,
     ptr::NonNull,
+    time::{Duration, Instant},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -21,7 +22,7 @@ use super::{Command, Playback, Snapshot, Source};
 pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
         let mut session = None;
-        let mut previous = None;
+        let mut previous: Option<(Snapshot, Instant)> = None;
         let mut artwork_url = None;
         let mut artwork = None;
         let mut load = None;
@@ -60,10 +61,15 @@ pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: 
             }
             if let Some(next) = next {
                 let session = session.get_or_insert_with(|| Session::new(source.clone()));
-                if artwork_changed || previous.as_ref().is_none_or(|old| changed(old, &next)) {
+                let now = Instant::now();
+                if artwork_changed
+                    || previous
+                        .as_ref()
+                        .is_none_or(|(old, at)| changed(old, &next, now.duration_since(*at)))
+                {
                     session.publish(&next, artwork.as_deref());
+                    previous = Some((next, now));
                 }
-                previous = Some(next);
             } else {
                 session = None;
                 previous = None;
@@ -72,18 +78,30 @@ pub(super) fn start(source: impl Source, changes: Receiver<()>, _: &Window, cx: 
     })
 }
 
-fn changed(old: &Snapshot, next: &Snapshot) -> bool {
+fn changed(old: &Snapshot, next: &Snapshot, elapsed: Duration) -> bool {
     old.id != next.id
         || old.metadata != next.metadata
         || old.playback != next.playback
         || old.duration != next.duration
         || old.live != next.live
-        || old.position.as_secs() != next.position.as_secs()
+        || old.controllable != next.controllable
         || old.seek_revision != next.seek_revision
         || old.speed != next.speed
         || old.can_seek() != next.can_seek()
         || old.can_previous != next.can_previous
         || old.can_next != next.can_next
+        || timeline_drifted(old, next, elapsed)
+}
+
+fn timeline_drifted(old: &Snapshot, next: &Snapshot, elapsed: Duration) -> bool {
+    if next.live || next.duration.is_none() {
+        return false;
+    }
+    if next.playback != Playback::Playing {
+        return old.position != next.position;
+    }
+    let expected = old.position.as_secs_f64() + elapsed.as_secs_f64() * old.speed;
+    (next.position.as_secs_f64() - expected).abs() >= 1.0
 }
 
 struct Binding {
@@ -240,11 +258,9 @@ fn make_artwork(bytes: &[u8]) -> Option<Retained<MPMediaItemArtwork>> {
 mod tests {
     use super::*;
     use crate::media_session::Metadata;
-    use std::time::Duration;
 
-    #[test]
-    fn now_playing_dictionary_omits_live_timeline_and_uses_confirmed_vod_position() {
-        let mut snapshot = Snapshot {
+    fn playing() -> Snapshot {
+        Snapshot {
             id: 1,
             metadata: Metadata {
                 title: "Test video".into(),
@@ -261,7 +277,27 @@ mod tests {
             can_next: true,
             live: false,
             speed: 1.5,
-        };
+        }
+    }
+
+    #[test]
+    fn system_clock_tracks_speed_and_reanchors_on_drift_and_seeks() {
+        let old = playing();
+        let elapsed = Duration::from_secs(2);
+        let mut next = old.clone();
+        next.position += Duration::from_secs(3);
+        assert!(!changed(&old, &next, elapsed));
+        assert!(changed(&old, &next, elapsed * 2));
+        next.seek_revision += 1;
+        assert!(changed(&old, &next, elapsed));
+        next.seek_revision = old.seek_revision;
+        next.playback = Playback::Paused;
+        assert!(changed(&old, &next, elapsed));
+    }
+
+    #[test]
+    fn now_playing_dictionary_omits_live_timeline_and_uses_confirmed_vod_position() {
+        let mut snapshot = playing();
         let number = |info: &NSMutableDictionary<NSString, AnyObject>, key: &NSString| {
             info.objectForKey(key)
                 .and_then(|value| value.downcast_ref::<NSNumber>().map(NSNumber::doubleValue))

@@ -33,7 +33,7 @@ type Render = unsafe extern "C" fn(*mut mpv_render_context, Sink, *mut c_void) -
 
 pub(super) struct VideoToolbox {
     render: Render,
-    feedback: Arc<ImportFeedback>,
+    pub(super) feedback: Arc<ImportFeedback>,
 }
 
 impl VideoToolbox {
@@ -41,7 +41,7 @@ impl VideoToolbox {
         let library = libmpv2_sys::library()?;
         let render = unsafe {
             *library
-                .get::<Render>(c"mpv_giligili_render_videotoolbox_v1".to_bytes_with_nul())
+                .get::<Render>(crate::playback::library::VIDEO_TOOLBOX.to_bytes_with_nul())
                 .ok()?
         };
         Some(Self { render, feedback: Arc::default() })
@@ -67,6 +67,9 @@ struct Request<'a> {
 unsafe extern "C" fn receive_frame(request: *mut c_void, frame: *const NativeFrame) -> bool {
     let request = unsafe { &mut *request.cast::<Request<'_>>() };
     let frame = unsafe { &*frame };
+    if !frame.pts.is_finite() || frame.pts <= i64::MIN as f64 {
+        return false;
+    }
     let Some(buffer) = NonNull::new(frame.buffer) else {
         return false;
     };
@@ -81,6 +84,12 @@ unsafe extern "C" fn receive_frame(request: *mut c_void, frame: *const NativeFra
 
 impl NativeFrame {
     fn color(&self) -> Option<Color> {
+        if ![self.chroma_x, self.chroma_y]
+            .into_iter()
+            .all(|offset| (-0.5..=0.5).contains(&offset))
+        {
+            return None;
+        }
         let primaries = match self.primaries {
             1 => Primaries::Bt709,
             2 => Primaries::Bt2020,
@@ -101,6 +110,9 @@ impl NativeFrame {
             3 => Matrix::Bt601,
             _ => return None,
         };
+        if transfer == Transfer::Pq && (matrix != Matrix::Bt2020 || primaries != Primaries::Bt2020) {
+            return None;
+        }
         let range = match self.range {
             1 => Range::Limited,
             2 => Range::Full,

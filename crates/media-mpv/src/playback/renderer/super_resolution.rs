@@ -9,6 +9,8 @@ use media_core::playback::{
 };
 use tempfile::TempDir;
 
+#[cfg(target_os = "macos")]
+use super::macos::Mode;
 use super::check;
 use crate::playback::dimensions;
 
@@ -32,6 +34,7 @@ const ART_FRAGMENT: Shader = shader!("ArtCNN_C4F16_Fragment.glsl");
 
 fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
     match pipeline {
+        Pipeline::Spatial(_) | Pipeline::Anime4kX2S | Pipeline::Anime4kX2M => &[],
         Pipeline::FsrcnnxCfl => &[
             #[cfg(target_os = "macos")]
             shader!("Normalize_YUV.glsl"),
@@ -52,7 +55,7 @@ fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
             ART_FRAGMENT,
         ],
         Pipeline::Preset(mode) => match mode {
-            SuperResolution::Off => &[],
+            SuperResolution::Adaptive | SuperResolution::Apple | SuperResolution::Off => &[],
             SuperResolution::Fsr => &[shader!("fsr/FSR_EASU.glsl"), shader!("fsr/FSR_RCAS.glsl")],
             SuperResolution::Fsrcnnx | SuperResolution::Eco | SuperResolution::Text => &[FSRCNNX],
             SuperResolution::Efficiency => {
@@ -250,12 +253,48 @@ impl SuperResolutionState {
         self.submitted.is_some()
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn native_mode(&self) -> Option<Mode> {
+        match self.submitted {
+            None => Some(Mode::Direct),
+            Some(Pipeline::Preset(SuperResolution::Apple)) => Some(Mode::Apple),
+            Some(Pipeline::Spatial(target)) => Some(Mode::Spatial(target)),
+            Some(Pipeline::Anime4kX2S) => Some(Mode::Anime4kS),
+            Some(Pipeline::Anime4kX2M) => Some(Mode::Anime4kM),
+            _ => None,
+        }
+    }
+
     pub fn failed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.native_mode().is_some() {
+            return false;
+        }
         self.active() && self.shaders.as_ref().is_some_and(Shaders::drain_errors)
     }
 
     pub fn fallback(&mut self, mpv: &Mpv) -> Result<(), String> {
         self.monitor = PerformanceMonitor::default();
+        #[cfg(target_os = "macos")]
+        if self.native_mode().is_some()
+            && matches!(self.status.selected, SuperResolution::Apple | SuperResolution::Adaptive)
+        {
+            self.submitted = None;
+            self.status.pipeline = None;
+            self.status.state = EnhancementState::Failed;
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if self.active() && self.native_mode().is_some() {
+            self.basic_only = true;
+            let preset = Some(Pipeline::Preset(self.status.selected));
+            if self.apply(mpv, preset).is_ok() {
+                self.submitted = preset;
+                self.status.pipeline = preset;
+                self.status.state = EnhancementState::Submitted;
+                return Ok(());
+            }
+        }
         if !self.basic_only
             && matches!(
                 self.submitted,
@@ -280,12 +319,24 @@ impl SuperResolutionState {
         Ok(())
     }
 
-    pub fn update(&mut self, mpv: &Mpv, size: [u32; 2], limit: u32) -> Result<bool, String> {
+    pub fn update(
+        &mut self,
+        mpv: &Mpv,
+        size: [u32; 2],
+        limit: u32,
+        #[cfg(target_os = "macos")] native: bool,
+    ) -> Result<bool, String> {
         if !self.available || self.status.state == EnhancementState::Failed {
             return Ok(false);
         }
         let mode = self.status.selected;
-        let state = if mode == SuperResolution::Off {
+        #[cfg(not(target_os = "macos"))]
+        let native = false;
+        let state = if (mode == SuperResolution::Apple && !native)
+            || (mode == SuperResolution::Adaptive && !cfg!(target_os = "macos"))
+        {
+            EnhancementState::Unavailable
+        } else if mode == SuperResolution::Off {
             EnhancementState::Off
         } else {
             if self.source.is_none() {
@@ -323,12 +374,47 @@ impl SuperResolutionState {
             EnhancementState::Recovered => Some(Pipeline::Preset(SuperResolution::Fsrcnnx)),
             _ => None,
         };
+        #[cfg(target_os = "macos")]
+        let next = if next == Some(Pipeline::Preset(SuperResolution::Adaptive)) {
+            match self.source.and_then(|source| Pipeline::adaptive(source, size)) {
+                Some(pipeline) if native => Some(pipeline),
+                Some(_) => Some(Pipeline::Preset(SuperResolution::Fsr)),
+                None => {
+                    self.status.state = EnhancementState::Bypassed;
+                    None
+                }
+            }
+        } else if native
+            && !self.basic_only
+            && self
+                .source
+                .is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= 1920 * 1080 && w.max(h) <= 4096)
+        {
+            match next {
+                Some(Pipeline::Preset(SuperResolution::Efficiency)) => Some(Pipeline::Anime4kX2S),
+                Some(Pipeline::Preset(SuperResolution::Quality)) => Some(Pipeline::Anime4kX2M),
+                other => other,
+            }
+        } else {
+            next
+        };
         self.status.pipeline = next;
         if next == self.submitted {
             return Ok(false);
         }
         self.monitor = PerformanceMonitor::default();
+        #[cfg(target_os = "macos")]
+        let was_native = self.native_mode().is_some();
         self.submitted = next;
+        #[cfg(target_os = "macos")]
+        let next = if self.native_mode().is_some() {
+            if was_native {
+                return Ok(true);
+            }
+            None
+        } else {
+            next
+        };
         if let Err(error) = self.apply(mpv, next) {
             eprintln!("无法设置超分着色器（{error}）");
             self.fallback(mpv)?;

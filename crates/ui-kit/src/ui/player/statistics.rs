@@ -2,11 +2,11 @@ use std::fmt::Write as _;
 
 use gpui_kit::{Div, div, prelude::*, px, rgb};
 use media_core::playback::{
-    AudioStreamInfo, DynamicRange, EnhancementState, HardwareDecoder, PlaybackInfo, PlaybackStats,
-    Status, VideoColor,
+    AudioStreamInfo, DynamicRange, EnhancementPipeline, EnhancementState, HardwareDecoder, PlaybackInfo,
+    PlaybackStats, Status, VideoColor,
 };
 
-use crate::ui::{Palette, tabular_numbers};
+use crate::ui::{Palette, quality::enhancement_status, tabular_numbers};
 
 pub const WIDTH: f32 = 360.;
 const KEY_WIDTH: f32 = 84.;
@@ -135,22 +135,20 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
         if downgraded && enhancement.state != EnhancementState::Off {
             rows.push(Row::new("性能降级", format!("{requested} → {preset}")));
         }
-        let value = match enhancement.state {
-            EnhancementState::Off if downgraded => format!("性能不足，已自动关闭 {requested}"),
-            EnhancementState::Off => preset.to_owned(),
-            EnhancementState::Recovered => "扩展加载失败，已回退到 FSRCNNX 8".to_owned(),
-            EnhancementState::Pending => format!("等待画面 · {preset}"),
-            EnhancementState::Submitted => {
-                let algorithm = enhancement.pipeline.map_or(preset, |p| p.label());
-                if algorithm != preset {
-                    rows.push(Row::new("超分预设", preset));
+        let value = if downgraded && enhancement.state == EnhancementState::Off {
+            format!("{requested} · 已自动关闭")
+        } else if let Some(state) = enhancement_status(enhancement.state) {
+            format!("{preset} · {state}")
+        } else {
+            match enhancement.pipeline {
+                Some(p @ (EnhancementPipeline::Anime4kX2S | EnhancementPipeline::Anime4kX2M))
+                    if enhancement.selected != media_core::playback::SuperResolution::Adaptive =>
+                {
+                    p.label().to_owned()
                 }
-                format!("{algorithm} · 已提交")
+                Some(p) if p.label() != preset => format!("{preset} · {}", p.label()),
+                _ => preset.to_owned(),
             }
-            EnhancementState::Direct => format!("原生直通，已跳过 · {preset}"),
-            EnhancementState::Bypassed => format!("倍率不足，已跳过 · {preset}"),
-            EnhancementState::Unavailable => format!("不可用 · {preset}"),
-            EnhancementState::Failed => format!("加载失败，已回退原画 · {preset}"),
         };
         rows.push(Row::new("超分辨率", value));
         if let Some(call) = stats.render_call {
@@ -453,27 +451,32 @@ mod tests {
         let copied = |status: &Status| copy_text(status, None).unwrap_or_default();
         assert!(copied(&status).contains("\n超分辨率  关闭\n"));
         status.super_resolution = Enhancement {
+            requested: SuperResolution::Adaptive,
+            selected: SuperResolution::Adaptive,
+            pipeline: Some(EnhancementPipeline::Preset(SuperResolution::Apple)),
+            state: EnhancementState::Submitted,
+        };
+        assert!(copied(&status).contains("超分辨率  自动 · Apple 低延迟"));
+        status.super_resolution = Enhancement {
             requested: SuperResolution::Text,
             selected: SuperResolution::Text,
-            pipeline: Some(media_core::playback::EnhancementPipeline::ArtCnnCfl),
+            pipeline: Some(EnhancementPipeline::ArtCnnCfl),
             state: EnhancementState::Submitted,
         };
         let text = copied(&status);
-        assert!(text.contains("超分预设  文字增强"));
-        assert!(text.contains("超分辨率  ArtCNN C4F16 + CfL · 已提交"));
+        assert!(text.contains("超分辨率  文字增强 · ArtCNN C4F16 + CfL"));
         assert!(!text.contains("性能降级"));
         status.super_resolution.state = EnhancementState::Recovered;
-        status.super_resolution.pipeline =
-            Some(media_core::playback::EnhancementPipeline::Preset(SuperResolution::Fsrcnnx));
+        status.super_resolution.pipeline = Some(EnhancementPipeline::Preset(SuperResolution::Fsrcnnx));
         let text = copied(&status);
-        assert!(text.contains("扩展加载失败，已回退到 FSRCNNX 8"));
+        assert!(text.contains("文字增强 · 已改用 FSRCNNX 8"));
         assert!(!text.contains("ArtCNN"));
         for (state, expected) in [
-            (EnhancementState::Pending, "等待画面"),
-            (EnhancementState::Bypassed, "倍率不足，已跳过"),
-            (EnhancementState::Direct, "原生直通，已跳过"),
-            (EnhancementState::Unavailable, "不可用"),
-            (EnhancementState::Failed, "加载失败，已回退原画"),
+            (EnhancementState::Pending, "准备中"),
+            (EnhancementState::Bypassed, "放大倍率不足"),
+            (EnhancementState::Direct, "原画直出"),
+            (EnhancementState::Unavailable, "当前不可用"),
+            (EnhancementState::Failed, "加载失败，使用原画"),
         ] {
             let previous = status.clone();
             status.super_resolution = Enhancement {
@@ -484,13 +487,12 @@ mod tests {
             };
             assert!(changed(&previous, &status));
             let text = copied(&status);
-            assert!(text.contains(&format!("超分辨率  {expected} · 通用")));
-            assert!(!text.contains("已提交"));
+            assert!(text.contains(&format!("超分辨率  通用 · {expected}")));
         }
         status.super_resolution.selected = SuperResolution::Off;
         status.super_resolution.state = EnhancementState::Off;
         let text = copied(&status);
-        assert!(text.contains("超分辨率  性能不足，已自动关闭 通用"));
+        assert!(text.contains("超分辨率  通用 · 已自动关闭"));
         assert!(!text.contains("性能降级"));
     }
 
@@ -570,7 +572,7 @@ mod tests {
         status.stats.buffer_seconds = Some(4.5);
         let next = copy_text(&status, None).unwrap_or_default();
         assert!(next.contains("性能降级  Anime4K 质量 → Anime4K 性能"));
-        assert!(next.contains("超分辨率  Anime4K 性能 · 已提交"));
+        assert!(next.contains("超分辨率  Anime4K 性能"));
         assert!(next.contains("音画偏移  +1.2 ms"));
         assert!(next.contains("实时缓冲  4.5 秒 · 3.4 MB/s"));
     }

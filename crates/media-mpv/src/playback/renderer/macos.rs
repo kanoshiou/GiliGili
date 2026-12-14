@@ -1,3 +1,5 @@
+mod metal;
+mod scaler;
 mod videotoolbox;
 
 use std::{
@@ -10,7 +12,7 @@ use std::{
 use glow::HasContext;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{Frame, SharedFrame};
+use media_core::playback::{Frame, SharedFrame, EnhancementState};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFType};
 use objc2_core_video::{
     CVPixelBufferCreate, CVPixelBufferGetIOSurface, kCVPixelBufferIOSurfacePropertiesKey,
@@ -18,10 +20,14 @@ use objc2_core_video::{
     kCVPixelFormatType_32BGRA, kCVReturnSuccess as CV_SUCCESS,
 };
 use objc2_io_surface::IOSurfaceRef;
-use video_frame::{ImportFeedback, macos::Frame as CoreVideoFrame};
+use video_frame::{
+    ImportFeedback,
+    macos::{Frame as CoreVideoFrame, Planes},
+};
 
 use super::{RenderContext, end_param, param, render_image};
 
+const POOL_CAPACITY: u32 = 3;
 const CGL_COLOR_SIZE: u32 = 8;
 const CGL_ALPHA_SIZE: u32 = 11;
 const CGL_ACCELERATED: u32 = 73;
@@ -57,13 +63,27 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-pub(super) struct CglRenderer<'mpv> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Direct,
+    Apple,
+    Spatial([u32; 2]),
+    Anime4kS,
+    Anime4kM,
+}
+
+pub(super) struct NativeRenderer<'mpv> {
+    mpv: &'mpv Mpv,
     context: RenderContext<'mpv>,
-    framebuffer: Framebuffer,
+    gl: Rc<glow::Context>,
+    framebuffer: Option<Framebuffer>,
     shared: Option<SharedOutput>,
     native: Option<videotoolbox::VideoToolbox>,
-    pub(super) native_visible: bool,
-    native_frame: Option<Arc<CoreVideoFrame>>,
+    visible: Option<Presentation>,
+    metal: Option<metal::Metal>,
+    scaler: Option<scaler::Scaler>,
+    pending: Option<metal::Submission>,
+    metal_failed: bool,
     layout: Option<FrameLayout>,
     redraw: bool,
     submission: Submission,
@@ -79,8 +99,8 @@ enum Submission {
     Ready,
 }
 
-impl<'mpv> CglRenderer<'mpv> {
-    pub(super) fn new(mpv: &'mpv Mpv, shared: bool) -> Result<Self, String> {
+impl<'mpv> NativeRenderer<'mpv> {
+    pub(super) fn new(mpv: &'mpv Mpv, shared: bool, allow_native: bool) -> Result<Self, String> {
         let cgl = Cgl::new()?;
         let gl = unsafe {
             glow::Context::from_loader_function(|name| {
@@ -100,7 +120,6 @@ impl<'mpv> CglRenderer<'mpv> {
             .filter(|size| *size > 0)
             .ok_or("CGL 纹理尺寸无效")?;
         let gl = Rc::new(gl);
-        let framebuffer = Framebuffer::new(gl.clone())?;
         let mut init = sys::mpv_opengl_init_params {
             get_proc_address: Some(mpv_get_proc_address),
             get_proc_address_ctx: ptr::null_mut(),
@@ -114,18 +133,44 @@ impl<'mpv> CglRenderer<'mpv> {
             )],
         )?;
         Ok(Self {
+            mpv,
             context,
-            framebuffer,
+            gl: gl.clone(),
+            framebuffer: None,
             shared: shared.then(|| SharedOutput::new(gl)),
-            native: shared.then(videotoolbox::VideoToolbox::load).flatten(),
-            native_visible: false,
-            native_frame: None,
+            native: (shared && allow_native)
+                .then(videotoolbox::VideoToolbox::load)
+                .flatten(),
+            visible: None,
+            metal: None,
+            scaler: None,
+            pending: None,
+            metal_failed: false,
             layout: None,
             redraw: false,
             submission: Submission::Idle,
             max_size: max_size.min(max_texture_size),
             cgl,
         })
+    }
+
+    pub(super) fn can_process(&self, rotation: i64) -> bool {
+        self.native.is_some() && !self.metal_failed && rotation.rem_euclid(360) == 0
+    }
+
+    pub(super) fn apple_state(&self) -> EnhancementState {
+        self.scaler.as_ref().map_or(
+            if self.layout.is_none() {
+                EnhancementState::Pending
+            } else {
+                EnhancementState::Unavailable
+            },
+            |s| s.state,
+        )
+    }
+
+    pub(super) fn direct(&self) -> bool {
+        self.visible.as_ref().is_some_and(|frame| frame.mode == Mode::Direct)
     }
 
     pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
@@ -160,13 +205,12 @@ impl<'mpv> CglRenderer<'mpv> {
     }
 
     pub(super) fn trim(&mut self) {
-        self.submission = Submission::Idle;
-        self.native_visible = false;
-        self.native_frame = None;
+        self.reset();
+        self.trim_metal();
         if let Some(shared) = &mut self.shared {
             shared.trim();
         }
-        self.framebuffer.trim();
+        self.framebuffer = None;
     }
 
     pub(super) fn frame(
@@ -174,7 +218,7 @@ impl<'mpv> CglRenderer<'mpv> {
         size: [u32; 2],
         rotation: i64,
         mirrored: bool,
-        direct: bool,
+        native_mode: Option<Mode>,
     ) -> Result<Option<Frame>, String> {
         if let Some(error) = self
             .shared
@@ -190,91 +234,268 @@ impl<'mpv> CglRenderer<'mpv> {
             .is_some_and(videotoolbox::VideoToolbox::import_failed)
         {
             self.native = None;
-            self.native_frame = None;
+            self.metal = None;
+            self.reset();
             self.redraw = true;
         }
         let layout = FrameLayout { size, rotation, mirrored };
-        let direct = direct && rotation.rem_euclid(360) == 0 && !mirrored;
-        let redraw = self.layout.is_some_and(|previous| previous != layout || self.redraw);
-        if let Some(shared) = &mut self.shared {
-            let requested = std::mem::take(&mut self.submission) != Submission::Idle || redraw;
-            match shared.poll(layout) {
-                Ok(Some(frame)) => {
-                    if requested || self.context.has_frame() {
-                        self.submission = Submission::Ready;
-                    }
-                    return Ok(Some(frame));
+        let updated = self.context.has_frame();
+        if let Some(scaler) = &mut self.scaler {
+            match scaler.poll() {
+                None if scaler.pending => return Ok(None),
+                None => {}
+                Some(scaler::Event::Unavailable) => {}
+                Some(scaler::Event::Ready) => self.redraw = self.visible.is_some(),
+                Some(scaler::Event::Output(_)) if self.visible.is_none() => {}
+                Some(scaler::Event::Failed(error)) => {
+                    eprintln!("{error}，已回退原画");
+                    return Err(error);
                 }
-                Ok(None) if shared.pending.is_some() => {
-                    if requested || self.context.has_frame() {
+                Some(scaler::Event::Output(None)) => {
+                    self.submission = Submission::Blocked;
+                    self.redraw = true;
+                    return Ok(None);
+                }
+                Some(scaler::Event::Output(Some(output)))
+                    if self.layout == Some(layout) && !self.redraw =>
+                {
+                    let source = self.visible.as_ref().ok_or("超分缺少原始帧")?.source.clone();
+                    let feedback = self.native.as_ref().ok_or("VideoToolbox 不可用")?.feedback.clone();
+                    self.pending =
+                        self.submit_metal(source, metal::Filter::Apple(output), mirrored, feedback)?;
+                    if self.pending.is_none() {
+                        self.redraw = true;
                         self.submission = Submission::Blocked;
                     }
                     return Ok(None);
                 }
-                Ok(None) => {
-                    let updated = self.context.has_frame();
-                    if !updated && (!requested || self.native_visible && direct && !self.redraw) {
-                        self.layout = Some(layout);
-                        return Ok(None);
-                    }
-                    if updated {
-                        self.native_frame = None;
-                    }
-                    if direct
-                        && let Some(frame) = self
-                            .native
-                            .as_ref()
-                            .and_then(|native| native.frame(&self.context))
-                            .or_else(|| self.native_frame.clone())
-                    {
-                        self.native_frame = Some(frame.clone());
-                        self.layout = Some(layout);
-                        self.redraw = false;
-                        self.native_visible = true;
-                        return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(frame))));
-                    }
-                    let slot = match &mut shared.slots {
-                        Some(slots) if slots.size == size => match slots.available() {
-                            Some(slot) => Some(slot),
-                            None => {
-                                self.submission = Submission::Blocked;
-                                return Ok(None);
-                            }
-                        },
-                        _ => None,
-                    };
-                    match shared
-                        .submit(&self.context, &self.cgl, layout, slot)
-                        .and_then(|()| shared.poll(layout))
-                    {
-                        Ok(frame) => {
-                            self.layout = Some(layout);
-                            self.redraw = false;
-                            self.native_visible = false;
-                            return Ok(frame);
-                        }
-                        Err(error) => self.fallback(&error),
-                    }
-                }
-                Err(error) => self.fallback(&error),
+                Some(scaler::Event::Output(Some(_))) => self.redraw = true,
             }
-        } else if !self.context.has_frame() && !redraw {
+        }
+        let changed = self.layout.is_some_and(|previous| previous != layout || self.redraw);
+        let mut requested =
+            std::mem::take(&mut self.submission) != Submission::Idle || updated || changed;
+
+        if let Some(pending) = self.pending.take() {
+            match pending.complete() {
+                Ok(false) => {
+                    self.pending = Some(pending);
+                    return Ok(None);
+                }
+                Ok(true) if !changed => {
+                    if updated {
+                        self.submission = Submission::Ready;
+                    }
+                    return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(pending.frame))));
+                }
+                Ok(true) => self.redraw = true,
+                Err(error) => {
+                    self.disable_metal(&error);
+                    requested = true;
+                }
+            }
+        }
+        if let Some(shared) = &mut self.shared {
+            match shared.poll(layout) {
+                Ok(Some(frame)) if !self.redraw => {
+                    if requested {
+                        self.submission = Submission::Ready;
+                    }
+                    return Ok(Some(frame));
+                }
+                Ok(_) if shared.pending.is_some() => {
+                    if requested {
+                        self.submission = Submission::Blocked;
+                    }
+                    return Ok(None);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.fallback(&error);
+                    requested = true;
+                }
+            }
+        }
+        if !requested && !self.recover_first_frame() {
             return Ok(None);
         }
-        let frame = self.framebuffer.render_pixels(&self.context, size)?;
-        self.layout = Some(layout);
+
+        let previous = self.layout.replace(layout);
+        let force = std::mem::take(&mut self.redraw);
+        if rotation.rem_euclid(360) == 0
+            && let Some(native) = &self.native
+            && let Some(mode) = native_mode
+        {
+            let source = if updated {
+                native.frame(&self.context)
+            } else {
+                self.visible
+                    .as_ref()
+                    .map(|frame| frame.source.clone())
+                    .or_else(|| native.frame(&self.context))
+            };
+            if let Some(source) = source {
+                let feedback = native.feedback.clone();
+                let mode = if mode == Mode::Apple {
+                    let config = scaler::Config::new(&source, size);
+                    if self.scaler.as_ref().is_none_or(|s| s.config != config) {
+                        let wake = self.context.wake.clone().ok_or("超分缺少渲染通知")?;
+                        self.scaler = Some(scaler::Scaler::new(config, feedback.clone(), wake)?);
+                    }
+                    if let Some(scaler) = &mut self.scaler
+                        && scaler.state == EnhancementState::Submitted
+                    {
+                        scaler.submit(source.clone())?;
+                        self.accept_native(source, mode);
+                        return Ok(None);
+                    }
+                    Mode::Direct
+                } else if source.yuv().is_some_and(|yuv| yuv.planes == Planes::EightBit) {
+                    mode
+                } else {
+                    Mode::Direct
+                };
+                if !updated
+                    && !force
+                    && previous.is_some_and(|p| p.mirrored == mirrored)
+                    && self.visible.as_ref().is_some_and(|frame| frame.mode == mode)
+                {
+                    return Ok(None);
+                }
+                if mode == Mode::Direct && !mirrored {
+                    self.trim_metal();
+                    self.accept_native(source.clone(), mode);
+                    return Ok(Some(Frame::Shared(SharedFrame::CoreVideo(source))));
+                }
+                if !self.metal_failed {
+                    let filter = match mode {
+                        Mode::Direct => metal::Filter::Mirror,
+                        Mode::Spatial(target) => metal::Filter::Spatial(target),
+                        Mode::Anime4kS | Mode::Anime4kM => {
+                            metal::Filter::Anime4k { quality: mode == Mode::Anime4kM }
+                        }
+                        Mode::Apple => return Err("Apple 低延迟超分尚未完成".into()),
+                    };
+                    match self.submit_metal(source.clone(), filter, mirrored, feedback) {
+                        Ok(job) => {
+                            self.accept_native(source, mode);
+                            self.pending = job;
+                            if self.pending.is_none() {
+                                self.redraw = true;
+                                self.submission = Submission::Blocked;
+                            }
+                            return Ok(None);
+                        }
+                        Err(error) => self.disable_metal(&error),
+                    }
+                }
+            }
+        }
+        self.trim_metal();
+        if native_mode.is_some_and(|mode| !matches!(mode, Mode::Direct | Mode::Apple)) {
+            return Err("当前视频帧无法使用 Metal 超分辨率".into());
+        }
+        self.scaler = None;
+        self.visible = None;
+        self.render_legacy(layout)
+    }
+
+    fn recover_first_frame(&self) -> bool {
+        self.layout.is_none()
+            && self
+                .mpv
+                .get_property::<i64>("frame-drop-count")
+                .is_ok_and(|count| count > 0)
+            && crate::playback::read_flag(self.mpv, "vo-configured").unwrap_or(false)
+    }
+
+    fn trim_metal(&mut self) {
+        if let Some(metal) = &mut self.metal {
+            metal.trim();
+        }
+    }
+
+    fn accept_native(&mut self, source: Arc<CoreVideoFrame>, mode: Mode) {
+        self.visible = Some(Presentation { source, mode });
+        if let Some(shared) = &mut self.shared {
+            shared.slots = None;
+        }
+    }
+
+    fn submit_metal(
+        &mut self,
+        source: Arc<CoreVideoFrame>,
+        filter: metal::Filter,
+        mirrored: bool,
+        feedback: Arc<ImportFeedback>,
+    ) -> Result<Option<metal::Submission>, String> {
+        objc2::rc::autoreleasepool(|_| {
+            let wake = self.context.wake.clone().ok_or("Metal 缺少渲染通知")?;
+            let metal = match &mut self.metal {
+                Some(metal) => metal,
+                None => self.metal.insert(metal::Metal::new()?),
+            };
+            metal.submit(source, filter, mirrored, feedback, wake)
+        })
+    }
+
+    fn render_legacy(&mut self, layout: FrameLayout) -> Result<Option<Frame>, String> {
+        let size = layout.size;
+        self.redraw = false;
+        if let Some(shared) = &mut self.shared {
+            let slot = match &mut shared.slots {
+                Some(slots) if slots.size == size => match slots.available() {
+                    Some(slot) => Some(slot),
+                    None => {
+                        self.submission = Submission::Blocked;
+                        return Ok(None);
+                    }
+                },
+                _ => None,
+            };
+            match shared
+                .submit(&self.context, &self.cgl, layout, slot)
+                .and_then(|()| shared.poll(layout))
+            {
+                Ok(frame) => return Ok(frame),
+                Err(error) => self.fallback(&error),
+            }
+        }
+        let framebuffer = match &mut self.framebuffer {
+            Some(framebuffer) => framebuffer,
+            None => self.framebuffer.insert(Framebuffer::new(self.gl.clone())?),
+        };
+        let frame = framebuffer.render_pixels(&self.context, size)?;
         self.redraw = false;
         Ok(Some(Frame::Pixels(frame)))
     }
 
+    fn disable_metal(&mut self, error: &str) {
+        eprintln!("Metal 视频处理失败（{error}），已切换到 libmpv 渲染");
+        self.metal = None;
+        self.metal_failed = true;
+        self.redraw = true;
+    }
+
+    fn reset(&mut self) {
+        self.scaler = None;
+        self.discard_pending_frame();
+    }
+
     pub(super) fn discard_pending_frame(&mut self) {
-        self.native_visible = false;
-        self.native_frame = None;
-        self.cancel_submission();
+        self.redraw = false;
+        self.visible = None;
+        self.cancel_output();
     }
 
     pub(super) fn cancel_submission(&mut self) {
+        self.scaler = None;
+        self.cancel_output();
+    }
+
+    fn cancel_output(&mut self) {
         self.submission = Submission::Idle;
+        self.pending = None;
         if let Some(pending) = self.shared.as_mut().and_then(|shared| shared.pending.as_mut()) {
             pending.layout = None;
         }
@@ -284,10 +505,15 @@ impl<'mpv> CglRenderer<'mpv> {
         eprintln!("视频共享失败（{error}），已切换到 OpenGL 像素输出");
         self.shared = None;
         self.native = None;
-        self.native_frame = None;
-        self.native_visible = false;
+        self.metal = None;
+        self.reset();
         self.redraw = true;
     }
+}
+
+struct Presentation {
+    source: Arc<CoreVideoFrame>,
+    mode: Mode,
 }
 
 struct SharedOutput {
@@ -521,16 +747,6 @@ impl Framebuffer {
                 .inspect_err(|_| gl.delete_framebuffer(handle))?
         };
         Ok(Self { gl, handle, pixels, pixel_size: None })
-    }
-
-    fn trim(&mut self) {
-        if self.pixel_size.take().is_some() {
-            unsafe {
-                self.gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.pixels));
-                self.gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
-                self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            }
-        }
     }
 
     fn render_pixels(

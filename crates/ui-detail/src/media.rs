@@ -39,7 +39,7 @@ use ui_kit::ui::{
     self,
     cdn::{CdnLines, CdnProbe},
     player::volume::{VolumeAction, VolumeChange},
-    quality::video_label,
+    quality::{enhancement_status, video_label},
     theme::Palette,
 };
 use media_core::{
@@ -992,7 +992,15 @@ impl DetailView {
         let available = status.map_or(self.media_prefs.hardware != HardwareDecode::Off, |s| {
             s.supports_super_resolution
         });
-        let note = enhancement_note(available, status.map(|s| s.super_resolution));
+        let note = if !available && self.media_prefs.hardware == HardwareDecode::Off {
+            Some("硬件解码已关闭".into())
+        } else if !available {
+            Some("当前不可用".into())
+        } else {
+            status
+                .and_then(|s| enhancement_note(s.super_resolution))
+                .or_else(|| self.media.super_resolution.map(|_| "仅本次播放".into()))
+        };
         div()
             .flex()
             .flex_col()
@@ -1005,33 +1013,25 @@ impl DetailView {
                     .text_size(rems(0.85))
                     .text_color(rgb(self.palette.player().muted))
                     .child(div().flex_none().child("超分辨率"))
-                    .child(div().min_w_0().truncate().text_xs().child(note)),
+                    .when_some(note, |row, note| {
+                        row.child(div().min_w_0().truncate().text_xs().child(note))
+                    }),
             )
             .child(quality_select::QualitySelect::enhancement(self, available, cx))
     }
 }
 
-fn enhancement_note(available: bool, status: Option<Enhancement>) -> SharedString {
-    if !available {
-        return "不可用".into();
-    }
-    let sr = status.unwrap_or_default();
+fn enhancement_note(sr: Enhancement) -> Option<SharedString> {
     match sr.state {
-        EnhancementState::Direct => "原生直通",
-        EnhancementState::Bypassed => "倍率不足，已跳过",
-        EnhancementState::Failed => "加载失败，已回退原画",
-        EnhancementState::Recovered => "已回退到 FSRCNNX 8",
-        EnhancementState::Unavailable => "不可用",
-        EnhancementState::Off if sr.selected != sr.requested => "已自动关闭",
+        EnhancementState::Off if sr.selected != sr.requested => Some("已自动关闭".into()),
         EnhancementState::Submitted if sr.selected != sr.requested => {
-            return format!("已降至 {}", sr.selected.label()).into();
+            Some(format!("已降至 {}", sr.selected.label()).into())
         }
-        EnhancementState::Submitted if sr.selected == SuperResolution::Text => {
-            sr.pipeline.map_or("切换仅本次有效", |p| p.label())
+        EnhancementState::Submitted if sr.selected == SuperResolution::Adaptive => {
+            sr.pipeline.map(|pipeline| pipeline.label().into())
         }
-        _ => "切换仅本次有效",
+        _ => enhancement_status(sr.state).map(Into::into),
     }
-    .into()
 }
 
 #[cfg(test)]
@@ -1046,14 +1046,29 @@ mod tests {
             selected: SuperResolution::Fsr,
             state: EnhancementState::Submitted,
         };
-        assert_eq!(enhancement_note(true, Some(sr)), "已降至 AMD FSR 1.0");
+        assert_eq!(enhancement_note(sr).as_deref(), Some("已降至 AMD FSR 1.0"));
         sr.state = EnhancementState::Failed;
-        assert_eq!(enhancement_note(true, Some(sr)), "加载失败，已回退原画");
+        assert_eq!(enhancement_note(sr).as_deref(), Some("加载失败，使用原画"));
         sr.state = EnhancementState::Bypassed;
-        assert_eq!(enhancement_note(true, Some(sr)), "倍率不足，已跳过");
+        assert_eq!(enhancement_note(sr).as_deref(), Some("放大倍率不足"));
         sr.state = EnhancementState::Off;
         sr.selected = SuperResolution::Off;
-        assert_eq!(enhancement_note(true, Some(sr)), "已自动关闭");
-        assert_eq!(enhancement_note(false, None), "不可用");
+        assert_eq!(enhancement_note(sr).as_deref(), Some("已自动关闭"));
+    }
+
+    #[test]
+    fn automatic_mode_shows_the_algorithm_without_duplicating_a_fixed_choice() {
+        use media_core::playback::EnhancementPipeline;
+        let status = |mode| Enhancement {
+            requested: mode,
+            selected: mode,
+            state: EnhancementState::Submitted,
+            pipeline: Some(EnhancementPipeline::Preset(SuperResolution::Apple)),
+        };
+        assert_eq!(
+            enhancement_note(status(SuperResolution::Adaptive)).as_deref(),
+            Some("Apple 低延迟")
+        );
+        assert_eq!(enhancement_note(status(SuperResolution::Apple)), None);
     }
 }

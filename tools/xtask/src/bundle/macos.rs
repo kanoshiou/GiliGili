@@ -1,84 +1,7 @@
 use super::{Bundle, execute, read, scripts};
+use crate::mpv::{self, LIBRARY, verify_mpv};
 use anyhow::{Result, ensure};
-use std::{
-    collections::HashSet,
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-const LIBRARY: &str = "libmpv.2.dylib";
-const REVISION: &str = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3";
-
-fn verify_mpv(path: &Path) -> Result<()> {
-    let symbols = read(Command::new("nm").arg("-gU").arg(path))?;
-    ensure!(
-        symbols
-            .lines()
-            .any(|line| line.split_whitespace().next_back()
-                == Some("_mpv_giligili_render_videotoolbox_v1")),
-        "Missing VideoToolbox patch in {}",
-        path.display()
-    );
-    Ok(())
-}
-
-pub fn build_mpv(directory: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(directory)?;
-    let directory = directory.canonicalize()?;
-    let source = directory.join("source");
-    let build = directory.join("build");
-    ensure!(
-        !source.try_exists()? && !build.try_exists()?,
-        "Use a fresh libmpv build directory"
-    );
-    let origin = env::var_os("GILIGILI_MPV_SOURCE")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://github.com/mpv-player/mpv.git".into());
-    execute(Command::new("git").args(["init", "-q"]).arg(&source))?;
-    let git = || {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(&source);
-        command
-    };
-    execute(git().args(["fetch", "-q", "--depth", "1"]).arg(origin).arg(REVISION))?;
-    execute(git().args(["checkout", "-q", "--detach", REVISION]))?;
-    execute(
-        git()
-            .arg("apply")
-            .arg(scripts("macos").join("libmpv-videotoolbox.patch")),
-    )?;
-    let epoch = read(git().args(["show", "-s", "--format=%ct", REVISION]))?;
-    let meson = || {
-        let mut command = Command::new("uvx");
-        command.env("SOURCE_DATE_EPOCH", epoch.trim()).args([
-            "--from",
-            "meson==1.11.0",
-            "--with",
-            "ninja==1.13.0",
-            "meson",
-        ]);
-        command
-    };
-    execute(meson().arg("setup").arg(&build).arg(source).args([
-        "--buildtype=release",
-        "-Dlibmpv=true",
-        "-Dcplayer=false",
-        "-Dgpl=false",
-        "-Dbuild-date=false",
-        "-Dcocoa=enabled",
-        "-Dgl=enabled",
-        "-Dgl-cocoa=enabled",
-        "-Dvideotoolbox-gl=enabled",
-        "-Dmanpage-build=disabled",
-        "-Dhtml-build=disabled",
-        "-Dpdf-build=disabled",
-    ]))?;
-    execute(meson().args(["compile", "-C"]).arg(&build))?;
-    let library = build.join(LIBRARY);
-    verify_mpv(&library)?;
-    Ok(library)
-}
+use std::{collections::HashSet, fs, path::Path, process::Command};
 
 fn duplicate_paths(commands: &str) -> Vec<&str> {
     let mut seen = HashSet::new();
@@ -109,13 +32,14 @@ fn verify(path: &Path) -> Result<()> {
     )
 }
 
-fn frameworks(staging: &Path, contents: &Path, binary: &Path) -> Result<()> {
-    let source = match env::var_os("GILIGILI_PATCHED_LIBMPV").filter(|s| !s.is_empty()) {
-        Some(path) => {
-            verify_mpv(Path::new(&path))?;
-            PathBuf::from(path)
+fn frameworks(contents: &Path, binary: &Path) -> Result<()> {
+    let source = match mpv::configured_library()? {
+        Some(path) => path,
+        None => {
+            let path = mpv::cache_path()?;
+            mpv::ensure_cached(&path)?;
+            path
         }
-        None => build_mpv(&staging.join("libmpv"))?,
     };
     let dir = contents.join("Frameworks");
     fs::create_dir(&dir)?;
@@ -206,7 +130,7 @@ pub(super) fn bundle(bundle: Bundle<'_>, destination: Option<&Path>) -> Result<(
             .arg("-o")
             .arg(contents.join("Resources/GiliGili.icns")),
     )?;
-    frameworks(temp.path(), &contents, &binary)?;
+    frameworks(&contents, &binary)?;
     sign(&app)?;
     verify(&app)?;
     if dmg {

@@ -30,7 +30,7 @@ index 0000000..9cc49a8
 +
 +#endif
 diff --git a/video/out/vo_libmpv.c b/video/out/vo_libmpv.c
-index 558a1de..11e62c0 100644
+index 558a1de..b23c746 100644
 --- a/video/out/vo_libmpv.c
 +++ b/video/out/vo_libmpv.c
 @@ -27,6 +27,12 @@
@@ -60,11 +60,11 @@ index 558a1de..11e62c0 100644
      bool redrawing;                 // next_frame was a redraw request
      int64_t flip_count;
      struct vo_frame *cur_frame;
-+    uint64_t frame_generation;
++    uint64_t frame_generation, current_generation;
      struct mp_image_params img_params;
      int vp_w, vp_h;
      bool flip;
-@@ -333,11 +343,24 @@ bool mp_render_context_acquire(mpv_render_context *ctx)
+@@ -333,11 +343,26 @@ bool mp_render_context_acquire(mpv_render_context *ctx)
      return atomic_compare_exchange_strong(&ctx->in_use, &prev, true);
  }
 
@@ -79,6 +79,8 @@ index 558a1de..11e62c0 100644
 -    int do_render =
 +    if (sink) {
 +        struct vo_frame *frame = ctx->next_frame;
++        if (!frame && ctx->current_generation == ctx->frame_generation)
++            frame = ctx->cur_frame;
 +        if (!frame || !frame->current ||
 +            !sink(sink_ctx, frame->current, ctx->frame_generation))
 +        {
@@ -91,7 +93,15 @@ index 558a1de..11e62c0 100644
          !GET_MPV_RENDER_PARAM(params, MPV_RENDER_PARAM_SKIP_RENDERING, int, 0);
 
      if (do_render) {
-@@ -423,8 +446,113 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+@@ -392,6 +417,7 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+         mp_cond_broadcast(&ctx->video_wait);
+         talloc_free(ctx->cur_frame);
+         ctx->cur_frame = vo_frame_ref(frame);
++        ctx->current_generation = ctx->frame_generation;
+     } else {
+         frame = vo_frame_ref(ctx->cur_frame);
+         if (frame)
+@@ -423,8 +449,113 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
          mp_mutex_unlock(&ctx->lock);
      }
 
@@ -206,7 +216,15 @@ index 558a1de..11e62c0 100644
 
  void mpv_render_context_report_swap(mpv_render_context *ctx)
  {
-@@ -606,6 +734,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -545,6 +676,7 @@ done:
+     if (ctx->next_frame) {
+         talloc_free(ctx->cur_frame);
+         ctx->cur_frame = ctx->next_frame;
++        ctx->current_generation = ctx->frame_generation;
+         ctx->next_frame = NULL;
+         ctx->present_count += 2;
+         mp_cond_signal(&ctx->video_wait);
+@@ -606,6 +738,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
      case VOCTRL_RESET:
          mp_mutex_lock(&ctx->lock);
          forget_frames(ctx, false);
@@ -214,7 +232,7 @@ index 558a1de..11e62c0 100644
          ctx->need_reset = true;
          mp_mutex_unlock(&ctx->lock);
          vo->want_redraw = true;
-@@ -672,6 +801,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
+@@ -672,6 +805,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
 
      mp_mutex_lock(&ctx->lock);
      forget_frames(ctx, true);

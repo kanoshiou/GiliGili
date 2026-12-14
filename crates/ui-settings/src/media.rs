@@ -34,6 +34,8 @@ use super::{
 };
 
 pub(super) const ENGINE: &str = "编码、解码与缓冲";
+#[cfg(target_os = "macos")]
+const SDR_TO_HDR: &str = "SDR 转 HDR";
 const HARDWARE: &str = "硬件解码模式";
 const VIDEO_QUALITY: &str = "默认画质";
 const AUDIO_QUALITY: &str = "默认音质";
@@ -110,6 +112,10 @@ pub(super) fn matches_enhancement(title: &str, query: &str) -> bool {
             "高负载",
             "掉帧",
             "降级",
+            #[cfg(target_os = "macos")]
+            "metal",
+            #[cfg(target_os = "macos")]
+            "按分辨率",
             "artcnn",
             "cfl",
             "fsrcnnx",
@@ -124,6 +130,10 @@ pub(super) fn matches_enhancement(title: &str, query: &str) -> bool {
 }
 
 pub(super) fn matches_quality(title: &str, query: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if title == SDR_TO_HDR {
+        return ["edr", "高光", "metal"].iter().any(|key| key.contains(query));
+    }
     title == ENGINE
         && [
             DECODING,
@@ -171,6 +181,27 @@ impl SettingsView {
         let prefs = &self.settings.media;
         let card = Card::PlaybackQuality;
         rows.extend(stream_rows(&prefs.stream, cx), cx);
+        #[cfg(target_os = "macos")]
+        rows.add(
+            (
+                card,
+                SDR_TO_HDR,
+                if prefs.hardware == HardwareDecode::Auto {
+                    "在支持 EDR 的屏幕上提亮高光，立即生效。可能增加功耗。"
+                } else {
+                    "将硬件解码设为「自动」后，下次播放生效。需支持 EDR 的屏幕。"
+                },
+                self.settings_toggle(
+                    "sdr-to-hdr",
+                    SDR_TO_HDR,
+                    prefs.sdr_to_hdr,
+                    |settings| &mut settings.media.sdr_to_hdr,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            cx,
+        );
         if rows.matches(card, ENGINE) {
             let entry =
                 crate::SettingsDetail::Engine.entry(hint(engine_summary(prefs), cx).truncate(), cx);
@@ -181,10 +212,14 @@ impl SettingsView {
     pub(super) fn enhancement_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
         let prefs = self.settings.media.super_resolution;
         let title = "默认方案";
-        let help = if self.settings.media.hardware == HardwareDecode::Off {
-            "硬件解码已关闭。将硬件解码改为自动或兼容模式后，超分辨率将在下次播放时可用。"
-        } else {
-            "自动模式下，番剧与国创使用 Anime4K 性能，其他点播使用通用方案。直播不启用超分。\n通用采用 FSRCNNX 8 + CfL，省电档改用双线性色度插值。\n文字增强采用 ArtCNN C4F16 + CfL，适合技术教程、代码录屏和高对比度文档。"
+        let help = match self.settings.media.hardware {
+            HardwareDecode::Off => "开启硬件解码后，下次播放可用。",
+            #[cfg(target_os = "macos")]
+            HardwareDecode::AutoCopy => "兼容模式下，自动方案使用 FSR。Apple 低延迟需自动硬解。",
+            #[cfg(target_os = "macos")]
+            HardwareDecode::Auto => "「自动」根据片源分辨率和窗口大小选择方案。",
+            #[cfg(not(target_os = "macos"))]
+            _ => "「自动」为番剧与国创选择 Anime4K 性能，其他视频使用通用方案。",
         };
         let width = rems(15.);
         rows.add(
@@ -268,9 +303,8 @@ impl SettingsView {
         );
         let decoding = [
             SettingRow::new(CODEC, codec).help(codec_help(&prefs.stream)),
-            SettingRow::new(HARDWARE, hardware).help(
-                "自动模式会尝试用显卡解码。出现绿屏或花屏时，可切换到兼容模式，仍有问题再关闭硬件解码。",
-            ),
+            SettingRow::new(HARDWARE, hardware)
+                .help("遇到绿屏或花屏时，可先试用兼容模式，仍有问题再关闭硬件解码。"),
         ];
         let buffers = [
             SettingRow::new(

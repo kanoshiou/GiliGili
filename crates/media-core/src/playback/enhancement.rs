@@ -9,6 +9,9 @@ use super::PlaybackStats;
 pub enum SuperResolution {
     #[default]
     Off,
+    Apple,
+    #[serde(skip)]
+    Adaptive,
     Fsr,
     Fsrcnnx,
     Eco,
@@ -18,8 +21,10 @@ pub enum SuperResolution {
 }
 
 impl SuperResolution {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 7 + cfg!(target_os = "macos") as usize] = [
         Self::Off,
+        #[cfg(target_os = "macos")]
+        Self::Apple,
         Self::Fsr,
         Self::Fsrcnnx,
         Self::Eco,
@@ -31,6 +36,8 @@ impl SuperResolution {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "关闭",
+            Self::Apple => "Apple 低延迟",
+            Self::Adaptive => "自动",
             Self::Fsr => "AMD FSR 1.0",
             Self::Fsrcnnx => "通用",
             Self::Eco => "通用省电",
@@ -50,7 +57,7 @@ impl SuperResolution {
             Self::Text => Self::Fsrcnnx,
             Self::Fsrcnnx => Self::Eco,
             Self::Eco => Self::Fsr,
-            Self::Efficiency | Self::Fsr | Self::Off => Self::Off,
+            Self::Adaptive | Self::Apple | Self::Efficiency | Self::Fsr | Self::Off => Self::Off,
         }
     }
 
@@ -68,7 +75,7 @@ impl SuperResolution {
     pub fn needs_upscale(self, source: [u32; 2], output: [u32; 2]) -> bool {
         let threshold = match self {
             Self::Off => return false,
-            Self::Fsr => 10,
+            Self::Adaptive | Self::Apple | Self::Fsr => 10,
             Self::Efficiency | Self::Quality => 12,
             Self::Fsrcnnx | Self::Eco | Self::Text => 13,
         };
@@ -85,9 +92,34 @@ pub enum EnhancementPipeline {
     FsrcnnxCfl,
     ArtCnn,
     ArtCnnCfl,
+    Anime4kX2S,
+    Anime4kX2M,
+    Spatial([u32; 2]),
 }
 
 impl EnhancementPipeline {
+    pub fn adaptive(source: [u32; 2], target: [u32; 2]) -> Option<Self> {
+        if source.into_iter().zip(target).any(|(s, t)| s == 0 || t <= s) {
+            return None;
+        }
+        let short = source[0].min(source[1]);
+        let long = source[0].max(source[1]);
+        if long > 1920 || short > 1080 {
+            return None;
+        }
+        if short <= 540 && long <= 960 {
+            return Some(Self::Preset(SuperResolution::Apple));
+        }
+        if short <= 720 {
+            let [w, h] = source.map(|v| v * 3 / 2);
+            return Some(Self::Spatial([target[0].min(w), target[1].min(h)]));
+        }
+        if source.into_iter().zip(target).all(|(s, t)| t >= s * 2) {
+            return Some(Self::Anime4kX2M);
+        }
+        Some(Self::Spatial(target))
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Preset(SuperResolution::Fsrcnnx) => "FSRCNNX 8",
@@ -96,6 +128,9 @@ impl EnhancementPipeline {
             Self::FsrcnnxCfl => "FSRCNNX 8 + CfL",
             Self::ArtCnn => "ArtCNN C4F16",
             Self::ArtCnnCfl => "ArtCNN C4F16 + CfL",
+            Self::Anime4kX2S => "Anime4K ×2 S",
+            Self::Spatial(_) => "Metal 空间缩放",
+            Self::Anime4kX2M => "Anime4K ×2 M",
         }
     }
 }
@@ -163,6 +198,33 @@ impl PerformanceMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_scaling_uses_source_and_physical_target_dimensions() {
+        use EnhancementPipeline::*;
+        for (source, target, expected) in [
+            ([640, 360], [1280, 720], Some(Preset(SuperResolution::Apple))),
+            ([854, 480], [1708, 960], Some(Preset(SuperResolution::Apple))),
+            ([960, 540], [1920, 1080], Some(Preset(SuperResolution::Apple))),
+            ([1280, 720], [1920, 1080], Some(Spatial([1920, 1080]))),
+            ([1280, 720], [3840, 2160], Some(Spatial([1920, 1080]))),
+            ([1280, 720], [1600, 900], Some(Spatial([1600, 900]))),
+            ([1920, 1080], [2560, 1440], Some(Spatial([2560, 1440]))),
+            ([1920, 1080], [3840, 2160], Some(Anime4kX2M)),
+            ([3840, 2160], [3840, 2160], None),
+            ([3840, 2160], [7680, 4320], None),
+            ([1920, 1080], [1280, 720], None),
+        ] {
+            assert_eq!(EnhancementPipeline::adaptive(source, target), expected);
+            assert_eq!(
+                EnhancementPipeline::adaptive([source[1], source[0]], [target[1], target[0]]),
+                match expected {
+                    Some(Spatial([w, h])) => Some(Spatial([h, w])),
+                    other => other,
+                }
+            );
+        }
+    }
 
     #[test]
     fn performance_fallback_preserves_the_preset_family() {

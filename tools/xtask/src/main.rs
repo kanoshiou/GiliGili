@@ -1,6 +1,7 @@
 mod aur;
 mod bundle;
 mod github;
+mod mpv;
 mod process;
 mod store;
 
@@ -13,9 +14,7 @@ fn main() -> Result<()> {
     match args.as_slice() {
         [operation, rest @ ..] if operation == "aur" => aur::run(rest),
         [operation, rest @ ..] if operation == "bundle" => bundle::run(rest),
-        [operation, dir] if operation == "build-libmpv" => {
-            bundle::macos::build_mpv(Path::new(dir)).map(drop)
-        }
+        [operation, dir] if operation == "build-libmpv" => mpv::build_mpv(Path::new(dir)).map(drop),
         [operation] if operation == "store" => store::run(),
         [operation, repository, branch, commit, destination] if operation == "stage" => {
             let (Some(repository), Some(branch), Some(commit)) =

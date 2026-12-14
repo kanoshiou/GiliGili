@@ -167,6 +167,7 @@ impl EnhancementPreset {
     pub fn resolve(self, kind: Option<SeasonKind>) -> SuperResolution {
         match self {
             Self::Fixed(mode) => mode,
+            Self::Automatic if cfg!(target_os = "macos") => SuperResolution::Adaptive,
             Self::Automatic if kind == Some(SeasonKind::Anime) => SuperResolution::Efficiency,
             Self::Automatic => SuperResolution::Fsrcnnx,
         }
@@ -230,6 +231,8 @@ pub struct MediaPrefs {
     pub hardware: HardwareDecode,
     #[serde(alias = "bangumi_super_resolution", deserialize_with = "enhancement_prefs")]
     pub super_resolution: EnhancementPrefs,
+    #[cfg(target_os = "macos")]
+    pub sdr_to_hdr: bool,
     pub cdn_host: Option<String>,
     pub live_cdn: Option<String>,
     pub live_display: LiveDisplay,
@@ -380,6 +383,8 @@ impl Default for MediaPrefs {
             stream: StreamPrefs::default(),
             hardware: HardwareDecode::Auto,
             super_resolution: EnhancementPrefs::default(),
+            #[cfg(target_os = "macos")]
+            sdr_to_hdr: false,
             cdn_host: None,
             live_cdn: None,
             live_display: LiveDisplay::default(),
@@ -523,6 +528,17 @@ mod tests {
         MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
     };
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sdr_to_hdr_is_opt_in_and_persists() {
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!prefs.sdr_to_hdr);
+        prefs.sdr_to_hdr = true;
+        let saved = serde_json::to_value(&prefs).unwrap();
+        let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
+        assert!(restored.sdr_to_hdr);
+    }
+
     #[test]
     fn legacy_anime_preset_preserves_films_and_explicit_off_overrides_defaults() {
         use super::{EnhancementPreset::Fixed, SeasonKind::*, SuperResolution::*};
@@ -575,11 +591,23 @@ mod tests {
         assert_eq!(saved["super_resolution"]["default"], "automatic");
         let mut policy = serde_json::from_value::<MediaPrefs>(saved).unwrap().super_resolution;
         for kind in [None, Some(Film), Some(Course)] {
-            assert_eq!(policy.resolve(kind, None), Fsrcnnx);
+            assert_eq!(
+                policy.resolve(kind, None),
+                if cfg!(target_os = "macos") {
+                    Adaptive
+                } else {
+                    Fsrcnnx
+                }
+            );
         }
-        assert_eq!(policy.resolve(Some(Anime), None), Efficiency);
+        let anime = if cfg!(target_os = "macos") {
+            Adaptive
+        } else {
+            Efficiency
+        };
+        assert_eq!(policy.resolve(Some(Anime), None), anime);
         policy.anime = Some(Fixed(Quality));
-        assert_eq!(policy.resolve(Some(Anime), Some(Automatic)), Efficiency);
+        assert_eq!(policy.resolve(Some(Anime), Some(Automatic)), anime);
         assert_eq!(policy.resolve(Some(Anime), Some(Fixed(Off))), Off);
         assert_eq!(policy.resolve(Some(Anime), None), Quality);
     }

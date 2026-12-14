@@ -25,7 +25,7 @@ use super_resolution::SuperResolutionState;
 #[cfg(target_os = "linux")]
 use gpu::GpuRenderer as NativeRenderer;
 #[cfg(target_os = "macos")]
-use macos::CglRenderer as NativeRenderer;
+use macos::NativeRenderer;
 #[cfg(target_os = "windows")]
 use windows::D3d11Renderer as NativeRenderer;
 
@@ -77,7 +77,11 @@ impl<'mpv> Renderer<'mpv> {
         let native =
             NativeRenderer::new(mpv, hardware_decode, _target.map(|Target::DmaBuf(target)| target));
         #[cfg(target_os = "macos")]
-        let native = NativeRenderer::new(mpv, matches!(_target, Some(Target::CoreVideo)));
+        let native = NativeRenderer::new(
+            mpv,
+            matches!(_target, Some(Target::CoreVideo)),
+            hardware_decode == HardwareDecode::Auto,
+        );
         #[cfg(target_os = "windows")]
         let native = NativeRenderer::new(mpv, _target.map(|Target::D3d11(target)| target));
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -125,11 +129,29 @@ impl<'mpv> Renderer<'mpv> {
     pub fn enhancement(&self) -> media_core::playback::Enhancement {
         let status = self.super_resolution.status;
         #[cfg(target_os = "macos")]
-        if status.state == media_core::playback::EnhancementState::Bypassed
-            && matches!(&self.output, Output::Gpu(renderer) if renderer.native_visible)
+        if self.super_resolution.native_mode() == Some(macos::Mode::Apple)
+            && let Output::Gpu(renderer) = &self.output
+        {
+            let state = renderer.apple_state();
+            return media_core::playback::Enhancement {
+                state,
+                pipeline: status
+                    .pipeline
+                    .filter(|_| state == media_core::playback::EnhancementState::Submitted),
+                ..status
+            };
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(&self.output, Output::Gpu(renderer) if renderer.direct())
+            && (status.state == media_core::playback::EnhancementState::Bypassed
+                || self
+                    .super_resolution
+                    .native_mode()
+                    .is_some_and(|mode| mode != macos::Mode::Direct))
         {
             return media_core::playback::Enhancement {
                 state: media_core::playback::EnhancementState::Direct,
+                pipeline: None,
                 ..status
             };
         }
@@ -161,7 +183,13 @@ impl<'mpv> Renderer<'mpv> {
                     size = fit(size, [renderer.max_size; 2]);
                 }
                 let sr = &mut self.super_resolution;
-                if sr.update(self.mpv, orient(size, rotation), renderer.max_size)? {
+                if sr.update(
+                    self.mpv,
+                    orient(size, rotation),
+                    renderer.max_size,
+                    #[cfg(target_os = "macos")]
+                    renderer.can_process(rotation),
+                )? {
                     #[cfg(target_os = "macos")]
                     renderer.cancel_submission();
                     renderer.redraw();
@@ -171,7 +199,7 @@ impl<'mpv> Renderer<'mpv> {
                     rotation,
                     mirrored,
                     #[cfg(target_os = "macos")]
-                    !sr.active(),
+                    sr.native_mode(),
                 );
                 if sr.active() && (result.is_err() || sr.failed()) {
                     sr.fallback(self.mpv)?;
@@ -183,7 +211,7 @@ impl<'mpv> Renderer<'mpv> {
                         rotation,
                         mirrored,
                         #[cfg(target_os = "macos")]
-                        !sr.active(),
+                        sr.native_mode(),
                     )
                 } else {
                     result
@@ -194,6 +222,11 @@ impl<'mpv> Renderer<'mpv> {
                 .map(|frame| frame.map(Frame::Pixels)),
         }?;
         if !mirrored {
+            return Ok(frame);
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(frame))) if frame.yuv().is_some())
+        {
             return Ok(frame);
         }
         let Some(frame) = frame else {

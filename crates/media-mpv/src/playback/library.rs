@@ -1,10 +1,20 @@
 use std::{io, path::PathBuf};
 
+#[cfg(target_os = "macos")]
+pub(super) const VIDEO_TOOLBOX: &std::ffi::CStr = c"mpv_giligili_render_videotoolbox_v1";
+
 pub(super) fn load_library() -> io::Result<()> {
     if libmpv2_sys::library().is_some() {
         return Ok(());
     }
-    let path = library_path()?;
+    #[cfg(target_os = "macos")]
+    let result = load_macos_library();
+    #[cfg(not(target_os = "macos"))]
+    let result = load(library_path()?);
+    result
+}
+
+fn load(path: PathBuf) -> io::Result<()> {
     unsafe { libmpv2_sys::load(&path) }.map_err(|error| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let hint = if path.is_absolute() {
@@ -33,15 +43,50 @@ fn library_path() -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn library_path() -> io::Result<PathBuf> {
+fn load_macos_library() -> io::Result<()> {
+    const LIBRARY: &str = "libmpv.2.dylib";
     let exe = std::env::current_exe()?;
     let directory = exe.parent().ok_or_else(|| io::Error::other("无法定位应用目录"))?;
-    let directory = if directory.ends_with("Contents/MacOS") {
-        directory.join("../Frameworks")
-    } else if cfg!(target_arch = "aarch64") {
-        PathBuf::from("/opt/homebrew/opt/mpv/lib")
+    if directory.ends_with("Contents/MacOS") {
+        return load(directory.join("../Frameworks").join(LIBRARY));
+    }
+
+    if std::env::var_os("GILIGILI_TEST_STOCK_LIBMPV").is_none() {
+        let configured = std::env::var_os("GILIGILI_PATCHED_LIBMPV")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .map(|root| root.join("target"))
+            .filter(|target| directory.starts_with(target))
+            .map(|target| target.join("mpv/build").join(LIBRARY))
+            .filter(|path| path.is_file());
+        let built = option_env!("GILIGILI_BUILT_LIBMPV").map(PathBuf::from);
+        let built = built.filter(|path| Some(path) != configured.as_ref());
+        for path in configured.into_iter().chain(built).chain(local) {
+            let result = unsafe {
+                libmpv2_sys::load_checked(&path, |library| {
+                    library
+                        .get::<*const ()>(VIDEO_TOOLBOX.to_bytes_with_nul())
+                        .map(drop)
+                        .map_err(|_| io::Error::other("缺少 VideoToolbox 原生帧扩展"))
+                })
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => eprintln!("开发版 libmpv 加载失败（{error}），尝试备用库"),
+            }
+        }
+    }
+
+    let homebrew = if cfg!(target_arch = "aarch64") {
+        "/opt/homebrew/opt/mpv/lib"
     } else {
-        PathBuf::from("/usr/local/opt/mpv/lib")
+        "/usr/local/opt/mpv/lib"
     };
-    Ok(directory.join("libmpv.2.dylib"))
+    let path = PathBuf::from(homebrew).join(LIBRARY);
+    unsafe { libmpv2_sys::load(&path) }.map_err(|error| {
+        io::Error::new(error.kind(), format!("请安装或更新 Homebrew 的 mpv 软件包（{error}）"))
+    })
 }

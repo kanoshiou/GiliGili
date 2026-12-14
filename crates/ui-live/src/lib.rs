@@ -283,7 +283,7 @@ impl LiveView {
             details_open: false,
             details_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
-            frame: cx.new(|_| VideoFrame::default()),
+            frame: cx.new(VideoFrame::for_playback),
             player_window: PlayerWindow::default(),
             fullscreen: None,
             auto_fullscreen: AutoFullscreen::new(matches!(visit, LiveVisit::Open(_))),

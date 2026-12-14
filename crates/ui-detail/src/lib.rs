@@ -781,7 +781,7 @@ impl DetailView {
             control_menu: player::menu::ControlMenu::default(),
             keyboard_picker: None,
             settings_error: None,
-            frame: cx.new(|_| VideoFrame::default()),
+            frame: cx.new(VideoFrame::for_playback),
             slider,
             controls,
             controls_focus,

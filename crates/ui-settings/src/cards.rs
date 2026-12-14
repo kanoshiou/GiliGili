@@ -97,8 +97,11 @@ impl Card {
         match self {
             Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
             Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
+            #[cfg(target_os = "macos")]
+            Self::PlaybackQuality => Some("默认画质与音质下次播放生效"),
+            #[cfg(not(target_os = "macos"))]
             Self::PlaybackQuality => Some("修改后下次播放生效"),
-            Self::Enhancement => Some("仅在放大时启用，持续掉帧时自动降级"),
+            Self::Enhancement => Some("点播画面放大时生效，持续掉帧时自动降级"),
             Self::Network => Some("协议、代理与重试设置下次启动生效"),
             #[cfg(target_os = "linux")]
             Self::WindowAndSystem => Some("系统标题栏修改后重启生效"),

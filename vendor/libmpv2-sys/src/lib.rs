@@ -83,10 +83,18 @@ pub unsafe fn verify(path: &std::path::Path) -> io::Result<()> {
 }
 
 pub unsafe fn load(path: &std::path::Path) -> io::Result<()> {
+    unsafe { load_checked(path, |_| Ok(())) }
+}
+
+pub unsafe fn load_checked(
+    path: &std::path::Path,
+    validate: impl FnOnce(&libloading::Library) -> io::Result<()>,
+) -> io::Result<()> {
     static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if API.get().is_none() {
         let api = unsafe { open(path)? };
+        validate(&api.library)?;
         let _ = API.set(api);
     }
     Ok(())

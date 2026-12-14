@@ -740,7 +740,9 @@ fn play_url(
             {
                 let deadline = if stream.ready() {
                     let deadline = next_position.min(next_status);
-                    if renderer.is_some() && status.phase == Phase::Playing {
+                    if matches!(status.phase, Phase::Paused | Phase::Ended) {
+                        next_status
+                    } else if renderer.is_some() && status.phase == Phase::Playing {
                         deadline.max(last_frame_at + POSITION_INTERVAL)
                     } else {
                         deadline
@@ -912,8 +914,13 @@ fn play_url(
                 Event::AudioReconfig => reconfigured = true,
                 Event::Seek => {
                     #[cfg(target_os = "macos")]
-                    if let Some(renderer) = renderer {
-                        renderer.discard_pending_frame();
+                    {
+                        pending_frame = None;
+                        reporter.discard_frame();
+                        render_retry = None;
+                        if let Some(renderer) = renderer {
+                            renderer.discard_pending_frame();
+                        }
                     }
                     stream.observe(StreamEvent::Seeking);
                     if let Some(renderer) = renderer {
@@ -958,6 +965,7 @@ fn play_url(
         #[cfg(target_os = "macos")]
         let render_due = stream.loaded()
             && (render_requested
+                || (stream.waiting_for_playback() && pending_frame.is_none())
                 || reconfigured
                 || redraw
                 || render_retry.is_some_and(|retry| now >= retry || status_changed)
@@ -1142,7 +1150,10 @@ fn play_url(
                         .as_ref()
                         .and_then(|v| v.source_fps)
                         .map(|fps| fps * current.speed);
-                    if !playing || !sr.active() || current.speed != status.speed {
+                    if !playing
+                        || current.super_resolution.pipeline.is_none()
+                        || current.speed != status.speed
+                    {
                         sr.monitor = Default::default();
                     } else if sr.monitor.overloaded(observed_at, &current.stats, fps) {
                         sr.downgrade();

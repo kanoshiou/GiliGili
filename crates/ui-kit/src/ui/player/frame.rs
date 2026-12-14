@@ -7,6 +7,8 @@ use gpui_kit::{
 use media_core::playback::{BgraImage, Frame, PictureFit, Player, SharedFrame, StartupStage, StartupTrace};
 use smallvec::smallvec;
 use ui_core::playback::FrameOutput;
+#[cfg(target_os = "macos")]
+use ui_core::services::CurrentSettings;
 
 use super::ASPECT_RATIO;
 
@@ -76,6 +78,10 @@ impl RenderedFrame {
 pub struct VideoFrame {
     pub current: Option<RenderedFrame>,
     first_paint: Option<Rc<FirstPaint>>,
+    #[cfg(target_os = "macos")]
+    sdr_to_hdr: bool,
+    #[cfg(target_os = "macos")]
+    _settings: Option<gpui_kit::Subscription>,
 }
 
 struct FirstPaint {
@@ -85,12 +91,43 @@ struct FirstPaint {
 }
 
 impl VideoFrame {
+    pub fn for_playback(_cx: &mut Context<Self>) -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            sdr_to_hdr: _cx
+                .try_global::<CurrentSettings>()
+                .is_some_and(|settings| settings.0.media.sdr_to_hdr),
+            #[cfg(target_os = "macos")]
+            _settings: Some(_cx.observe_global::<CurrentSettings>(|view, cx| {
+                let enabled = cx.global::<CurrentSettings>().0.media.sdr_to_hdr;
+                if view.sdr_to_hdr != enabled {
+                    view.sdr_to_hdr = enabled;
+                    if let Some(SharedFrame::CoreVideo(frame)) =
+                        view.current.as_ref().and_then(|frame| frame.shared.as_ref())
+                    {
+                        frame.set_sdr_to_hdr(enabled);
+                        cx.notify();
+                    }
+                }
+            })),
+            ..Self::default()
+        }
+    }
+
+    fn prepare(&self, frame: Frame) -> RenderedFrame {
+        #[cfg(target_os = "macos")]
+        if let Frame::Shared(SharedFrame::CoreVideo(frame)) = &frame {
+            frame.set_sdr_to_hdr(self.sdr_to_hdr);
+        }
+        RenderedFrame::new(frame)
+    }
+
     pub fn replace(&mut self, frame: Option<Frame>, window: &mut Window, cx: &mut Context<Self>) {
         if frame.is_none() {
             self.clear(Some(window), cx);
             return;
         }
-        let new = frame.map(RenderedFrame::new);
+        let new = frame.map(|frame| self.prepare(frame));
         let presented = self.first_paint.is_none()
             && self
                 .current
@@ -104,7 +141,7 @@ impl VideoFrame {
     }
 
     pub fn replace_for_layout(&mut self, frame: Frame, window: &mut Window, cx: &mut Context<Self>) {
-        self.swap_image(Some(RenderedFrame::new(frame)), window, cx);
+        self.swap_image(Some(self.prepare(frame)), window, cx);
         cx.notify();
     }
 
@@ -271,4 +308,29 @@ fn write_png(image: BgraImage) -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?;
     file.persist_noclobber(&path).map_err(|error| error.to_string())?;
     Ok(path)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn sdr_to_hdr_tracks_playback_settings_without_affecting_previews() {
+    use gpui_kit::{TestAppContext, TestDispatcher};
+
+    let app = TestAppContext::build(TestDispatcher::new(0), None);
+    let (player, preview) = app.update(|cx| {
+        let mut settings = CurrentSettings(Default::default());
+        settings.0.media.sdr_to_hdr = true;
+        cx.set_global(settings);
+        (cx.new(VideoFrame::for_playback), cx.new(|_| VideoFrame::default()))
+    });
+    for enabled in [true, false, true] {
+        app.update(|cx| {
+            let mut settings = cx.global::<CurrentSettings>().0.clone();
+            settings.media.sdr_to_hdr = enabled;
+            CurrentSettings::publish(settings, cx);
+        });
+        app.update(|cx| {
+            assert_eq!(player.read(cx).sdr_to_hdr, enabled);
+            assert!(!preview.read(cx).sdr_to_hdr);
+        });
+    }
 }

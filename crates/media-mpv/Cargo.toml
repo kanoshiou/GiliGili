@@ -20,7 +20,16 @@ url.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 glow.workspace = true
+half = { version = "2.7", default-features = false }
 libc = "0.2"
+block2 = "0.6.2"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSString", "NSError"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-io-surface", "MTLAllocation", "MTLCommandBuffer", "MTLCommandEncoder",
+    "MTLCommandQueue", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLDevice",
+    "MTLLibrary", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes",
+] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFBase", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn", "objc2-io-surface"] }
 objc2-io-surface = { version = "0.3.2", default-features = false, features = ["IOSurfaceRef", "objc2-core-foundation"] }
@@ -35,3 +44,11 @@ video-frame.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 video-frame.workspace = true
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+anyhow = "1"
+sha2.workspace = true
+tempfile.workspace = true
