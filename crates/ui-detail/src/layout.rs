@@ -217,7 +217,7 @@ impl DetailView {
             let height = if self.media.audio_only {
                 player::AUDIO_HEIGHT
             } else {
-                width / player::ASPECT_RATIO
+                (width / player::ASPECT_RATIO).min(self.inline_stage_height_limit())
             };
             (PlayerLayout::Inline([width, height]), sidebar)
         };
@@ -607,6 +607,10 @@ impl DetailView {
         )
     }
 
+    fn inline_stage_height_limit(&self) -> f32 {
+        self.content_height * INLINE_STAGE_HEIGHT_SHARE
+    }
+
     fn video_columns(&self, shell: PlaybackShell) -> ColumnWidths {
         let stacked = self.playback_kind().is_local_file()
             || self.media.audio_only
@@ -615,7 +619,7 @@ impl DetailView {
         if self.media.audio_only {
             shell.column_widths(self.content_width, sidebar, self.sidebar_width)
         } else {
-            let stage_limit = self.content_height * INLINE_STAGE_HEIGHT_SHARE * player::ASPECT_RATIO;
+            let stage_limit = self.inline_stage_height_limit() * player::ASPECT_RATIO;
             shell.fitted_column_widths(self.content_width, sidebar, self.sidebar_width, stage_limit)
         }
     }
