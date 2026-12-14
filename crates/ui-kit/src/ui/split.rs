@@ -21,12 +21,17 @@ pub fn resize_rail(
     palette: Palette,
     state: ResizeHandleState,
 ) -> Option<Div> {
+    let color = rgb(if palette.follows_wallpaper() {
+        palette.accent
+    } else {
+        palette.ink
+    });
     let (line, grip) = match state {
         ResizeHandleState::Idle if edge.is_none() => return None,
         ResizeHandleState::Idle => (palette.panel_border(), None),
-        ResizeHandleState::Hovered => (rgb(palette.ink).opacity(0.24), Some(0.50)),
-        ResizeHandleState::Pressed => (rgb(palette.ink).opacity(0.34), Some(0.64)),
-        ResizeHandleState::Dragging => (rgb(palette.ink).opacity(0.42), Some(0.76)),
+        ResizeHandleState::Hovered => (color.opacity(0.24), Some(0.50)),
+        ResizeHandleState::Pressed => (color.opacity(0.34), Some(0.64)),
+        ResizeHandleState::Dragging => (color.opacity(0.42), Some(0.76)),
     };
     let line = div().absolute().bg(line);
     let rail = div().absolute();
@@ -67,7 +72,7 @@ pub fn resize_rail(
                 };
                 let origin = point(center.x - grip_size.width / 2., center.y - grip_size.height / 2.);
                 let bounds = Bounds::new(origin, grip_size);
-                window.paint_quad(fill(bounds, rgb(palette.ink).opacity(grip)).corner_radii(px(1.5)));
+                window.paint_quad(fill(bounds, color.opacity(grip)).corner_radii(px(1.5)));
             },
         )
         .absolute()
