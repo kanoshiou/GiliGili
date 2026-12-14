@@ -133,10 +133,10 @@ impl UserCardGrid {
     ) -> Div {
         let grid = self.0;
         let height = rem(CARD_HEIGHT).to_pixels(window.rem_size());
-        let heights = std::iter::repeat_n(height, count.div_ceil(usize::from(grid.columns)));
-        div()
-            .w_full()
-            .child(grid.visible_rows_with_row_gap(count, heights, px(grid.gap), build))
+        div().w_full().child(
+            grid.uniform_rows(count, height, px(grid.gap), build)
+                .with_adjacent_rows(),
+        )
     }
 }
 

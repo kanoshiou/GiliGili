@@ -533,25 +533,30 @@ fn present_cover(
     let Some(image) = image.filter(|_| visual.opacity > 0.) else {
         return surface;
     };
-    surface.child(
-        div().size_full().opacity(visual.opacity).child(
-            canvas(
-                move |_, _, _| image,
-                move |bounds, image, window, _| {
-                    let inset = (1. - visual.scale) * 0.5;
-                    let origin = bounds.origin
-                        + gpui_kit::point(bounds.size.width * inset, bounds.size.height * inset);
-                    let scaled = Bounds::new(
-                        origin,
-                        size(bounds.size.width * visual.scale, bounds.size.height * visual.scale),
-                    );
-                    let image_bounds = ObjectFit::Cover.get_bounds(scaled, image.size(0));
-                    let _ = window.paint_image(scaled, image_bounds, radius.into(), image, 0, false);
-                },
-            )
-            .size_full(),
-        ),
+    let picture = canvas(
+        move |_, _, _| image,
+        move |bounds, image, window, _| {
+            let scaled = if visual.scale == 1. {
+                bounds
+            } else {
+                let inset = (1. - visual.scale) * 0.5;
+                let origin = bounds.origin
+                    + gpui_kit::point(bounds.size.width * inset, bounds.size.height * inset);
+                Bounds::new(
+                    origin,
+                    size(bounds.size.width * visual.scale, bounds.size.height * visual.scale),
+                )
+            };
+            let image_bounds = ObjectFit::Cover.get_bounds(scaled, image.size(0));
+            let _ = window.paint_image(scaled, image_bounds, radius.into(), image, 0, false);
+        },
     )
+    .size_full();
+    if visual.opacity == 1. {
+        surface.child(picture)
+    } else {
+        surface.child(div().size_full().opacity(visual.opacity).child(picture))
+    }
 }
 
 pub fn deferred_cover(

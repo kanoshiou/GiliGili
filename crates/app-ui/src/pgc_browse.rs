@@ -1620,10 +1620,12 @@ impl MainView {
                         .then(|| view.pgc_library.cover_revision(style.kind));
                     let mut covers = state.grid_reveal.borrow_mut();
                     covers.prepare(cards.len(), follow_revision);
+                    let cover = |index| cards.card(index).cover.as_ref();
+                    rows.preload_covers(style.layout.cover, style.cover_style(), cover, window, cx);
                     let batch = covers.covers.prepare(
                         rows.cover_viewport(style.layout.cover, &page.scroll),
                         style.cover_style(),
-                        |index| (index, cards.card(index).cover.as_ref()),
+                        |index| (index, cover(index)),
                         window,
                         cx,
                     );

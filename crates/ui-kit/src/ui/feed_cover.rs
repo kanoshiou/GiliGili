@@ -66,7 +66,6 @@ struct CoverKey {
 struct CoverRequest {
     distance: Pixels,
     key: CoverKey,
-    view: EntityId,
 }
 
 #[derive(Clone, Copy)]
@@ -270,11 +269,12 @@ impl FeedCovers {
             Visibility::Visible => {}
             Visibility::Distant => return None,
             Visibility::Nearby(distance) => {
-                covers.windows.entry(window_id).or_default().nearby.push(CoverRequest {
-                    key,
-                    view,
-                    distance,
-                });
+                covers
+                    .windows
+                    .entry(window_id)
+                    .or_default()
+                    .nearby
+                    .push(CoverRequest { key, distance });
                 return None;
             }
         }
@@ -316,19 +316,18 @@ impl FeedCovers {
                     .entry(window_id)
                     .or_default()
                     .use_cover(key.clone(), CoverUse::Visible);
-                Self::start_loading(key, view, now, gpui::Priority::Medium, cx);
+                Self::start_loading(key, Some(view), now, cx);
             }
         }
         fallback
     }
 
-    fn start_loading(
-        key: CoverKey,
-        view: EntityId,
-        now: Instant,
-        priority: gpui::Priority,
-        cx: &mut App,
-    ) {
+    fn start_loading(key: CoverKey, view: Option<EntityId>, now: Instant, cx: &mut App) {
+        let priority = if view.is_some() {
+            gpui::Priority::Medium
+        } else {
+            gpui::Priority::Low
+        };
         let app = ui_core::services::application(cx);
         let source = key.clone();
         let state = Arc::new(CoverLoad::default());
@@ -355,9 +354,14 @@ impl FeedCovers {
                 cx.update(|cx| Self::loaded(key, now, image, cx));
             }
         });
-        cx.global_mut::<Self>()
-            .loading
-            .insert(key, LoadingCover { _task: task, views: HashSet::from([view]), state });
+        cx.global_mut::<Self>().loading.insert(
+            key,
+            LoadingCover {
+                _task: task,
+                views: view.into_iter().collect(),
+                state,
+            },
+        );
     }
 
     fn reserved_bytes(&self, key: &CoverKey) -> usize {
@@ -392,7 +396,7 @@ impl FeedCovers {
             requests.sort_by(|a, b| f32::from(a.distance).total_cmp(&f32::from(b.distance)));
             let mut budget = covers.warm_budget(limit);
             let now = Instant::now();
-            for CoverRequest { key, view, .. } in requests {
+            for CoverRequest { key, .. } in requests {
                 let covers = cx.global_mut::<Self>();
                 let cached = covers
                     .cached(&key)
@@ -411,15 +415,13 @@ impl FeedCovers {
                 }
                 if let Some(cover) = covers.decoded.get_mut(&key) {
                     cover.used = now;
-                } else if let Some(loading) = covers.loading.get_mut(&key) {
-                    loading.views.insert(view);
                 }
                 let Some(window) = covers.windows.get_mut(&window_id) else {
                     break;
                 };
                 window.use_cover(key.clone(), CoverUse::Warm);
                 if start {
-                    Self::start_loading(key, view, now, gpui::Priority::Low, cx);
+                    Self::start_loading(key, None, now, cx);
                 }
             }
         }
@@ -713,9 +715,10 @@ pub fn feed_cover(url: Option<&str>) -> Div {
     div().size_full().child(FeedCover(url.map(Arc::from)))
 }
 
-pub fn load_feed_cover(
+pub(super) fn load_feed_cover(
     url: &str,
     size: Size<Pixels>,
+    visibility: Visibility,
     window: &Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
@@ -724,7 +727,7 @@ pub fn load_feed_cover(
             url: Arc::from(url),
             resolution: CoverResolution::for_display(size, window.scale_factor()),
         },
-        Visibility::Visible,
+        visibility,
         window,
         cx,
     )

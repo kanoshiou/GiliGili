@@ -185,6 +185,7 @@ struct FeedState {
     retained: Option<Range<usize>>,
     refresh_buffer: Vec<Card>,
     cover_reveal: RefCell<CoverReveal>,
+    titles: RefCell<Option<render::TitleLayout>>,
     status: Status,
     revalidation: Option<Task<()>>,
     request_started: Instant,
@@ -203,6 +204,7 @@ impl FeedState {
             retained: None,
             refresh_buffer: Vec::new(),
             cover_reveal: RefCell::default(),
+            titles: RefCell::default(),
             status: Status::Ready,
             revalidation: None,
             request_started: now,
@@ -230,6 +232,7 @@ impl FeedState {
                 .map(|card| positions.get(&(&card.target, &card.cover)).copied()),
         );
         self.cards = page.cards;
+        *self.titles.get_mut() = None;
         self.next = page.next;
         self.loaded_cursors.clear();
         self.last_prefetch_card_count = None;
@@ -317,6 +320,7 @@ impl FeedState {
                     );
                     self.retained = (fresh.len() > boundary).then_some(boundary..fresh.len());
                     self.cards = fresh;
+                    *self.titles.get_mut() = None;
                     *self.cover_reveal.get_mut() = CoverReveal::new(self.cards.len());
                 }
                 changed
@@ -325,6 +329,7 @@ impl FeedState {
                 let cards: Vec<_> = page.cards.into_iter().filter(unique).collect();
                 let changed = matches!(operation, LoadKind::Refresh(_)) && self.has_new_cards(&cards);
                 self.cards = cards;
+                *self.titles.get_mut() = None;
                 self.retained = None;
                 self.refresh_buffer.clear();
                 *self.cover_reveal.get_mut() = CoverReveal::new(self.cards.len());
@@ -359,6 +364,7 @@ impl FeedState {
         let offset = scroll.offset();
         scroll.set_offset(point(offset.x, offset.y + height));
         self.cards.drain(..removed);
+        *self.titles.get_mut() = None;
         self.cover_reveal.get_mut().trim(removed);
         self.retained = self.retained.take().and_then(|range| {
             let start = range.start.saturating_sub(removed);

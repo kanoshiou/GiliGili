@@ -180,9 +180,6 @@ taffy = { opt-level = 2 }
 [profile.release.package.giligili]
 strip = "symbols"
 
-[profile.release.package.app-ui]
-opt-level = "s"
-
 [profile.release.package.ui-account]
 opt-level = "s"
 
@@ -201,9 +198,6 @@ opt-level = "s"
 [profile.release.package.ui-dynamics]
 opt-level = "s"
 
-[profile.release.package.ui-kit]
-opt-level = "s"
-
 [profile.release.package.ui-library]
 opt-level = "s"
 
@@ -211,9 +205,6 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.ui-messages]
-opt-level = "s"
-
-[profile.release.package.ui-search]
 opt-level = "s"
 
 [profile.release.package.ui-settings]
@@ -229,7 +220,7 @@ strip = "symbols"
 debug = "line-tables-only"
 
 [profile.dist.package.app-ui]
-opt-level = "z"
+opt-level = 3
 
 [profile.dist.package.ui-account]
 opt-level = "z"
@@ -250,7 +241,7 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-kit]
-opt-level = "z"
+opt-level = 3
 
 [profile.dist.package.ui-library]
 opt-level = "z"
@@ -262,7 +253,7 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-search]
-opt-level = "z"
+opt-level = 3
 
 [profile.dist.package.ui-settings]
 opt-level = "z"

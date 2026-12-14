@@ -36,6 +36,13 @@ use crate::{
 
 use super::{AppendTrigger, CardFocus, Feed, Status, actions::Feedback};
 
+pub(super) struct TitleLayout {
+    font: gpui_kit::Font,
+    width: f32,
+    scale: f32,
+    wraps: Vec<Option<bool>>,
+}
+
 struct FeedCard<'a> {
     card: &'a Card,
     keyboard: &'a std::cell::RefCell<super::super::GridSelection<CardTarget>>,
@@ -286,11 +293,27 @@ impl MainView {
             title_style.font_family =
                 cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned().into();
             title_style.font_weight = VideoTile::TITLE_WEIGHT;
-            let cards = |first, indices: Vec<usize>| {
+            let font = title_style.font();
+            let mut cache = state.titles.borrow_mut();
+            if cache.as_ref().is_some_and(|layout| {
+                layout.width != card.width || layout.scale != scale || layout.font != font
+            }) {
+                *cache = None;
+            }
+            let layout = cache.get_or_insert_with(|| TitleLayout {
+                font,
+                width: card.width,
+                scale,
+                wraps: Vec::new(),
+            });
+            layout.wraps.resize(state.cards.len(), None);
+            let mut cards = |first, indices: Vec<usize>| {
                 let heights = indices.chunks(columns).map(|row| {
-                    let wraps = row
-                        .iter()
-                        .any(|&index| card.title_wraps(&state.cards[index].title, &title_style, window));
+                    let wraps = row.iter().any(|&index| {
+                        *layout.wraps[index].get_or_insert_with(|| {
+                            card.title_wraps(&state.cards[index].title, &title_style, window)
+                        })
+                    });
                     let lines = if wraps { 2. } else { 1. };
                     card.height_without_title() + card.title_line * lines
                 });
@@ -337,47 +360,46 @@ impl MainView {
                                 return Vec::new();
                             };
                             let active_target = state.keyboard.borrow().active().cloned();
+                            let style =
+                                CoverStyle::Feed(gpui_kit::size(px(card.width), card.cover_height));
+                            let cover = |position: usize| state.cards[indices[position]].cover.as_ref();
+                            rows.preload_covers(card.cover_height, style, cover, window, cx);
                             let covers = state.cover_reveal.borrow_mut().prepare(
                                 rows.cover_viewport(card.cover_height, &page.scroll),
-                                CoverStyle::Feed(gpui_kit::size(px(card.width), card.cover_height)),
-                                |position| {
-                                    let index = indices[position];
-                                    (index, state.cards[index].cover.as_ref())
-                                },
+                                style,
+                                |position| (indices[position], cover(position)),
                                 window,
                                 cx,
                             );
-                            rows.render_rows(|positions, height, row| {
-                                row.children(positions.map(|position| {
-                                    let index = indices[position];
-                                    let item = &state.cards[index];
-                                    let cover = covers.render(position, item.cover.as_ref(), cx);
-                                    let focus = home
-                                        .focus
-                                        .borrow_mut()
-                                        .entry(item.target.clone())
-                                        .or_insert_with(|| CardFocus {
-                                            play: cx.focus_handle().tab_stop(true),
-                                            later: cx.focus_handle().tab_stop(true),
-                                        })
-                                        .clone();
-                                    view.feed_card(
-                                        FeedCard {
-                                            card: item,
-                                            keyboard: &state.keyboard,
-                                            feed,
-                                            visit: visit.clone(),
-                                            focus,
-                                            selected: active_target.as_ref() == Some(&item.target),
-                                            cover,
-                                            title_height: height - card.height_without_title(),
-                                        },
-                                        card,
-                                        palette,
-                                        window,
-                                        cx,
-                                    )
-                                }))
+                            rows.render_with_height(|position, height| {
+                                let index = indices[position];
+                                let item = &state.cards[index];
+                                let cover = covers.render(position, item.cover.as_ref(), cx);
+                                let focus = home
+                                    .focus
+                                    .borrow_mut()
+                                    .entry(item.target.clone())
+                                    .or_insert_with(|| CardFocus {
+                                        play: cx.focus_handle().tab_stop(true),
+                                        later: cx.focus_handle().tab_stop(true),
+                                    })
+                                    .clone();
+                                view.feed_card(
+                                    FeedCard {
+                                        card: item,
+                                        keyboard: &state.keyboard,
+                                        feed,
+                                        visit: visit.clone(),
+                                        focus,
+                                        selected: active_target.as_ref() == Some(&item.target),
+                                        cover,
+                                        title_height: height - card.height_without_title(),
+                                    },
+                                    card,
+                                    palette,
+                                    window,
+                                    cx,
+                                )
                             })
                         })
                         .unwrap_or_default()
@@ -579,7 +601,7 @@ impl MainView {
             && (focus.play.is_focused(window) || focus.later.is_focused(window));
         let expose_later = preview.is_some() || keyboard_focus;
         let date = match feed {
-            Feed::Recommended(Source::Web | Source::Desktop) => card
+            Feed::Recommended(Source::Web | Source::Desktop) if width >= 350. * scale => card
                 .published
                 .and_then(|unix| DateTime::from_timestamp(unix, 0))
                 .map(|date| date.with_timezone(&Local).format("%Y-%m-%d").to_string()),
@@ -617,7 +639,8 @@ impl MainView {
                 .child(card.owner.clone())
                 .into_any_element(),
         };
-        let hover_card = Rc::new(card.clone());
+        let shared = Rc::new(card.clone());
+        let hover_card = shared.clone();
         let hover_end = hover_card.clone();
         let play_focus = focus.play.clone();
         let title = card.title.clone();
@@ -705,22 +728,17 @@ impl MainView {
                     .opacity(visual.text)
                     .child(div().flex_1().min_w_0().truncate().child(creator))
                     .children(card.followed.then(|| ui::badge(palette, "已关注", None, false)))
-                    .children(
-                        (width >= 350. * scale)
-                            .then_some(date)
-                            .flatten()
-                            .map(|date| div().flex_none().child(date)),
-                    )
+                    .children(date.map(|date| div().flex_none().child(date)))
                     .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
                     .children(card.danmaku.map(|count| layout.metric(IconName::Captions, count)))
                     .child(layout.more_button("feed-card-more").dropdown_menu_with_anchor(
                         Anchor::TopRight,
-                        self.card_menu_items(feed, card, true, cx),
+                        self.card_menu_items(feed, shared.clone(), true, cx),
                     )),
             );
         let element =
             element.when(selected, |element| element.child(super::super::selection_outline(palette)));
-        let menu = self.card_menu_items(feed, card, video.is_none(), cx);
+        let menu = self.card_menu_items(feed, shared, video.is_none(), cx);
         let element = keyboard.borrow().track_hover(element, card.target.clone());
         VideoCardMenu::bind_with_menu(element, video, menu)
     }
@@ -742,16 +760,15 @@ impl MainView {
     fn card_menu_items(
         &self,
         feed: Feed,
-        card: &Card,
+        card: Rc<Card>,
         standalone: bool,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let quick_look = match &card.target {
-            CardTarget::Video(id) if standalone => Some(Self::feed_video_menu(feed, card, id, cx)),
+            CardTarget::Video(id) if standalone => Some(Self::feed_video_menu(feed, &card, id, cx)),
             _ => None,
         };
         let view = cx.weak_entity();
-        let card = card.clone();
         let accounts = super::AccountRevision::read(cx);
         move |mut menu, window, cx| {
             let action = |label, command: MenuAction| {

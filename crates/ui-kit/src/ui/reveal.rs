@@ -7,13 +7,17 @@ use std::{
 use app_core::CoverSize;
 use gpui_kit::{App, Div, Pixels, RenderImage, Size, Task, Window, base::animation::cubic_bezier};
 
-use super::feed_cover;
+use super::{
+    CoverVariant, feed_cover,
+    image_cache::{ImageCache, ImageKey},
+    image_policy::Visibility,
+};
 
-const MAX_WAIT: Duration = Duration::from_millis(170);
-const ROW_DELAY: Duration = Duration::from_millis(35);
-const COLUMN_DELAY: Duration = Duration::from_millis(18);
-const ENTRANCE: Duration = Duration::from_millis(240);
-const QUICK_FADE: Duration = Duration::from_millis(120);
+const MAX_WAIT: Duration = Duration::from_millis(32);
+const ROW_DELAY: Duration = Duration::from_millis(12);
+const COLUMN_DELAY: Duration = Duration::from_millis(6);
+const ENTRANCE: Duration = Duration::from_millis(120);
+const QUICK_FADE: Duration = Duration::from_millis(80);
 const INITIAL_SCALE: f32 = 0.985;
 const INITIAL_TEXT: f32 = 0.45;
 
@@ -115,8 +119,20 @@ pub enum CoverStyle {
 impl CoverStyle {
     fn load(self, url: &str, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
         match self {
-            Self::Feed(size) => feed_cover::load_feed_cover(url, size, window, cx),
+            Self::Feed(size) => feed_cover::load_feed_cover(url, size, Visibility::Visible, window, cx),
             Self::Sized { size, .. } => super::load_sized_cover(url, size, window, cx),
+        }
+    }
+
+    pub(super) fn preload(self, url: &str, distance: Pixels, window: &Window, cx: &mut App) {
+        match self {
+            Self::Feed(size) => {
+                feed_cover::load_feed_cover(url, size, Visibility::Nearby(distance), window, cx);
+            }
+            Self::Sized { size, .. } => {
+                let key = ImageKey::Cover(CoverVariant::Sized(size).source(url));
+                ImageCache::nearby(key, distance, size.rgba_bytes(), window, cx);
+            }
         }
     }
 
@@ -298,6 +314,10 @@ impl RevealFrame<'_> {
                 }
                 return;
             }
+            Cover::New if self.scrolling => {
+                *cover = Cover::Shown;
+                return;
+            }
             previous if self.scrolling || matches!(previous, Cover::Late) => {
                 *cover = Cover::Playing(Motion::Fade {
                     start: self.now,
@@ -388,25 +408,27 @@ impl RevealFrame<'_> {
         if self.redraw {
             window.request_animation_frame();
         }
+        let Some(at) = self.wake_at else {
+            self.reveal.wake = None;
+            return;
+        };
         if self
             .reveal
             .wake
             .as_ref()
-            .is_some_and(|(at, _)| *at > self.now && self.wake_at.is_none_or(|next| *at <= next))
+            .is_some_and(|(next, _)| *next > self.now && *next <= at)
         {
             return;
         }
         let view = window.current_view();
-        self.reveal.wake = self.wake_at.map(|at| {
-            let timer = cx
-                .background_executor()
-                .timer(at.saturating_duration_since(Instant::now()));
-            let task = cx.spawn(async move |cx| {
-                timer.await;
-                cx.update(|cx| cx.notify(view));
-            });
-            (at, task)
+        let timer = cx
+            .background_executor()
+            .timer(at.saturating_duration_since(Instant::now()));
+        let task = cx.spawn(async move |cx| {
+            timer.await;
+            cx.update(|cx| cx.notify(view));
         });
+        self.reveal.wake = Some((at, task));
     }
 }
 
@@ -538,6 +560,25 @@ mod tests {
         reveal.retain_shown([None, None]);
         reveal.viewport.observe(px(0.));
         assert!(!reveal.frame(now, true).scrolling);
+    }
+
+    #[test]
+    fn prefetched_rows_show_immediately_while_late_images_fade_in() {
+        let now = Instant::now();
+        let mut reveal = CoverReveal::new(4);
+        reveal.viewport.observe(px(0.));
+        reveal.viewport.observe(px(-240.));
+        let mut frame = reveal.frame(now, true);
+        frame.grid(&[2, 3], 2, |i| i == 2);
+        assert_eq!(frame.visual(2).opacity, 1.);
+        assert_eq!(frame.visual(3).opacity, 0.);
+        assert!(!frame.redraw);
+        let mut frame = reveal.frame(now + MAX_WAIT, true);
+        frame.grid(&[2, 3], 2, |_| true);
+        assert_eq!(frame.visual(2).opacity, 1.);
+        assert_eq!(frame.visual(3).opacity, 0.);
+        assert!(frame.redraw);
+        assert_eq!(reveal.frame(now + MAX_WAIT + QUICK_FADE, true).visual(3).opacity, 1.);
     }
 
     #[test]
