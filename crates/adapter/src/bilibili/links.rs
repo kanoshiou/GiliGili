@@ -1,3 +1,4 @@
+mod preview;
 pub(crate) use app_core::links::*;
 
 use url::Url;
@@ -5,6 +6,10 @@ use url::Url;
 use super::{Api, RequestError, http_error};
 
 impl LinkResolver for Api {
+    fn web_preview(&self, url: &Url) -> Option<WebPreview> {
+        preview::fetch(url)
+    }
+
     fn resolve_short_link(&self, input: &Url) -> Result<LinkTarget, RequestError> {
         let unavailable = || RequestError::Unavailable("短链接没有指向可识别的哔哩哔哩内容。".into());
         let Some(LinkTarget::Short(mut short)) = LinkTarget::from_web(input.as_str()) else {

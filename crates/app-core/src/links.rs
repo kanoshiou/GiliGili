@@ -706,6 +706,24 @@ fn parse_seconds(value: &str) -> Option<Duration> {
     Some(Duration::new(whole.parse().ok()?, nanos))
 }
 
+pub enum PreviewBlock {
+    Heading(String),
+    Paragraph(String),
+    Quote(String),
+    Image,
+}
+
+pub struct WebPreview {
+    pub blocks: Vec<PreviewBlock>,
+    pub destination: Url,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub detail: Option<String>,
+    pub cover: Option<Vec<u8>>,
+}
+
 pub trait LinkResolver {
+    fn web_preview(&self, url: &Url) -> Option<WebPreview>;
+
     fn resolve_short_link(&self, input: &Url) -> Result<LinkTarget, RequestError>;
 }
