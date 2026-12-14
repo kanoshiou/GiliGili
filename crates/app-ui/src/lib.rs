@@ -1274,6 +1274,15 @@ impl MainView {
             detail.set_related_filters(&self.settings.feed.filters);
             detail.set_segment_preferences(&self.settings.segments, cx);
         });
+        let comment_width = cx.subscribe_in(
+            &detail,
+            window,
+            |view, detail, change: &ui_detail::CommentWidthChanged, window, cx| {
+                if matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
+                    view.edit_settings(window, cx, |settings| settings.player_comment_width = change.0);
+                }
+            },
+        );
         let media = cx.subscribe_in(&detail, window, |view, detail, change: &MediaChange, window, cx| {
             if matches!(view.playback_route(), Some(Route::Detail { view: active, .. }) if active == detail) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
@@ -1428,6 +1437,7 @@ impl MainView {
             view: detail,
             _subscriptions: Rc::new([
                 search_text,
+                comment_width,
                 danmaku_preferences,
                 related,
                 media,

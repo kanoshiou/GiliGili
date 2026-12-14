@@ -14,6 +14,7 @@ use ui_kit::ui::{
         shell::{ColumnWidths, ExpandedSurface, InlineSidebar, PlaybackShell, footer_section},
     },
     scroll_latch::ScrollFrame,
+    width::{WidthHost, WidthPane, WidthResize, HIT_WIDTH, MIN_READING_WIDTH},
 };
 
 use super::{
@@ -78,6 +79,28 @@ impl PageLayout {
     }
 }
 
+impl WidthHost for DetailView {
+    type Target = ();
+
+    fn resize_state(&mut self) -> &mut WidthResize<()> {
+        &mut self.comment_resize
+    }
+
+    fn commit_width(
+        &mut self,
+        _pane: WidthPane<()>,
+        value: Option<(f32, bool)>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.comment_width.resized(value);
+        if next != self.comment_width {
+            cx.emit(super::CommentWidthChanged(next));
+        }
+        cx.notify();
+    }
+}
+
 impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_inline_danmaku(window, cx);
@@ -106,6 +129,7 @@ impl Render for DetailView {
         let root = self.detail_root(mode, cx).relative();
         match mode {
             Some(ExpandedPlayerMode::Fullscreen) => {
+                self.comment_resize.cancel();
                 let layout = self.expanded_layout(ExpandedPlayerMode::Fullscreen, window, cx);
                 let guide = self.list_guide(layout.sidebar.map(|sidebar| sidebar.width), window, cx);
                 self.fullscreen_content(root.children(guide.map(gpui_kit::deferred)), layout, window, cx)
@@ -257,7 +281,7 @@ impl DetailView {
         }
         let page_scroll_frame = self.page_scroll_latch.frame();
         let stage = self.page_stage(layout, window, cx);
-        let (lower_content, show_scroll_mini_player) =
+        let (lower_content, show_scroll_mini_player, width_hud) =
             self.page_lower_content(layout, has_related, &page_scroll_frame, window, cx);
         let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
             (None, Some(self.page_side_column(width, layout.shell, window, cx)))
@@ -306,6 +330,7 @@ impl DetailView {
                 div().id("video-main-scroll").child(main),
             ))
             .id("video-main-viewport")
+            .children(width_hud)
             .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
             .children(
                 show_scroll_mini_player
@@ -478,9 +503,9 @@ impl DetailView {
         frame: &ScrollFrame<ElementId>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Option<AnyElement>, bool) {
+    ) -> (Option<AnyElement>, bool, Option<Div>) {
         let [stage_width, _] = layout.player.stage();
-        let comment_width = layout.comment_width();
+
         let sidebar_has_comments = layout.theater().is_some_and(|layout| layout.sidebar.is_some())
             && self.player_sidebar_shows_comments();
         let narrow_page = !layout.is_theater() && layout.sidebar_width.is_none();
@@ -505,13 +530,51 @@ impl DetailView {
                     .child(related)
                     .into_any_element()
             });
-            return (content, true);
+            self.comment_resize.cancel();
+            return (content, true, None);
         }
-        let comments = (!sidebar_has_comments)
-            .then(|| self.comments_for_video(comment_width, frame, window, cx))
-            .flatten();
-        let show_scroll_mini_player = !layout.is_theater() && comments.is_some();
-        (comments.map(IntoElement::into_any_element), show_scroll_mini_player)
+        let viewport = layout.comment_width();
+        let minimum = MIN_READING_WIDTH * layout.shell.scale();
+        let maximum = (viewport - 2. * HIT_WIDTH).max(minimum).min(viewport);
+        let pane = WidthPane {
+            target: (),
+            viewport,
+            minimum: minimum.min(maximum),
+            maximum,
+        };
+        let available = self.prepare_resize(pane, window, cx);
+        let preview = self.comment_resize.preview(pane);
+        let saved = self.comment_width;
+        let (width, fill) = preview.unwrap_or_else(|| (pane.fit(saved), saved.is_auto()));
+        let Some(comments) = (!sidebar_has_comments)
+            .then(|| self.comments_for_video(width, frame, window, cx))
+            .flatten()
+        else {
+            self.comment_resize.cancel();
+            return (None, false, None);
+        };
+        let mut section = div()
+            .relative()
+            .w_full()
+            .child(div().w(px(width)).max_w_full().mx_auto().child(comments));
+        let hud = if available {
+            let offset = (pane.gutter(width) - HIT_WIDTH * 1.5).max(0.);
+            let scroll = self.scroll.clone();
+            section = section.child(self.width_overlay(
+                pane,
+                width,
+                offset,
+                Some(&scroll),
+                self.palette,
+                window,
+                cx,
+            ));
+            self.comment_resize
+                .hud(preview.is_some(), fill, || format!("{width:.0} px"), window, cx)
+        } else {
+            None
+        };
+        (Some(section.into_any_element()), !layout.is_theater(), hud)
     }
 
     fn page_episode_rail(

@@ -67,7 +67,7 @@ const TREE_PADDING: Rems = rem(12.);
 const COMMENT_CARD: &str = "comment-card";
 const THREAD_PADDING: Rems = rems(0.75);
 const PAGE_PADDING: Rems = rems(1.);
-const COMMENTS_MAX_WIDTH: Pixels = px(900.);
+const COMMENTS_MAX_WIDTH: Pixels = px(ui_core::preferences::DEFAULT_COMMENT_WIDTH);
 const BODY_MAX_WIDTH: Rems = rem(720.);
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
 pub(super) const INLINE_REPLY_LIMIT: usize = 12;
@@ -335,6 +335,9 @@ impl Render for CommentsView {
 impl CommentsView {
     pub(super) fn content_width(&self, window: &Window) -> Pixels {
         let width = px(self.width);
+        if self.player_pane && self.scroll.presentation == super::CommentsPresentation::Page {
+            return width.max(px(1.));
+        }
         let width = if self.source.is_none() {
             width
         } else {
@@ -528,7 +531,7 @@ impl CommentsView {
             }))
             .map(|element| self.scroll.active().top.attach(element))
             .w_full()
-            .max_w(COMMENTS_MAX_WIDTH)
+            .when(!self.player_pane || in_sidebar, |section| section.max_w(COMMENTS_MAX_WIDTH))
             .mx_auto()
             .min_w_0()
             .flex()

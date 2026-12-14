@@ -829,6 +829,11 @@ impl DetailView {
     }
 
     pub fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.comment_resize.pressed() {
+            self.comment_resize.cancel();
+            cx.notify();
+            return true;
+        }
         if matches!(self.screenshot, Screenshot::Preview(_)) {
             self.clear_screenshot(cx);
         } else if self.control_menu.active() == Some(super::chrome::ControlPanel::DanmakuStyle) {

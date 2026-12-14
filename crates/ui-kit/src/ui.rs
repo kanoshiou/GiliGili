@@ -54,6 +54,7 @@ pub mod split;
 pub mod sprite_preview;
 pub mod theme;
 pub mod wallpaper;
+pub mod width;
 pub mod tick_slider;
 pub mod toolbar;
 pub use auth_gate::AuthGateEmptyState;

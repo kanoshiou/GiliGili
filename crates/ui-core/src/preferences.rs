@@ -631,12 +631,22 @@ pub struct FeedWidth {
     custom_width: f32,
 }
 
+pub const DEFAULT_COMMENT_WIDTH: f32 = 900.;
+
 impl FeedWidth {
+    pub fn resized(self, value: Option<(f32, bool)>) -> Self {
+        match value {
+            None => self.with_auto(!self.is_auto()),
+            Some((_, true)) => self.with_auto(true),
+            Some((width, false)) => Self::fixed(width),
+        }
+    }
+
     const DEFAULT_WIDTH: f32 = 1100.;
 
     pub fn fixed(width: f32) -> Self {
         let mut preference = Self { auto: false, custom_width: width };
-        preference.normalize();
+        preference.normalize(Self::DEFAULT_WIDTH);
         preference
     }
 
@@ -652,9 +662,9 @@ impl FeedWidth {
         Self { auto, ..self }
     }
 
-    fn normalize(&mut self) {
+    fn normalize(&mut self, default: f32) {
         if !self.custom_width.is_finite() || self.custom_width <= 0. {
-            self.custom_width = Self::DEFAULT_WIDTH;
+            self.custom_width = default;
         }
     }
 }
@@ -785,6 +795,7 @@ pub struct Settings {
     pub scale: u16,
     #[serde(alias = "browse_width", deserialize_with = "deserialize_feed_width")]
     pub feed_max_width: FeedWidth,
+    pub player_comment_width: FeedWidth,
     pub home_card_width: u16,
     pub list_card_width: u16,
     pub pgc_follow_filter: FollowFilter,
@@ -823,6 +834,7 @@ impl Default for Settings {
             font_family: None,
             scale: Self::DEFAULT_SCALE,
             feed_max_width: FeedWidth::default(),
+            player_comment_width: FeedWidth::fixed(DEFAULT_COMMENT_WIDTH),
             home_card_width,
             list_card_width,
             pgc_follow_filter: FollowFilter::default(),
@@ -859,7 +871,8 @@ impl Settings {
         self.navigation.normalize();
         self.shortcuts.normalize();
         self.scale = self.scale.clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
-        self.feed_max_width.normalize();
+        self.feed_max_width.normalize(FeedWidth::DEFAULT_WIDTH);
+        self.player_comment_width.normalize(DEFAULT_COMMENT_WIDTH);
         for width in [&mut self.dynamics.feed_width, &mut self.dynamics.detail_width]
             .into_iter()
             .flatten()
@@ -1258,6 +1271,21 @@ mod tests {
         assert!(restored.feed_max_width.is_auto());
         assert_eq!(restored.feed_max_width.custom_width(), 1360.);
         assert_eq!(restored.feed_max_width.with_auto(false), FeedWidth::fixed(1360.));
+    }
+
+    #[test]
+    fn player_comment_width_keeps_its_own_manual_width_when_filled() {
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.player_comment_width, FeedWidth::fixed(900.));
+        settings.player_comment_width = settings
+            .player_comment_width
+            .resized(Some((780., false)))
+            .resized(Some((1080., true)));
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(restored.player_comment_width.is_auto());
+        assert_eq!(restored.player_comment_width.resized(None), FeedWidth::fixed(780.));
+        assert_eq!(restored.feed_max_width, FeedWidth::default());
     }
 
     #[test]

@@ -34,7 +34,7 @@ use ui_kit::ui::ImageClaimScope;
 
 const MAX_VISITS: usize = 64;
 
-pub(crate) type DetailSubscriptions = Rc<[Subscription; 6]>;
+pub(crate) type DetailSubscriptions = Rc<[Subscription; 7]>;
 
 impl Route {
     pub(crate) fn image_claim_scope(&self) -> ImageClaimScope {

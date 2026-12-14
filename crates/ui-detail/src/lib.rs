@@ -88,7 +88,7 @@ use ui_core::{
         SuspendedPlayback, update_in_owner_window,
     },
     preferences::{
-        CommentPrefs, InteractionPrefs, Settings, VideoPrefs,
+        CommentPrefs, FeedWidth, InteractionPrefs, Settings, VideoPrefs,
         feed::Filters,
         media::{MediaChange, MediaPrefs},
     },
@@ -517,6 +517,8 @@ pub struct DetailView {
     narrow_tabs_focus: FocusHandle,
     comment_link: Option<(VideoId, CommentAnchor)>,
     comment_prefs: CommentPrefs,
+    comment_width: FeedWidth,
+    comment_resize: ui::width::WidthResize<()>,
     interactions: InteractionPrefs,
     video_prefs: VideoPrefs,
     related_filters: Filters,
@@ -534,6 +536,8 @@ pub struct DetailView {
     _input_events: [Subscription; 6],
 }
 
+pub struct CommentWidthChanged(pub FeedWidth);
+impl EventEmitter<CommentWidthChanged> for DetailView {}
 impl EventEmitter<SearchText> for DetailView {}
 impl EventEmitter<OpenRelated> for DetailView {}
 impl EventEmitter<DanmakuPreferences> for DetailView {}
@@ -806,6 +810,8 @@ impl DetailView {
             narrow_tabs_focus: cx.focus_handle(),
             comment_link,
             comment_prefs: CommentPrefs::default(),
+            comment_width: cx.global::<CurrentSettings>().0.player_comment_width,
+            comment_resize: Default::default(),
             interactions: InteractionPrefs::default(),
             video_prefs: VideoPrefs::default(),
             related_filters: Filters::default(),
@@ -1523,6 +1529,7 @@ impl DetailView {
             || self.content_height != height
             || self.title_placement != title_placement
             || self.palette != palette
+            || self.comment_width != settings.player_comment_width
             || self.comment_prefs != settings.comments
             || self.interactions != settings.interactions
             || self.video_prefs != settings.video
@@ -1532,6 +1539,7 @@ impl DetailView {
             self.title_placement = title_placement;
             self.palette = palette;
             self.comment_prefs = settings.comments.clone();
+            self.comment_width = settings.player_comment_width;
             self.interactions = settings.interactions;
             self.video_prefs = settings.video.clone();
             cx.notify();
@@ -1606,6 +1614,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Deactivation {
+        self.comment_resize.cancel();
         let embeddable = match &self.playback {
             Playback::Resolving(_) => true,
             Playback::Active { status, .. } => !matches!(status.phase, Phase::Ended | Phase::Failed(_)),
