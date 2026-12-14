@@ -51,6 +51,7 @@ pub struct TitleBar {
     controls_divider: Option<Hsla>,
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
     window_controls: bool,
+    button_layout: Option<WindowButtonLayout>,
 }
 
 impl TitleBar {
@@ -62,6 +63,7 @@ impl TitleBar {
             controls_divider: None,
             on_close_window: None,
             window_controls: true,
+            button_layout: None,
         }
     }
 
@@ -84,6 +86,11 @@ impl TitleBar {
             appears_transparent: true,
             traffic_light_position: Some(gpui::point(px(9.0), px(9.0))),
         }
+    }
+
+    pub fn button_layout(mut self, layout: WindowButtonLayout) -> Self {
+        self.button_layout = Some(layout);
+        self
     }
 
     pub fn window_controls_divider(mut self, color: impl Into<Hsla>) -> Self {
@@ -274,14 +281,20 @@ struct WindowControl {
 }
 
 impl RenderOnce for WindowControl {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_linux = cfg!(target_os = "linux");
         let is_windows = cfg!(target_os = "windows");
         let icon = self.icon;
         let hover_fg = icon.hover_fg(cx);
         let hover_bg = icon.hover_bg(cx);
         let active_bg = icon.active_bg(cx);
-        let label = icon.label();
+        let controls = window.window_controls();
+        let disabled = is_linux && match &icon {
+            ControlIcon::Minimize => !controls.minimize,
+            ControlIcon::Maximize | ControlIcon::Restore => !controls.maximize,
+            ControlIcon::Close { .. } => false,
+        };
+        let label = if disabled { "当前窗口管理器不支持此操作" } else { icon.label() };
         let clicked = icon.clone();
         let on_close_window = match &icon {
             ControlIcon::Close { on_close_window } => on_close_window.clone(),
@@ -302,8 +315,11 @@ impl RenderOnce for WindowControl {
             .rounded_tl(self.corner_radii.top_left)
             .rounded_tr(self.corner_radii.top_right)
             .text_color(cx.theme().foreground)
-            .hover(|style| style.bg(hover_bg).text_color(hover_fg))
-            .active(|style| style.bg(active_bg).text_color(hover_fg))
+            .when(disabled, |this| this.opacity(0.4))
+            .when(!disabled, |this| {
+                this.hover(|style| style.bg(hover_bg).text_color(hover_fg))
+                    .active(|style| style.bg(active_bg).text_color(hover_fg))
+            })
             .when(is_windows, |this| {
                 this.window_control_area(icon.window_control_area())
             })
@@ -314,6 +330,9 @@ impl RenderOnce for WindowControl {
                 })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
+                    if disabled {
+                        return;
+                    }
                     match clicked {
                         ControlIcon::Minimize => window.minimize_window(),
                         ControlIcon::Restore | ControlIcon::Maximize => window.zoom_window(),
@@ -361,6 +380,7 @@ fn control_corner_radii(
 struct WindowControls {
     id: &'static str,
     buttons: [Option<WindowButton>; gpui::MAX_BUTTONS_PER_SIDE],
+    explicit_layout: bool,
     divider: Option<Hsla>,
     divider_on_left: bool,
     /// The window corner this group sits in: its top-left radius at the left
@@ -391,7 +411,11 @@ impl RenderOnce for WindowControls {
 
         // The window manager declares which controls it can honor; a tiling
         // compositor may support neither minimize nor maximize.
-        let buttons = supported_buttons(self.buttons, window.window_controls());
+        let buttons = if self.explicit_layout {
+            self.buttons.into_iter().flatten().collect()
+        } else {
+            supported_buttons(self.buttons, window.window_controls())
+        };
         let count = buttons.len();
         let rtl = LayoutDirection::global(cx).is_rtl();
 
@@ -475,7 +499,7 @@ impl RenderOnce for TitleBar {
                 .observe_button_layout_changed(_window, |_, _, cx| cx.notify()),
         });
         let radii = crate::window_corner_radii(window, cx);
-        let button_layout = window_button_layout(cx);
+        let button_layout = self.button_layout.unwrap_or_else(|| window_button_layout(cx));
         // The start controls (Linux only) sit after the bar's left padding,
         // so they round concentrically with the window corner. An absolute
         // padding the application sets moves them with it.
@@ -590,6 +614,7 @@ impl RenderOnce for TitleBar {
                 .when(is_linux && self.window_controls, |this| {
                     this.child(WindowControls {
                         id: "window-controls-start",
+                        explicit_layout: self.button_layout.is_some(),
                         buttons: button_layout.left,
                         divider: self.controls_divider,
                         divider_on_left: false,
@@ -633,6 +658,7 @@ impl RenderOnce for TitleBar {
                 .when(self.window_controls, |this| {
                     this.child(WindowControls {
                         id: "window-controls",
+                        explicit_layout: self.button_layout.is_some(),
                         buttons: button_layout.right,
                         divider: self.controls_divider,
                         divider_on_left: is_linux || !LayoutDirection::global(cx).is_rtl(),

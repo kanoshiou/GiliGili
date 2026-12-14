@@ -1,6 +1,5 @@
 use gpui_kit::{
     Action, App, ClickEvent, Context, Div, FontWeight, Stateful, Window, WindowButton,
-    WindowButtonLayout,
     assets::IconName,
     base::{LayoutDirection, LogicalStyledExt, Tabs},
     component::{Disableable, Icon, TITLE_BAR_HEIGHT, TitleBar, button::ButtonVariants, input::Input},
@@ -95,9 +94,9 @@ fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
         return (TITLEBAR_START_INSET, 0.);
     }
     #[cfg(target_os = "linux")]
-    let layout = cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default);
+    let layout = crate::desktop::button_layout(cx);
     #[cfg(not(target_os = "linux"))]
-    let layout = WindowButtonLayout {
+    let layout = gpui_kit::WindowButtonLayout {
         left: [None; gpui_kit::MAX_BUTTONS_PER_SIDE],
         right: [
             Some(WindowButton::Minimize),
@@ -110,10 +109,13 @@ fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
         let count = buttons
             .into_iter()
             .flatten()
-            .filter(|button| match button {
-                WindowButton::Minimize => controls.minimize,
-                WindowButton::Maximize => controls.maximize,
-                WindowButton::Close => true,
+            .filter(|button| {
+                cfg!(target_os = "linux")
+                    || match button {
+                        WindowButton::Minimize => controls.minimize,
+                        WindowButton::Maximize => controls.maximize,
+                        WindowButton::Close => true,
+                    }
             })
             .count();
         count as f32 * f32::from(TITLE_BAR_HEIGHT)

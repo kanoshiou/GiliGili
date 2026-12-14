@@ -13,6 +13,15 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
+pub(super) fn border_only() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+        desktop
+            .split(':')
+            .any(|name| name.eq_ignore_ascii_case("niri") || name.eq_ignore_ascii_case("Hyprland"))
+    }) || std::env::var_os("NIRI_SOCKET").is_some()
+        || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct WaylandCapabilities {
     pub activation: bool,
