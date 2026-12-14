@@ -3,7 +3,11 @@ use crate::{
     detail::DetailView,
     live_view::{LiveView, RoomStatus},
 };
-use gpui_kit::{Entity, SharedString, component::tooltip::Tooltip};
+use gpui_kit::{
+    ClipboardItem, Entity, RenderOnce, SharedString, Stateful,
+    base::motion::{Presence, Transition},
+    component::{menu::ContextMenuExt, tooltip::Tooltip},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum TheaterView {
@@ -156,6 +160,76 @@ fn single_line(title: &SharedString) -> SharedString {
     }
 }
 
+const COPY_SIZE: f32 = 24.;
+const COPY_TITLE: &str = "复制标题";
+
+fn copy_size(available: f32, scale: f32) -> f32 {
+    let size = COPY_SIZE * scale;
+    if available >= 4. * size { size } else { 0. }
+}
+
+#[derive(IntoElement)]
+struct TitleText {
+    label: Stateful<Div>,
+    full: SharedString,
+    size: f32,
+    palette: Palette,
+}
+
+impl RenderOnce for TitleText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { label, full, size, palette } = self;
+        let row = div()
+            .id("playback-title-row")
+            .flex()
+            .items_center()
+            .min_w_0()
+            .child(label);
+        if full.trim().is_empty() {
+            return row.into_any_element();
+        }
+        row.when(size > 0., |row| {
+            let hovered = window.use_keyed_state("title-hover", cx, |_, _| false);
+            let focus = window.use_keyed_state("title-copy-focus", cx, |_, cx| cx.focus_handle());
+            let feedback = ui::feedback::Feedback::for_control(full.clone(), window, cx);
+            let copied = feedback.read(cx).active();
+            let visible = *hovered.read(cx)
+                || copied
+                || (window.last_input_was_keyboard() && focus.read(cx).is_focused(window));
+            let opacity = Presence::new("title-copy-fade", visible)
+                .transition(Transition::new(Duration::from_millis(100)))
+                .sample(window, cx)
+                .progress;
+            let text = full.clone();
+            let icon = if copied { IconName::Check } else { IconName::Copy };
+            let colors = ui::browse::ghost_colors(palette.muted, palette, cx);
+            let button = ui::toolbar::icon_button("copy-playback-title", icon, COPY_TITLE, size)
+                .track_focus(focus.read(cx))
+                .custom(if copied {
+                    let green = rgb(palette.success.ink).into();
+                    colors.foreground(green).hover_foreground(green)
+                } else {
+                    colors
+                })
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                    feedback.update(cx, |state, cx| state.show(cx));
+                });
+            row.on_hover(move |inside, _, cx| {
+                hovered.update(cx, |value, cx| {
+                    *value = *inside;
+                    cx.notify();
+                });
+            })
+            .child(div().flex_none().opacity(opacity).child(button))
+        })
+        .context_menu(move |menu, _, _| {
+            menu.item(ui::feedback::copy_text_item(COPY_TITLE, full.to_string()))
+        })
+        .into_any_element()
+    }
+}
+
 pub(super) fn title(
     title: (String, Option<RoomStatus>),
     (start, width): (f32, f32),
@@ -168,7 +242,9 @@ pub(super) fn title(
     let (title, status) = title;
     let full: SharedString = title.into();
     let label = single_line(&full);
-    let title_width = px(width - status.map_or(0., |_| status_reserve(scale)));
+    let available = width - status.map_or(0., |_| status_reserve(scale));
+    let size = copy_size(available, scale);
+    let title_width = px(available - 2. * size);
     let width = px(width);
     let font_size = px(14. * scale);
     let font_weight = FontWeight::MEDIUM;
@@ -188,14 +264,18 @@ pub(super) fn title(
         .top_0()
         .left(px(start))
         .w(width)
+        .pl(px(size))
         .h_full()
         .flex()
         .items_center()
         .justify_center()
         .gap(px(STATUS_GAP * scale))
         .children(status.map(|status| status.badge(palette, scale)))
-        .child(
-            div()
+        .child(TitleText {
+            full: full.clone(),
+            size,
+            palette,
+            label: div()
                 .id("playback-title")
                 .role(gpui_kit::Role::Label)
                 .aria_value(full.clone())
@@ -215,7 +295,7 @@ pub(super) fn title(
                             .build(window, cx)
                     })
                 }),
-        )
+        })
 }
 
 #[cfg(test)]
@@ -268,6 +348,16 @@ mod tests {
             let minimum = LIVE_TITLE_MIN_WIDTH * scale + status_reserve(scale);
             assert!(!live_title_fits(minimum - 1., scale));
             assert!(live_title_fits(minimum, scale));
+        }
+    }
+
+    #[test]
+    fn narrow_titles_keep_room_for_text_before_showing_copy() {
+        for scale in [0.8, 1., 1.5] {
+            let button = COPY_SIZE * scale;
+            let width = 4. * button;
+            assert_eq!(copy_size(width - 1., scale), 0.);
+            assert_eq!(width - 2. * copy_size(width, scale), 2. * button);
         }
     }
 
