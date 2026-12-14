@@ -10,25 +10,29 @@ use super::PlaybackStats;
 #[serde(rename_all = "snake_case")]
 pub enum EnhancementPreset {
     #[default]
-    #[serde(alias = "off")]
     Original,
-    #[serde(alias = "adaptive", alias = "apple")]
     Automatic,
-    #[serde(alias = "fsr")]
+    #[cfg(not(target_os = "macos"))]
     Eco,
-    #[serde(alias = "fsrcnnx", alias = "text")]
     General,
-    #[serde(alias = "efficiency", alias = "quality")]
     Anime,
 }
 
 impl EnhancementPreset {
-    pub const ALL: [Self; 5] = [Self::Original, Self::Automatic, Self::Eco, Self::General, Self::Anime];
+    pub const ALL: &'static [Self] = &[
+        Self::Original,
+        Self::Automatic,
+        #[cfg(not(target_os = "macos"))]
+        Self::Eco,
+        Self::General,
+        Self::Anime,
+    ];
 
     pub fn mode(self) -> SuperResolution {
         match self {
             Self::Original => SuperResolution::Off,
             Self::Automatic => SuperResolution::Automatic,
+            #[cfg(not(target_os = "macos"))]
             Self::Eco => SuperResolution::Eco,
             Self::General => SuperResolution::Fsrcnnx,
             Self::Anime => SuperResolution::Quality,

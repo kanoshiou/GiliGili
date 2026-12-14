@@ -347,6 +347,22 @@ fn benchmark_super_resolution() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn videotoolbox_skips_redundant_bilinear_downgrades() {
+    use SuperResolution::*;
+    for mode in [Automatic, Fsrcnnx, Fsr] {
+        let mut state = SuperResolutionState::new(mode, true, false);
+        state.videotoolbox = true;
+        state.downgrade();
+        assert_eq!(state.status.selected, Off);
+        state.videotoolbox = false;
+        state.request(mode);
+        state.downgrade();
+        assert_eq!(state.status.selected, Eco);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore = "requires bundled libmpv and VideoToolbox"]
 fn native_frames_resume_after_downsizing() {
     use media_core::playback::{SharedFrame, Target};

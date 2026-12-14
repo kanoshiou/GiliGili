@@ -118,13 +118,15 @@ pub(super) fn matches_enhancement(title: &str, query: &str) -> bool {
             "artcnn",
             "cfl",
             "fsrcnnx",
+            #[cfg(not(target_os = "macos"))]
             "双线性",
             "anime4k",
             "cnn",
+            #[cfg(not(target_os = "macos"))]
             "轻量缩放",
         ]
         .into_iter()
-        .chain(EnhancementPreset::ALL.map(|preset| preset.mode().label()))
+        .chain(EnhancementPreset::ALL.iter().map(|preset| preset.mode().label()))
         .any(|label| label.to_lowercase().contains(query))
 }
 

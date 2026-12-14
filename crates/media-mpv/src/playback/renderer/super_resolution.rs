@@ -234,6 +234,10 @@ impl SuperResolutionState {
             ) => SuperResolution::Fsr,
             (mode, _) => mode.lighter(),
         };
+        #[cfg(target_os = "macos")]
+        if self.videotoolbox && self.status.selected == SuperResolution::Eco {
+            self.status.selected = SuperResolution::Off;
+        }
         self.status.pipeline = None;
         self.status.state = EnhancementState::Pending;
     }

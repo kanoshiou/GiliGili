@@ -15,13 +15,14 @@ pub struct EnhancementChoice {
 
 impl EnhancementChoice {
     pub fn options() -> impl Iterator<Item = Self> {
-        EnhancementPreset::ALL.into_iter().map(|preset| Self {
+        EnhancementPreset::ALL.iter().map(|&preset| Self {
             preset: Some(preset),
             name: preset.mode().label(),
             detail: match preset {
                 EnhancementPreset::Original => None,
                 EnhancementPreset::Automatic if cfg!(target_os = "macos") => Some("按分辨率"),
                 EnhancementPreset::Automatic => Some("按设备能力选择"),
+                #[cfg(not(target_os = "macos"))]
                 EnhancementPreset::Eco => Some("轻量缩放"),
                 EnhancementPreset::General => Some("CNN"),
                 EnhancementPreset::Anime => Some("Anime4K"),
@@ -139,7 +140,14 @@ mod tests {
         assert_eq!(choices[1].preset, Some(EnhancementPreset::Automatic));
         assert_eq!(
             choices.iter().map(|choice| choice.name).collect::<Vec<_>>(),
-            ["原画", "自动", "省电", "通用增强", "动漫增强"]
+            [
+                "原画",
+                "自动",
+                #[cfg(not(target_os = "macos"))]
+                "省电",
+                "通用增强",
+                "动漫增强",
+            ]
         );
     }
 
