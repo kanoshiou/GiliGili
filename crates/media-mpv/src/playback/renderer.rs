@@ -17,7 +17,9 @@ use std::{
 
 use libmpv2::{Error as MpvError, Mpv, mpv_error};
 use libmpv2_sys as sys;
-use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution, Target};
+use media_core::playback::{
+    BgraImage, Frame, FrameBackend, HardwareDecode, SharedFrame, SuperResolution, Target,
+};
 
 use super::software::SoftwareRenderer;
 use super::wake::Wake;
@@ -50,6 +52,7 @@ impl<'mpv> Renderer<'mpv> {
         requested: SuperResolution,
     ) -> Result<Self, String> {
         let output = Output::Software(SoftwareRenderer::new(mpv)?);
+        let _ = super_resolution::configure_color(mpv, false);
         let mut renderer = Self {
             mpv,
             output,
@@ -100,11 +103,7 @@ impl<'mpv> Renderer<'mpv> {
             let mut renderer = Self {
                 mpv,
                 output,
-                super_resolution: SuperResolutionState::new(
-                    _super_resolution,
-                    hardware_decode != HardwareDecode::Off,
-                    compute,
-                ),
+                super_resolution: SuperResolutionState::new(_super_resolution, true, compute),
             };
             renderer.set_hardware_decode(hardware_decode)?;
             Ok(renderer)
@@ -116,7 +115,15 @@ impl<'mpv> Renderer<'mpv> {
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
         let value = match mode {
             HardwareDecode::Off => "no",
-            HardwareDecode::Auto if self.has_gpu_output() => "auto",
+            HardwareDecode::Auto if self.has_gpu_output() => {
+                if cfg!(target_os = "macos") {
+                    "videotoolbox,auto"
+                } else if cfg!(windows) {
+                    "d3d11va,auto"
+                } else {
+                    "vaapi,auto"
+                }
+            }
             HardwareDecode::Auto | HardwareDecode::AutoCopy => "auto-copy",
         };
         self.mpv.set_property("hwdec", value).map_err(|error| error.to_string())
@@ -183,36 +190,57 @@ impl<'mpv> Renderer<'mpv> {
                     size = fit(size, [renderer.max_size; 2]);
                 }
                 let sr = &mut self.super_resolution;
-                if sr.update(
+                let backend =
+                    if (mirrored && !cfg!(target_os = "macos")) || rotation.rem_euclid(360) != 0 {
+                        FrameBackend::Pixels
+                    } else {
+                        renderer.backend()
+                    };
+                let changed = sr.update(
                     self.mpv,
                     orient(size, rotation),
                     renderer.max_size,
+                    backend,
                     #[cfg(target_os = "macos")]
                     renderer.can_process(rotation),
-                )? {
+                )?;
+                let limit = renderer.max_size;
+                let mut render = |sr: &mut SuperResolutionState, redraw| {
                     #[cfg(target_os = "macos")]
-                    renderer.cancel_submission();
-                    renderer.redraw();
-                }
-                let result = renderer.frame(
-                    size,
-                    rotation,
-                    mirrored,
-                    #[cfg(target_os = "macos")]
-                    sr.native_mode(),
-                );
-                if sr.active() && (result.is_err() || sr.failed()) {
-                    sr.fallback(self.mpv)?;
-                    #[cfg(target_os = "macos")]
-                    renderer.cancel_submission();
-                    renderer.redraw();
-                    renderer.frame(
-                        size,
-                        rotation,
-                        mirrored,
+                    let direct_pq =
+                        sr.native_mode().is_some() && renderer.has_videotoolbox() && sr.native_pq();
+                    #[cfg(not(target_os = "macos"))]
+                    let direct_pq = false;
+                    let supports_hdr = renderer.supports_hdr();
+                    let (size, output_changed) =
+                        sr.prepare_output(self.mpv, size, direct_pq, supports_hdr)?;
+                    if redraw || output_changed {
                         #[cfg(target_os = "macos")]
-                        sr.native_mode(),
-                    )
+                        renderer.cancel_submission();
+                        renderer.redraw();
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mode = if sr.native_pq() && sr.hdr == media_core::playback::HdrOutput::Off {
+                            None
+                        } else {
+                            sr.native_mode()
+                        };
+                        let frame = renderer.frame(size, rotation, mirrored, mode, sr.pq)?;
+                        if let Some(Frame::Shared(SharedFrame::CoreVideo(buffer))) = &frame {
+                            buffer.set_sdr_to_hdr(
+                                sr.presentation.range == video_frame::VideoRange::Expand,
+                            );
+                        }
+                        Ok(frame)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    renderer.frame(size, rotation, mirrored, sr.presentation)
+                };
+                let result = render(sr, changed);
+                if sr.status.pipeline.is_some() && (result.is_err() || sr.failed()) {
+                    sr.fallback(self.mpv, orient(size, rotation), limit)?;
+                    render(sr, true)
                 } else {
                     result
                 }

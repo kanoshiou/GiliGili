@@ -132,6 +132,7 @@ impl<'mpv> GpuRenderer<'mpv> {
             &egl.display,
             gl,
             render_node.try_clone().map_err(|error| error.to_string())?,
+            target.hdr,
         )?;
         let renderer = Self::initialize(mpv, egl, Some(render_node), Output::Shared(pool), limits)?;
         if hardware_decode != HardwareDecode::Off
@@ -203,6 +204,18 @@ impl<'mpv> GpuRenderer<'mpv> {
         Ok((egl, Rc::new(gl)))
     }
 
+    pub(super) fn backend(&self) -> media_core::playback::FrameBackend {
+        if matches!(&self.output, Output::Shared(pool) if pool.import_failure().is_none()) {
+            media_core::playback::FrameBackend::DmaBuf
+        } else {
+            media_core::playback::FrameBackend::Pixels
+        }
+    }
+
+    pub(super) fn supports_hdr(&self) -> bool {
+        matches!(&self.output, Output::Shared(pool) if pool.hdr && pool.import_failure().is_none())
+    }
+
     pub(super) fn redraw(&mut self) {
         self.redraw = true;
     }
@@ -226,7 +239,9 @@ impl<'mpv> GpuRenderer<'mpv> {
         size: [u32; 2],
         rotation: i64,
         mirrored: bool,
+        presentation: video_frame::Presentation,
     ) -> Result<Option<Frame>, String> {
+        let pq = presentation.range == video_frame::VideoRange::Pq;
         if let Output::Pixels { retired, .. } = &mut self.output {
             retired.retain(Slot::is_leased);
         }
@@ -238,16 +253,16 @@ impl<'mpv> GpuRenderer<'mpv> {
         }
         let layout = (size, rotation, mirrored);
         let has_frame = self.context.has_frame();
-        if !has_frame && self.layout.is_none_or(|previous| previous == layout && !self.redraw) {
+        if !has_frame && !self.redraw && self.layout.is_none_or(|previous| previous == layout) {
             return Ok(None);
         }
         let frame = match &mut self.output {
             Output::Pixels { framebuffer, .. } => framebuffer.render(&self.context, size)?,
             Output::Shared(pool) => {
-                let frame = match pool.acquire(size) {
+                let frame = match pool.acquire(size, pq) {
                     Ok(Some(slot)) => {
-                        draw(&self.context, size, slot.fbo)?;
-                        slot.publish()
+                        draw(&self.context, size, slot.fbo, pq)?;
+                        slot.publish(presentation.range)
                     }
                     Ok(None) => {
                         if has_frame {
@@ -262,7 +277,11 @@ impl<'mpv> GpuRenderer<'mpv> {
                     Ok(frame) => Frame::Shared(SharedFrame::DmaBuf(frame)),
                     Err(error) => {
                         self.redraw = true;
-                        self.output.fallback(&error)?.render(&self.context, size)?
+                        let output = self.output.fallback(&error)?;
+                        if pq {
+                            return Ok(None);
+                        }
+                        output.render(&self.context, size)?
                     }
                 }
             }
@@ -295,12 +314,13 @@ fn draw(
     context: &RenderContext<'_>,
     size: [u32; 2],
     fbo: glow::NativeFramebuffer,
+    pq: bool,
 ) -> Result<(), String> {
     let mut fbo = sys::mpv_opengl_fbo {
         fbo: fbo.0.get() as i32,
         w: size[0] as i32,
         h: size[1] as i32,
-        internal_format: glow::RGBA8 as i32,
+        internal_format: if pq { glow::RGB10_A2 } else { glow::RGBA8 } as i32,
     };
     let mut block = 0_i32;
     context.render(&mut [
@@ -399,7 +419,7 @@ impl Framebuffer {
 
     fn render(&mut self, context: &RenderContext<'_>, size: [u32; 2]) -> Result<Frame, String> {
         self.resize(size)?;
-        draw(context, size, self.fbo)?;
+        draw(context, size, self.fbo, false)?;
         let pixels = read_pixels(&self.gl, self.fbo, size)?;
         Ok(Frame::Pixels(render_image(size, pixels, 0)?))
     }

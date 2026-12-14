@@ -13,7 +13,7 @@ use glow::HasContext;
 use khronos_egl as egl;
 use media_core::playback::BgraImage;
 use video_frame::{
-    ImportFeedback,
+    ImportFeedback, VideoRange,
     linux::{Buffer, Frame},
 };
 
@@ -109,6 +109,7 @@ pub(super) struct SharedPool {
     pub(super) slots: Vec<Slot>,
     interop: Rc<Interop>,
     gbm: Device<File>,
+    pub(super) hdr: bool,
 }
 
 impl SharedPool {
@@ -116,11 +117,17 @@ impl SharedPool {
         display: &Display,
         gl: Rc<glow::Context>,
         render_node: File,
+        hdr: bool,
     ) -> Result<Self, String> {
         let interop = Rc::new(Interop::new(display, gl)?);
         let gbm = Device::new(render_node).map_err(|error| format!("初始化 GBM 失败（{error}）"))?;
-        let mut pool = Self { slots: Vec::with_capacity(POOL_SIZE), interop, gbm };
-        let probe = pool.allocate(super::super::DEFAULT_SIZE)?;
+        let mut pool = Self {
+            slots: Vec::with_capacity(POOL_SIZE),
+            interop,
+            gbm,
+            hdr,
+        };
+        let probe = pool.allocate(super::super::DEFAULT_SIZE, false)?;
         unsafe {
             pool.interop
                 .gl
@@ -135,14 +142,14 @@ impl SharedPool {
         Ok(pool)
     }
 
-    fn allocate(&self, size: [u32; 2]) -> Result<Slot, String> {
+    fn allocate(&self, size: [u32; 2], ten_bit: bool) -> Result<Slot, String> {
         let modifier = Modifier::from(Buffer::MODIFIER);
         let bo = self
             .gbm
             .create_buffer_object_with_modifiers2::<()>(
                 size[0],
                 size[1],
-                Buffer::FORMAT,
+                Buffer::format(ten_bit),
                 std::iter::once(modifier),
                 BufferObjectFlags::RENDERING,
             )
@@ -151,6 +158,7 @@ impl SharedPool {
             return Err("GBM 返回了不支持的视频缓冲布局".into());
         }
         let buffer = Buffer {
+            ten_bit,
             fd: bo.fd().map_err(|error| format!("导出视频 DMA-BUF 失败（{error}）"))?,
             width: size[0],
             height: size[1],
@@ -160,22 +168,26 @@ impl SharedPool {
         Slot::new(self.interop.clone(), buffer)
     }
 
-    pub(super) fn acquire(&mut self, size: [u32; 2]) -> Result<Option<&mut Slot>, String> {
+    pub(super) fn acquire(
+        &mut self,
+        size: [u32; 2],
+        ten_bit: bool,
+    ) -> Result<Option<&mut Slot>, String> {
         if let Some(index) = self
             .slots
             .iter()
-            .position(|slot| !slot.is_leased() && slot.size() == size)
+            .position(|slot| !slot.is_leased() && slot.size() == size && slot.buffer.ten_bit == ten_bit)
         {
             return Ok(Some(&mut self.slots[index]));
         }
         if let Some(index) = self.slots.iter().position(|slot| !slot.is_leased()) {
-            self.slots[index] = self.allocate(size)?;
+            self.slots[index] = self.allocate(size, ten_bit)?;
             return Ok(Some(&mut self.slots[index]));
         }
         if self.slots.len() == POOL_SIZE {
             return Ok(None);
         }
-        self.slots.push(self.allocate(size)?);
+        self.slots.push(self.allocate(size, ten_bit)?);
         Ok(self.slots.last_mut())
     }
 
@@ -205,9 +217,15 @@ impl Slot {
             .find(|slot| ptr::eq(slot.lease.as_ptr(), frame))
             .ok_or("视频画面已经失效")?;
         let size = slot.size();
-        let pixels = frame
+        let mut pixels = frame
             .readback(CAPTURE_TIMEOUT, || read_pixels(&slot.interop.gl, slot.fbo, size))
             .ok_or("等待共享视频帧超时")??;
+        if frame.range == VideoRange::Pq {
+            for pixel in pixels.chunks_exact_mut(4) {
+                let rgb = [pixel[2], pixel[1], pixel[0]].map(|n| f32::from(n) / 255.);
+                pixel.copy_from_slice(&video_frame::pq_to_bgra(rgb));
+            }
+        }
         render_image(size, pixels, 0)
     }
 
@@ -219,7 +237,7 @@ impl Slot {
             egl::HEIGHT,
             buffer.height as egl::Int,
             LINUX_DRM_FOURCC_EXT,
-            Buffer::FORMAT as egl::Int,
+            Buffer::format(buffer.ten_bit) as egl::Int,
             DMA_BUF_PLANE0_FD_EXT,
             buffer.fd.as_raw_fd(),
             DMA_BUF_PLANE0_OFFSET_EXT,
@@ -291,12 +309,14 @@ impl Slot {
         self.lease.strong_count() != 0
     }
 
-    pub(super) fn publish(&mut self) -> Result<Arc<Frame>, String> {
-        let frame = Arc::new(Frame::new(
+    pub(super) fn publish(&mut self, range: VideoRange) -> Result<Arc<Frame>, String> {
+        let mut frame = Frame::new(
             self.buffer.clone(),
             self.interop.fence()?,
             self.interop.import_feedback.clone(),
-        ));
+        );
+        frame.range = range;
+        let frame = Arc::new(frame);
         self.lease = Arc::downgrade(&frame);
         Ok(frame)
     }

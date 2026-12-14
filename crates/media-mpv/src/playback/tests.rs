@@ -298,6 +298,7 @@ fn video_options(paused: bool) -> Options {
         output: OutputOptions {
             hardware: HardwareDecode::Off,
             super_resolution: Default::default(),
+            hdr: Default::default(),
             buffer: Buffer::VOD,
             volume: Default::default(),
         },

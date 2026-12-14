@@ -19,7 +19,8 @@ use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
 pub use enhancement::{
-    Enhancement, EnhancementPipeline, EnhancementState, PerformanceMonitor, SuperResolution,
+    Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState, FrameBackend, HdrOutput,
+    PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
 pub use startup::{StartupStage, StartupTrace};
 pub use video_frame::{BgraImage, SharedFrame, Target};
@@ -345,6 +346,7 @@ pub enum Command {
     SetVolume(u16),
     SetSegmentMute(bool),
     SetSuperResolution(SuperResolution),
+    SetHdrOutput(HdrOutput),
     Resize([u32; 2]),
     CaptureFrame {
         frame: SharedFrame,
@@ -475,7 +477,7 @@ pub struct VideoColor {
     pub dynamic_range: Option<DynamicRange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DynamicRange {
     Sdr,
     Pq,
@@ -557,6 +559,7 @@ impl Volume {
 pub struct OutputOptions {
     pub hardware: HardwareDecode,
     pub super_resolution: SuperResolution,
+    pub hdr: HdrOutput,
     pub buffer: Buffer,
     pub volume: Volume,
 }

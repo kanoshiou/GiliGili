@@ -117,6 +117,18 @@ impl<'mpv> D3d11Renderer<'mpv> {
         })
     }
 
+    pub(super) fn backend(&self) -> media_core::playback::FrameBackend {
+        if matches!(&self.output, Output::Shared(shared) if shared.feedback.failure().is_none()) {
+            media_core::playback::FrameBackend::D3d11
+        } else {
+            media_core::playback::FrameBackend::Pixels
+        }
+    }
+
+    pub(super) fn supports_hdr(&self) -> bool {
+        matches!(&self.output, Output::Shared(shared) if shared.target.supports_hdr() && shared.feedback.failure().is_none())
+    }
+
     pub(super) fn redraw(&mut self) {
         self.redraw = true;
     }
@@ -137,7 +149,9 @@ impl<'mpv> D3d11Renderer<'mpv> {
         size: [u32; 2],
         rotation: i64,
         mirrored: bool,
+        presentation: video_frame::Presentation,
     ) -> Result<Option<Frame>, String> {
+        let pq = presentation.range == video_frame::VideoRange::Pq;
         let layout = (size, rotation, mirrored);
         if let Output::Shared(shared) = &self.output
             && let Some(reason) = shared.feedback.failure()
@@ -147,17 +161,17 @@ impl<'mpv> D3d11Renderer<'mpv> {
             self.redraw = true;
         }
         let has_frame = self.render.has_frame();
-        if !has_frame && self.layout.is_none_or(|previous| previous == layout && !self.redraw) {
+        if !has_frame && !self.redraw && self.layout.is_none_or(|previous| previous == layout) {
             return Ok(None);
         }
 
         if let Output::Shared(shared) = &mut self.output {
             let feedback = shared.feedback.clone();
-            let frame = match shared.acquire(&self.device, size) {
+            let frame = match shared.acquire(&self.device, size, pq) {
                 Ok(Some(slot)) => match Arc::get_mut(slot) {
                     Some(texture) => {
                         draw(&self.render, Some(texture.render_target()))?;
-                        slot.publish(&self.context, feedback)
+                        slot.publish_with_presentation(&self.context, feedback, presentation)
                             .map(|frame| Frame::Shared(SharedFrame::D3d11(Arc::new(frame))))
                     }
                     None => Err(Error::new(E_FAIL, "D3D11 渲染槽位仍在使用中")),
@@ -180,6 +194,10 @@ impl<'mpv> D3d11Renderer<'mpv> {
                 Err(error) => {
                     eprintln!("视频共享失败（{error}），已切换到 D3D11 像素输出");
                     self.output = Output::Pixels(None);
+                    if pq {
+                        self.redraw = true;
+                        return Ok(None);
+                    }
                 }
             }
         }
@@ -192,12 +210,12 @@ impl<'mpv> D3d11Renderer<'mpv> {
                 size,
                 texture: video::create_texture(&self.device, &video::texture_desc(size))
                     .map_err(|error| error.to_string())?,
-                staging: staging_texture(&self.device, size)?,
+                staging: staging_texture(&self.device, size, false)?,
             });
         }
         let pixels = pixels.as_ref().ok_or("D3D11 像素输出不可用")?;
         draw(&self.render, Some(&pixels.texture))?;
-        let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size)?;
+        let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size, false)?;
         self.layout = Some(layout);
         self.redraw = false;
         Ok(Some(Frame::Pixels(image)))
@@ -208,8 +226,9 @@ impl<'mpv> D3d11Renderer<'mpv> {
             .producer_texture(&self.device)
             .map_err(|error| error.to_string())?;
         let size = frame.size();
-        let staging = staging_texture(&self.device, size)?;
-        read_pixels(&self.context, texture, &staging, size)
+        let pq = frame.presentation.range == video_frame::VideoRange::Pq;
+        let staging = staging_texture(&self.device, size, pq)?;
+        read_pixels(&self.context, texture, &staging, size, pq)
     }
 }
 
@@ -218,20 +237,21 @@ impl SharedOutput {
         &mut self,
         device: &ID3D11Device,
         size: [u32; 2],
+        ten_bit: bool,
     ) -> windows::core::Result<Option<&mut Arc<Slot>>> {
-        self.slots
-            .retain(|slot| slot.size() == size || Arc::strong_count(slot) > 1);
-        if let Some(index) = self
-            .slots
-            .iter()
-            .position(|slot| slot.size() == size && Arc::strong_count(slot) == 1)
-        {
+        self.slots.retain(|slot| {
+            (slot.size() == size && slot.ten_bit == ten_bit) || Arc::strong_count(slot) > 1
+        });
+        if let Some(index) = self.slots.iter().position(|slot| {
+            slot.size() == size && slot.ten_bit == ten_bit && Arc::strong_count(slot) == 1
+        }) {
             return Ok(Some(&mut self.slots[index]));
         }
         if self.slots.len() == MAX_SLOTS {
             return Ok(None);
         }
-        self.slots.push(Arc::new(Slot::new(device, &self.target, size)?));
+        self.slots
+            .push(Arc::new(Slot::with_bit_depth(device, &self.target, size, ten_bit)?));
         Ok(self.slots.last_mut())
     }
 }
@@ -289,8 +309,12 @@ fn draw(render: &RenderContext<'_>, texture: Option<&ID3D11Texture2D>) -> Result
     ])
 }
 
-fn staging_texture(device: &ID3D11Device, size: [u32; 2]) -> Result<ID3D11Texture2D, String> {
-    let mut desc = video::texture_desc(size);
+fn staging_texture(
+    device: &ID3D11Device,
+    size: [u32; 2],
+    ten_bit: bool,
+) -> Result<ID3D11Texture2D, String> {
+    let mut desc = video::texture_desc_with_bit_depth(size, ten_bit);
     desc.Usage = D3D11_USAGE_STAGING;
     desc.BindFlags = 0;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
@@ -302,6 +326,7 @@ fn read_pixels(
     source: &ID3D11Texture2D,
     staging: &ID3D11Texture2D,
     size: [u32; 2],
+    pq: bool,
 ) -> Result<BgraImage, String> {
     let row_bytes = size[0] as usize * 4;
     let mut pixels = Vec::with_capacity(row_bytes * size[1] as usize);
@@ -321,6 +346,13 @@ fn read_pixels(
             pixels.extend_from_slice(slice::from_raw_parts(data, row_bytes));
         }
         context.Unmap(staging, 0);
+    }
+    if pq {
+        for pixel in pixels.chunks_exact_mut(4) {
+            let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
+            let rgb = [0, 10, 20].map(|shift| ((value >> shift) & 1023_u32) as f32 / 1023.);
+            pixel.copy_from_slice(&video_frame::pq_to_bgra(rgb));
+        }
     }
     render_image(size, pixels, 0)
 }

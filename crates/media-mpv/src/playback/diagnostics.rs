@@ -167,7 +167,7 @@ pub(super) fn playback_info(mpv: &Mpv, source: Option<&MediaCandidate>) -> Playb
     PlaybackInfo { video, audio, video_cdn, audio_cdn }
 }
 
-fn video_info(mpv: &Mpv) -> VideoStreamInfo {
+pub(super) fn video_info(mpv: &Mpv) -> VideoStreamInfo {
     let primaries = named(mpv, "video-dec-params/primaries");
     let transfer = named(mpv, "video-dec-params/gamma");
     let matrix = named(mpv, "video-dec-params/colormatrix");

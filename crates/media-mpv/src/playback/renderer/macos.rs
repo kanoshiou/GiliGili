@@ -17,7 +17,7 @@ use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFType};
 use objc2_core_video::{
     CVPixelBufferCreate, CVPixelBufferGetIOSurface, kCVPixelBufferIOSurfacePropertiesKey,
     kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferOpenGLCompatibilityKey,
-    kCVPixelFormatType_32BGRA, kCVReturnSuccess as CV_SUCCESS,
+    kCVPixelFormatType_32BGRA, kCVPixelFormatType_ARGB2101010LEPacked, kCVReturnSuccess as CV_SUCCESS,
 };
 use objc2_io_surface::IOSurfaceRef;
 use video_frame::{
@@ -36,6 +36,7 @@ const CGL_OPENGL_3_2_CORE: u32 = 0x3200;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FrameLayout {
+    pq: bool,
     size: [u32; 2],
     rotation: i64,
     mirrored: bool,
@@ -154,6 +155,24 @@ impl<'mpv> NativeRenderer<'mpv> {
         })
     }
 
+    pub(super) fn backend(&self) -> media_core::playback::FrameBackend {
+        if self.shared.is_some() {
+            media_core::playback::FrameBackend::CoreVideo
+        } else {
+            media_core::playback::FrameBackend::Pixels
+        }
+    }
+
+    pub(super) fn supports_hdr(&self) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|shared| shared.feedback.failure().is_none())
+    }
+
+    pub(super) fn has_videotoolbox(&self) -> bool {
+        self.native.as_ref().is_some_and(|native| !native.import_failed())
+    }
+
     pub(super) fn can_process(&self, rotation: i64) -> bool {
         self.native.is_some() && !self.metal_failed && rotation.rem_euclid(360) == 0
     }
@@ -219,6 +238,7 @@ impl<'mpv> NativeRenderer<'mpv> {
         rotation: i64,
         mirrored: bool,
         native_mode: Option<Mode>,
+        pq: bool,
     ) -> Result<Option<Frame>, String> {
         if let Some(error) = self
             .shared
@@ -238,17 +258,17 @@ impl<'mpv> NativeRenderer<'mpv> {
             self.reset();
             self.redraw = true;
         }
-        let layout = FrameLayout { size, rotation, mirrored };
+        let layout = FrameLayout { size, rotation, mirrored, pq };
         let updated = self.context.has_frame();
         if let Some(scaler) = &mut self.scaler {
             match scaler.poll() {
                 None if scaler.pending => return Ok(None),
                 None => {}
-                Some(scaler::Event::Unavailable) => {}
+                Some(scaler::Event::Unavailable) => return Err("Apple 低延迟超分不可用".into()),
                 Some(scaler::Event::Ready) => self.redraw = self.visible.is_some(),
                 Some(scaler::Event::Output(_)) if self.visible.is_none() => {}
                 Some(scaler::Event::Failed(error)) => {
-                    eprintln!("{error}，已回退原画");
+                    eprintln!("{error}，切换缩放算法");
                     return Err(error);
                 }
                 Some(scaler::Event::Output(None)) => {
@@ -444,7 +464,7 @@ impl<'mpv> NativeRenderer<'mpv> {
         self.redraw = false;
         if let Some(shared) = &mut self.shared {
             let slot = match &mut shared.slots {
-                Some(slots) if slots.size == size => match slots.available() {
+                Some(slots) if slots.size == size && slots.pq == layout.pq => match slots.available() {
                     Some(slot) => Some(slot),
                     None => {
                         self.submission = Submission::Blocked;
@@ -458,7 +478,13 @@ impl<'mpv> NativeRenderer<'mpv> {
                 .and_then(|()| shared.poll(layout))
             {
                 Ok(frame) => return Ok(frame),
-                Err(error) => self.fallback(&error),
+                Err(error) => {
+                    self.fallback(&error);
+                    if layout.pq {
+                        self.submission = Submission::Ready;
+                        return Ok(None);
+                    }
+                }
             }
         }
         let framebuffer = match &mut self.framebuffer {
@@ -582,12 +608,13 @@ impl SharedOutput {
             Some(slot) => slot,
             None => {
                 self.slots = None;
-                self.slots = Some(SharedSlots::new(&self.gl, cgl, layout.size, &self.feedback)?);
+                self.slots =
+                    Some(SharedSlots::new(&self.gl, cgl, layout.size, layout.pq, &self.feedback)?);
                 0
             }
         };
         let framebuffer = self.slot(slot)?.framebuffer;
-        draw(context, framebuffer, layout.size)?;
+        draw(context, framebuffer, layout.size, layout.pq)?;
         let fence = unsafe {
             let fence = self.gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)?;
             self.gl.flush();
@@ -612,6 +639,7 @@ impl Drop for SharedOutput {
 }
 
 struct SharedSlots {
+    pq: bool,
     size: [u32; 2],
     slots: [SharedSlot; 3],
 }
@@ -621,6 +649,7 @@ impl SharedSlots {
         gl: &Rc<glow::Context>,
         cgl: &Cgl,
         size: [u32; 2],
+        pq: bool,
         feedback: &Arc<ImportFeedback>,
     ) -> Result<Self, String> {
         let surface = CFDictionary::<CFType, CFType>::empty();
@@ -635,9 +664,10 @@ impl SharedSlots {
             },
             &[&*surface as &CFType, yes, yes],
         );
-        let make_slot = || SharedSlot::new(gl, cgl, size, attrs.as_opaque(), feedback.clone());
+        let make_slot = || SharedSlot::new(gl, cgl, size, pq, attrs.as_opaque(), feedback.clone());
         Ok(Self {
             size,
+            pq,
             slots: [make_slot()?, make_slot()?, make_slot()?],
         })
     }
@@ -661,6 +691,7 @@ impl SharedSlot {
         gl: &Rc<glow::Context>,
         cgl: &Cgl,
         [width, height]: [u32; 2],
+        pq: bool,
         attrs: &CFDictionary,
         feedback: Arc<ImportFeedback>,
     ) -> Result<Self, String> {
@@ -670,7 +701,11 @@ impl SharedSlot {
                 None,
                 width as usize,
                 height as usize,
-                kCVPixelFormatType_32BGRA,
+                if pq {
+                    kCVPixelFormatType_ARGB2101010LEPacked
+                } else {
+                    kCVPixelFormatType_32BGRA
+                },
                 Some(attrs),
                 NonNull::from(&mut buffer),
             )
@@ -697,11 +732,15 @@ impl SharedSlot {
             let status = CGLTexImageIOSurface2D(
                 cgl.0.as_ptr(),
                 glow::TEXTURE_RECTANGLE,
-                glow::RGBA8,
+                if pq { glow::RGB10_A2 } else { glow::RGBA8 },
                 width as i32,
                 height as i32,
                 glow::BGRA,
-                glow::UNSIGNED_INT_8_8_8_8_REV,
+                if pq {
+                    glow::UNSIGNED_INT_2_10_10_10_REV
+                } else {
+                    glow::UNSIGNED_INT_8_8_8_8_REV
+                },
                 CFRetained::as_ptr(&surface).as_ptr(),
                 0,
             );
@@ -772,7 +811,7 @@ impl Framebuffer {
             check_complete(gl)?;
             self.pixel_size = Some(size);
         }
-        draw(context, self.handle, size)?;
+        draw(context, self.handle, size, false)?;
         let mut pixels = vec![0; width as usize * height as usize * 4];
         let error = unsafe {
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.handle));
@@ -811,12 +850,13 @@ fn draw(
     context: &RenderContext<'_>,
     framebuffer: glow::NativeFramebuffer,
     [width, height]: [u32; 2],
+    pq: bool,
 ) -> Result<(), String> {
     let mut fbo = sys::mpv_opengl_fbo {
         fbo: framebuffer.0.get() as i32,
         w: width as i32,
         h: height as i32,
-        internal_format: glow::RGBA8 as i32,
+        internal_format: if pq { glow::RGB10_A2 } else { glow::RGBA8 } as i32,
     };
     let mut block_for_target_time = 1;
     context.render(&mut [

@@ -6,6 +6,7 @@ use libmpv2::{Mpv, events::Event};
 use libmpv2_sys as sys;
 use media_core::playback::{
     Enhancement, EnhancementPipeline as Pipeline, EnhancementState, PerformanceMonitor, SuperResolution,
+    VideoCapabilities as Capabilities, FrameBackend, HdrOutput,
 };
 use tempfile::TempDir;
 
@@ -34,7 +35,11 @@ const ART_FRAGMENT: Shader = shader!("ArtCNN_C4F16_Fragment.glsl");
 
 fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
     match pipeline {
-        Pipeline::Spatial(_) | Pipeline::Anime4kX2S | Pipeline::Anime4kX2M => &[],
+        Pipeline::Bilinear
+        | Pipeline::D3d11
+        | Pipeline::Spatial(_)
+        | Pipeline::Anime4kX2S
+        | Pipeline::Anime4kX2M => &[],
         Pipeline::FsrcnnxCfl => &[
             #[cfg(target_os = "macos")]
             shader!("Normalize_YUV.glsl"),
@@ -55,9 +60,12 @@ fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
             ART_FRAGMENT,
         ],
         Pipeline::Preset(mode) => match mode {
-            SuperResolution::Adaptive | SuperResolution::Apple | SuperResolution::Off => &[],
+            SuperResolution::Off
+            | SuperResolution::Apple
+            | SuperResolution::Automatic
+            | SuperResolution::Eco => &[],
             SuperResolution::Fsr => &[shader!("fsr/FSR_EASU.glsl"), shader!("fsr/FSR_RCAS.glsl")],
-            SuperResolution::Fsrcnnx | SuperResolution::Eco | SuperResolution::Text => &[FSRCNNX],
+            SuperResolution::Fsrcnnx | SuperResolution::Text => &[FSRCNNX],
             SuperResolution::Efficiency => {
                 &[CLAMP, shader!("Anime4K_Restore_CNN_Soft_S.glsl"), SMALL, DOWN]
             }
@@ -99,9 +107,9 @@ impl Shaders {
         };
         let notices: &[Shader] = match pipeline {
             Pipeline::FsrcnnxCfl
-            | Pipeline::Preset(
-                SuperResolution::Fsrcnnx | SuperResolution::Eco | SuperResolution::Text,
-            ) => &[shader!("fsrcnnx/COPYING"), shader!("fsrcnnx/COPYING.LESSER")],
+            | Pipeline::Preset(SuperResolution::Fsrcnnx | SuperResolution::Text) => {
+                &[shader!("fsrcnnx/COPYING"), shader!("fsrcnnx/COPYING.LESSER")]
+            }
             Pipeline::Preset(SuperResolution::Fsr) => &[shader!("fsr/LICENSE.AMD")],
             _ => &[],
         };
@@ -157,35 +165,6 @@ fn shader_error(prefix: &str, text: &str) -> bool {
         .any(|s| message.contains(s))
 }
 
-#[derive(Default)]
-struct Capabilities {
-    compute: bool,
-    chroma: bool,
-    rgb: bool,
-}
-
-impl Capabilities {
-    fn inspect(&mut self, mpv: &Mpv) {
-        self.rgb = mpv
-            .get_property::<String>("video-out-params/colormatrix")
-            .is_ok_and(|v| v == "rgb");
-        let format = mpv
-            .get_property::<String>("video-out-params/hw-pixelformat")
-            .or_else(|_| mpv.get_property::<String>("video-out-params/pixelformat"));
-        self.chroma = format.is_ok_and(|v| matches!(v.as_str(), "yuv420p" | "nv12"));
-    }
-
-    fn pipeline(&self, mode: SuperResolution) -> Pipeline {
-        use SuperResolution::{Text, Fsrcnnx};
-        match mode {
-            Text if self.chroma => Pipeline::ArtCnnCfl,
-            Text => Pipeline::ArtCnn,
-            Fsrcnnx if self.chroma => Pipeline::FsrcnnxCfl,
-            _ => Pipeline::Preset(mode),
-        }
-    }
-}
-
 pub(in crate::playback) struct SuperResolutionState {
     pub available: bool,
     pub status: Enhancement,
@@ -194,8 +173,12 @@ pub(in crate::playback) struct SuperResolutionState {
     submitted: Option<Pipeline>,
     source: Option<[u32; 2]>,
     caps: Capabilities,
+    #[cfg(target_os = "macos")]
+    videotoolbox: bool,
     basic_only: bool,
-    saved_cscale: Option<String>,
+    pub(in crate::playback) hdr: HdrOutput,
+    pub(super) presentation: video_frame::Presentation,
+    pub(super) pq: bool,
 }
 
 impl SuperResolutionState {
@@ -208,8 +191,12 @@ impl SuperResolutionState {
             submitted: None,
             source: None,
             caps: Capabilities { compute, ..Default::default() },
+            #[cfg(target_os = "macos")]
+            videotoolbox: false,
             basic_only: false,
-            saved_cscale: None,
+            hdr: HdrOutput::default(),
+            presentation: Default::default(),
+            pq: false,
         };
         this.request(mode);
         this
@@ -234,6 +221,8 @@ impl SuperResolutionState {
 
     pub fn invalidate(&mut self) {
         self.source = None;
+        self.caps.range = None;
+        self.caps.apple_unavailable = false;
         self.monitor = PerformanceMonitor::default();
     }
 
@@ -250,13 +239,16 @@ impl SuperResolutionState {
     }
 
     pub fn active(&self) -> bool {
-        self.submitted.is_some()
+        self.submitted.is_some_and(Pipeline::uses_mpv)
     }
 
     #[cfg(target_os = "macos")]
     pub(super) fn native_mode(&self) -> Option<Mode> {
+        if !self.videotoolbox {
+            return None;
+        }
         match self.submitted {
-            None => Some(Mode::Direct),
+            None | Some(Pipeline::Bilinear) => Some(Mode::Direct),
             Some(Pipeline::Preset(SuperResolution::Apple)) => Some(Mode::Apple),
             Some(Pipeline::Spatial(target)) => Some(Mode::Spatial(target)),
             Some(Pipeline::Anime4kX2S) => Some(Mode::Anime4kS),
@@ -273,19 +265,31 @@ impl SuperResolutionState {
         self.active() && self.shaders.as_ref().is_some_and(Shaders::drain_errors)
     }
 
-    pub fn fallback(&mut self, mpv: &Mpv) -> Result<(), String> {
+    pub fn fallback(&mut self, mpv: &Mpv, _size: [u32; 2], _limit: u32) -> Result<(), String> {
         self.monitor = PerformanceMonitor::default();
         #[cfg(target_os = "macos")]
-        if self.native_mode().is_some()
-            && matches!(self.status.selected, SuperResolution::Apple | SuperResolution::Adaptive)
-        {
-            self.submitted = None;
-            self.status.pipeline = None;
-            self.status.state = EnhancementState::Failed;
-            return Ok(());
+        if self.status.selected == SuperResolution::Automatic {
+            match self.submitted {
+                Some(Pipeline::Preset(SuperResolution::Apple)) => {
+                    self.caps.apple_unavailable = true;
+                    let (state, pipeline) =
+                        self.caps.select(self.status.selected, self.source, _size, _limit);
+                    self.status.state = state;
+                    self.status.pipeline = pipeline;
+                    self.submitted = pipeline;
+                    return Ok(());
+                }
+                Some(Pipeline::Spatial(_)) => {
+                    self.submitted = None;
+                    self.status.pipeline = None;
+                    self.status.state = EnhancementState::Failed;
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         #[cfg(target_os = "macos")]
-        if self.active() && self.native_mode().is_some() {
+        if matches!(self.submitted, Some(Pipeline::Anime4kX2S | Pipeline::Anime4kX2M)) {
             self.basic_only = true;
             let preset = Some(Pipeline::Preset(self.status.selected));
             if self.apply(mpv, preset).is_ok() {
@@ -319,118 +323,92 @@ impl SuperResolutionState {
         Ok(())
     }
 
-    pub fn update(
+    pub(super) fn update(
         &mut self,
         mpv: &Mpv,
         size: [u32; 2],
         limit: u32,
+        backend: FrameBackend,
         #[cfg(target_os = "macos")] native: bool,
     ) -> Result<bool, String> {
-        if !self.available || self.status.state == EnhancementState::Failed {
+        self.caps.backend = backend;
+        if self.source.is_none() {
+            self.source = dimensions(mpv, "video-out-params/w", "video-out-params/h");
+            if self.source.is_some() {
+                let info = crate::playback::diagnostics::video_info(mpv);
+                #[cfg(target_os = "macos")]
+                {
+                    self.videotoolbox = matches!(
+                        info.hardware_decoder,
+                        Some(media_core::playback::HardwareDecoder::Hardware(ref name)) if name == "videotoolbox"
+                    );
+                }
+                self.caps.range = info.color.dynamic_range;
+                self.caps.bit_depth = info.color.bit_depth;
+                self.caps.rgb = info.color.matrix.as_deref() == Some("rgb");
+                self.caps.chroma =
+                    matches!(info.color.pixel_format.as_deref(), Some("yuv420p" | "nv12"));
+            }
+        }
+        if self.status.state == EnhancementState::Failed {
             return Ok(false);
         }
-        let mode = self.status.selected;
-        #[cfg(not(target_os = "macos"))]
-        let native = false;
-        let state = if (mode == SuperResolution::Apple && !native)
-            || (mode == SuperResolution::Adaptive && !cfg!(target_os = "macos"))
-        {
-            EnhancementState::Unavailable
-        } else if mode == SuperResolution::Off {
-            EnhancementState::Off
-        } else {
-            if self.source.is_none() {
-                self.source = dimensions(mpv, "video-out-params/w", "video-out-params/h");
-                if self.source.is_some()
-                    && matches!(
-                        mode,
-                        SuperResolution::Fsrcnnx | SuperResolution::Eco | SuperResolution::Text
-                    )
-                {
-                    self.caps.inspect(mpv);
-                }
-            }
-            if self.caps.rgb
-                && matches!(
-                    mode,
-                    SuperResolution::Fsrcnnx | SuperResolution::Eco | SuperResolution::Text
-                )
-            {
-                EnhancementState::Unavailable
-            } else {
-                decide(mode, self.source, size, limit)
-            }
-        };
-        let recovered = self.basic_only
-            && state == EnhancementState::Submitted
-            && matches!(mode, SuperResolution::Fsrcnnx | SuperResolution::Text);
-        self.status.state = if recovered {
-            EnhancementState::Recovered
-        } else {
-            state
-        };
-        let next = match self.status.state {
-            EnhancementState::Submitted => Some(self.caps.pipeline(mode)),
-            EnhancementState::Recovered => Some(Pipeline::Preset(SuperResolution::Fsrcnnx)),
-            _ => None,
-        };
         #[cfg(target_os = "macos")]
-        let next = if next == Some(Pipeline::Preset(SuperResolution::Adaptive)) {
-            match self.source.and_then(|source| Pipeline::adaptive(source, size)) {
-                Some(pipeline) if native => Some(pipeline),
-                Some(_) => Some(Pipeline::Preset(SuperResolution::Fsr)),
-                None => {
-                    self.status.state = EnhancementState::Bypassed;
-                    None
-                }
-            }
-        } else if native
-            && !self.basic_only
-            && self
-                .source
-                .is_some_and(|[w, h]| u64::from(w) * u64::from(h) <= 1920 * 1080 && w.max(h) <= 4096)
         {
-            match next {
-                Some(Pipeline::Preset(SuperResolution::Efficiency)) => Some(Pipeline::Anime4kX2S),
-                Some(Pipeline::Preset(SuperResolution::Quality)) => Some(Pipeline::Anime4kX2M),
-                other => other,
-            }
-        } else {
-            next
-        };
+            self.caps.native_filters = self.videotoolbox && native && !self.basic_only;
+        }
+        let (state, mut next) = self.caps.select(self.status.selected, self.source, size, limit);
+        self.status.state = state;
+        if self.basic_only
+            && matches!(next, Some(Pipeline::FsrcnnxCfl | Pipeline::ArtCnn | Pipeline::ArtCnnCfl))
+        {
+            self.status.state = EnhancementState::Recovered;
+            next = Some(Pipeline::Preset(SuperResolution::Fsrcnnx));
+        }
         self.status.pipeline = next;
         if next == self.submitted {
             return Ok(false);
         }
         self.monitor = PerformanceMonitor::default();
-        #[cfg(target_os = "macos")]
-        let was_native = self.native_mode().is_some();
-        self.submitted = next;
-        #[cfg(target_os = "macos")]
-        let next = if self.native_mode().is_some() {
-            if was_native {
-                return Ok(true);
-            }
-            None
-        } else {
-            next
-        };
-        if let Err(error) = self.apply(mpv, next) {
+        let previous = std::mem::replace(&mut self.submitted, next);
+        if (self.active() || previous.is_some_and(Pipeline::uses_mpv))
+            && let Err(error) = self.apply(mpv, next.filter(|p| p.uses_mpv()))
+        {
             eprintln!("无法设置超分着色器（{error}）");
-            self.fallback(mpv)?;
+            self.fallback(mpv, size, limit)?;
         }
         Ok(true)
     }
 
-    fn apply(&mut self, mpv: &Mpv, pipeline: Option<Pipeline>) -> Result<(), String> {
-        if pipeline == Some(Pipeline::Preset(SuperResolution::Eco)) {
-            let previous = mpv.get_property::<String>("cscale").map_err(|e| e.to_string())?;
-            mpv.set_property("cscale", "bilinear").map_err(|e| e.to_string())?;
-            self.saved_cscale = Some(previous);
-        } else if let Some(previous) = self.saved_cscale.as_deref() {
-            mpv.set_property("cscale", previous).map_err(|e| e.to_string())?;
-            self.saved_cscale = None;
+    #[cfg(target_os = "macos")]
+    pub(super) fn native_pq(&self) -> bool {
+        matches!(
+            self.caps.range,
+            Some(media_core::playback::DynamicRange::Pq | media_core::playback::DynamicRange::Hdr10)
+        )
+    }
+
+    pub(super) fn prepare_output(
+        &mut self,
+        mpv: &Mpv,
+        size: [u32; 2],
+        direct_pq: bool,
+        hdr_supported: bool,
+    ) -> Result<([u32; 2], bool), String> {
+        let hdr = if hdr_supported { self.hdr } else { HdrOutput::Off };
+        let next = self.caps.presentation(hdr, self.submitted);
+        let pq = next.range == video_frame::VideoRange::Pq && !direct_pq;
+        let changed = next != self.presentation || pq != self.pq;
+        if pq != self.pq {
+            configure_color(mpv, pq)?;
+            self.pq = pq;
         }
+        self.presentation = next;
+        let size = self.caps.render_size(self.submitted, self.source, size);
+        Ok((size, changed))
+    }
+
+    fn apply(&mut self, mpv: &Mpv, pipeline: Option<Pipeline>) -> Result<(), String> {
         let Some(pipeline) = pipeline else {
             return submit(mpv, &[]);
         };
@@ -446,23 +424,16 @@ impl SuperResolutionState {
     }
 }
 
-fn decide(
-    mode: SuperResolution,
-    source: Option<[u32; 2]>,
-    size: [u32; 2],
-    limit: u32,
-) -> EnhancementState {
-    let Some(source) = source else {
-        return EnhancementState::Pending;
-    };
-    if !mode.needs_upscale(source, size) {
-        return EnhancementState::Bypassed;
+pub(super) fn configure_color(mpv: &Mpv, pq: bool) -> Result<(), String> {
+    for (key, value) in [
+        ("target-prim", "bt.2020"),
+        ("target-trc", "pq"),
+        ("target-peak", "1000"),
+    ] {
+        mpv.set_property(key, if pq { value } else { "auto" })
+            .map_err(|e| format!("{key}: {e}"))?;
     }
-    if !mode.fits(source, size, limit) {
-        EnhancementState::Unavailable
-    } else {
-        EnhancementState::Submitted
-    }
+    Ok(())
 }
 
 fn shader_path(path: &Path) -> Result<CString, String> {
@@ -474,11 +445,6 @@ fn shader_path(path: &Path) -> Result<CString, String> {
 }
 
 fn submit(mpv: &Mpv, paths: &[CString]) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if !paths.is_empty() {
-        mpv.set_property("options/gpu-dumb-mode", "auto")
-            .map_err(|e| e.to_string())?;
-    }
     let mut values: Vec<_> = paths
         .iter()
         .map(|path| sys::mpv_node {
@@ -503,11 +469,6 @@ fn submit(mpv: &Mpv, paths: &[CString]) -> Result<(), String> {
             ptr::from_mut(&mut node).cast(),
         )
     })?;
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    if paths.is_empty() {
-        mpv.set_property("options/gpu-dumb-mode", "yes")
-            .map_err(|e| e.to_string())?;
-    }
     Ok(())
 }
 

@@ -436,10 +436,6 @@ fn run(
         if !audio_only {
             init.set_option("video-timing-offset", VIDEO_RENDER_LEAD.as_secs_f64())?;
         }
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
-        if !audio_only {
-            init.set_option("gpu-dumb-mode", "yes")?;
-        }
         let size = format!("{}MiB", output.buffer.mib);
         init.set_option("demuxer-max-bytes", size.as_str())?;
         let backwards = format!("{}MiB", output.buffer.mib.min(BACKWARD_CACHE_MIB));
@@ -478,6 +474,9 @@ fn run(
         .then(|| Renderer::new(&mpv, output.hardware, output.super_resolution, target.as_ref()))
         .transpose()
         .map_err(|error| format!("无法初始化视频画面（{error}）。"))?;
+    if let Some(renderer) = &mut renderer {
+        renderer.super_resolution.hdr = output.hdr;
+    }
     let commands = queued_commands;
     #[cfg(target_os = "macos")]
     if let Some(renderer) = &mut renderer {
@@ -791,6 +790,17 @@ fn play_url(
                     capture_frame(renderer.as_ref(), command);
                     #[cfg(not(target_os = "macos"))]
                     continue;
+                }
+                Command::SetHdrOutput(hdr) => {
+                    if let Some(renderer) = renderer {
+                        renderer.super_resolution.hdr = hdr;
+                        renderer.redraw();
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        redraw = true;
+                    }
+                    status_changed = true;
                 }
                 Command::SetSuperResolution(mode) => {
                     if let Some(renderer) = renderer {
@@ -1150,10 +1160,7 @@ fn play_url(
                         .as_ref()
                         .and_then(|v| v.source_fps)
                         .map(|fps| fps * current.speed);
-                    if !playing
-                        || current.super_resolution.pipeline.is_none()
-                        || current.speed != status.speed
-                    {
+                    if !playing || sr.status.pipeline.is_none() || current.speed != status.speed {
                         sr.monitor = Default::default();
                     } else if sr.monitor.overloaded(observed_at, &current.stats, fps) {
                         sr.downgrade();
@@ -1251,6 +1258,7 @@ fn control(
         Command::Suspend
         | Command::Resume { .. }
         | Command::SetSuperResolution(_)
+        | Command::SetHdrOutput(_)
         | Command::Resize(_)
         | Command::SetSubtitle { .. }
         | Command::CaptureFrame { .. } => Ok(()),
