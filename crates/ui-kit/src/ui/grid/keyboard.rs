@@ -158,6 +158,20 @@ impl<K: Clone + Eq> GridSelection<K> {
         retain_focus(&mut self.card_focus, &self.keys[visible], |handle| handle.is_focused(window));
     }
 
+    pub fn retain_segment_focus(
+        &mut self,
+        segment: Range<usize>,
+        visible: Range<usize>,
+        window: &Window,
+    ) {
+        self.card_focus.retain(|(key, handle)| {
+            self.keys[visible.clone()].contains(key)
+                || self.keys[..segment.start].contains(key)
+                || self.keys[segment.end..].contains(key)
+                || handle.is_focused(window)
+        });
+    }
+
     pub fn card_focus(&mut self, key: &K, cx: &App) -> FocusHandle {
         if let Some((_, focus)) = self.card_focus.iter().find(|(card, _)| card == key) {
             return focus.clone();
@@ -368,6 +382,22 @@ mod tests {
             )))),
             scroll: ScrollHandle::new(),
         });
+    }
+
+    #[test]
+    fn measured_results_keep_their_order_around_virtual_video_rows() {
+        let mut selection = GridSelection::default();
+        selection.layout(10..19);
+        track(&mut selection, 2, 5, 3);
+        let scroll = ScrollHandle::new();
+        let bounds = |x, y| Bounds::new(point(px(x), px(y)), size(px(100.), px(90.)));
+        selection.track_measured_segment(0, 2, &scroll, &[bounds(0., 0.), bounds(110., 0.)]);
+        selection.track_measured_segment(7, 2, &scroll, &[bounds(0., 320.), bounds(110., 320.)]);
+        selection.select(&11);
+        assert_eq!(selection.navigate(GridCommand::Down), Some(13));
+        assert_eq!(selection.navigate(GridCommand::Down), Some(16));
+        assert_eq!(selection.navigate(GridCommand::Down), Some(18));
+        assert_eq!(selection.navigate(GridCommand::Up), Some(16));
     }
 
     #[test]

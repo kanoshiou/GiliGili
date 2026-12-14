@@ -29,12 +29,9 @@ pub(crate) fn plain_browse_grid(scale: f32) -> Div {
 }
 
 pub(crate) fn copy_link_menu(
-    link: String,
+    link: impl Fn() -> String + 'static,
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
-    move |menu, _, _| {
-        let link = link.clone();
-        menu.item(ui::feedback::copy_text_item("复制链接", link))
-    }
+    move |menu, _, _| menu.item(ui::feedback::copy_text_item("复制链接", link()))
 }
 
 impl MainView {

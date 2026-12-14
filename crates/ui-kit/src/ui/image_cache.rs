@@ -190,20 +190,27 @@ impl ImageCache {
     ) -> bool {
         match Visibility::for_window(bounds, window) {
             Visibility::Visible => return true,
-            Visibility::Nearby(distance) if !MemoryPressure::elevated(cx) => {
-                Self::ensure(cx);
-                let id = window.window_handle().window_id();
-                let nearby = &mut cx.global_mut::<Self>().windows.entry(id).or_default().nearby;
+            Visibility::Nearby(distance) => {
                 let size =
                     super::cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
-                nearby.push((distance, A::key(source), size.rgba_bytes()));
-                if nearby.len() == 1 {
-                    window.defer(cx, move |_, cx| Self::preload(id, cx));
-                }
+                Self::nearby(A::key(source), distance, size.rgba_bytes(), window, cx);
             }
-            _ => {}
+            Visibility::Distant => {}
         }
         false
+    }
+
+    pub(super) fn nearby(key: ImageKey, distance: Pixels, bytes: usize, window: &Window, cx: &mut App) {
+        if MemoryPressure::elevated(cx) {
+            return;
+        }
+        Self::ensure(cx);
+        let id = window.window_handle().window_id();
+        let nearby = &mut cx.global_mut::<Self>().windows.entry(id).or_default().nearby;
+        nearby.push((distance, key, bytes));
+        if nearby.len() == 1 {
+            window.defer(cx, move |_, cx| Self::preload(id, cx));
+        }
     }
 
     fn preload(id: WindowId, cx: &mut App) {

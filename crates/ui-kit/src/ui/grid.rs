@@ -86,6 +86,7 @@ impl CardGrid {
             },
             build,
             keyboard: None,
+            overscan: 0,
         }
     }
 
@@ -126,6 +127,7 @@ impl CardGrid {
                 })
                 .unwrap_or_default()
         })
+        .with_adjacent_rows()
     }
 
     pub fn horizontal_items<V: 'static>(
@@ -197,6 +199,7 @@ impl CardGrid {
                 .collect(),
             build,
             keyboard: None,
+            overscan: 0,
         }
     }
 }
@@ -328,6 +331,80 @@ mod tests {
             assert!(view.rows.borrow().contains(&8000));
             assert!(view.rows.borrow().iter().all(|index| (7980..8020).contains(index)));
         });
+    }
+
+    #[test]
+    fn adjacent_rows_prefetch_covers_without_building_offscreen_cards() {
+        use gpui_kit::{Context, TestAppContext, TestDispatcher, component::Root};
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        struct View {
+            scroll: ScrollHandle,
+            built: RefCell<Vec<usize>>,
+            nearby: RefCell<Vec<usize>>,
+        }
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let grid = CardGrid::fit(300., 0., 3);
+                let owner = cx.entity();
+                let cards = grid.uniform_rows(14, px(60.), px(0.), move |rows, window, cx| {
+                    let nearby = RefCell::new(Vec::new());
+                    rows.preload_covers(
+                        px(50.),
+                        super::super::reveal::CoverStyle::Feed(size(px(100.), px(50.))),
+                        |i| {
+                            nearby.borrow_mut().push(i);
+                            None
+                        },
+                        window,
+                        cx,
+                    );
+                    let view = owner.read(cx);
+                    view.nearby.replace(nearby.into_inner());
+                    view.built.borrow_mut().clear();
+                    rows.render(|index| {
+                        view.built.borrow_mut().push(index);
+                        div().into_any_element()
+                    })
+                });
+                div()
+                    .id("grid")
+                    .w(px(300.))
+                    .h(px(120.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(cards)
+            }
+        }
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let mut entity = None;
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let view = cx.new(|_| View::default());
+            entity = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let entity = entity.unwrap();
+        for (offset, built, nearby) in [
+            (0., 0..6, vec![6, 7, 8]),
+            (-120., 6..12, vec![3, 4, 5, 12, 13]),
+            (-180., 9..14, vec![6, 7, 8]),
+        ] {
+            cx.update(|_, cx| {
+                entity.update(cx, |view, cx| {
+                    view.scroll.set_offset(point(px(0.), px(offset)));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let view = entity.read(cx);
+                assert_eq!(*view.built.borrow(), built.collect::<Vec<_>>());
+                assert_eq!(*view.nearby.borrow(), nearby);
+            });
+        }
     }
 
     #[test]
@@ -521,6 +598,37 @@ impl VisibleRows<'_> {
         Bounds::new(self.origin(row), size(self.bounds.size.width, height)).intersects(&self.viewport)
     }
 
+    pub fn preload_covers<'a>(
+        &self,
+        height: Pixels,
+        style: super::reveal::CoverStyle,
+        url: impl Fn(usize) -> Option<&'a String>,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let columns = usize::from(self.grid.columns);
+        for row in [self.rows.start.checked_sub(1), Some(self.rows.end)]
+            .into_iter()
+            .flatten()
+        {
+            if row >= self.layout.len() {
+                continue;
+            }
+            let bounds = Bounds::new(self.origin(row), size(px(self.grid.width), height));
+            if let super::image_policy::Visibility::Nearby(distance) =
+                super::image_policy::Visibility::for_window(bounds, window)
+            {
+                let start = row * columns;
+                for source in (start..self.count.min(start + columns)).filter_map(&url) {
+                    style.preload(source, distance, window, cx);
+                }
+            }
+        }
+    }
+
     pub fn cover_viewport(&self, height: Pixels, scroll: &ScrollHandle) -> super::reveal::CoverViewport {
         super::reveal::CoverViewport {
             positions: self.visible_cover_range(height),
@@ -577,9 +685,15 @@ pub struct VirtualGrid<F> {
     rows: GridRows,
     build: F,
     keyboard: Option<KeyboardRows>,
+    overscan: usize,
 }
 
 impl<F> VirtualGrid<F> {
+    pub fn with_adjacent_rows(mut self) -> Self {
+        self.overscan = 1;
+        self
+    }
+
     pub fn keyboard<K: Clone + Eq>(
         mut self,
         first: usize,
@@ -655,8 +769,8 @@ where
             let bottom = visible.bottom() - bounds.top();
             let first = self.rows.partition_point(|row| row.offset + row.height <= top);
             let end = self.rows.partition_point(|row| row.offset < bottom);
-            let first = first.saturating_sub(1);
-            let end = (end + 1).min(self.rows.len());
+            let first = first.saturating_sub(self.overscan);
+            let end = (end + self.overscan).min(self.rows.len());
             first..end
         } else {
             0..0

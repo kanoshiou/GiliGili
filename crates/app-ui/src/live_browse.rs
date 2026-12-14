@@ -737,16 +737,19 @@ impl MainView {
                                 let state = page.live().borrow();
                                 let mut keyboard = state.list.keyboard.borrow_mut();
                                 keyboard.retain_visible_focus(rows.card_range(), window);
+                                let cover = |index: usize| room_cover(&state.list.rooms[index]);
+                                rows.preload_covers(layout.cover, style, cover, window, cx);
                                 let batch = state.list.covers.borrow_mut().prepare(
                                     rows.cover_viewport(layout.cover, &page.scroll),
                                     style,
-                                    |index| (index, room_cover(&state.list.rooms[index])),
+                                    |index| (index, cover(index)),
                                     window,
                                     cx,
                                 );
                                 rows.render(|index| {
                                     let room = &state.list.rooms[index];
                                     let cover = batch.render(index, room_cover(room), cx);
+                                    let id = room.room;
                                     div()
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
@@ -772,10 +775,9 @@ impl MainView {
                                         .when(keyboard.active() == Some(&room.room), |card| {
                                             card.child(selection_outline(palette))
                                         })
-                                        .context_menu(copy_link_menu(format!(
-                                            "https://live.bilibili.com/{}",
-                                            room.room
-                                        )))
+                                        .context_menu(copy_link_menu(move || {
+                                            format!("https://live.bilibili.com/{id}")
+                                        }))
                                         .into_any_element()
                                 })
                             })

@@ -538,6 +538,11 @@ impl PgcCardStyle {
 }
 
 fn compact_pgc_details(details: &[String], kind: BrowseKind) -> String {
+    if let [detail] = details
+        && !detail.contains(" · ")
+    {
+        return compact_pgc_detail(detail, kind).into_owned();
+    }
     details
         .iter()
         .flat_map(|detail| detail.split(" · "))
@@ -1620,10 +1625,12 @@ impl MainView {
                         .then(|| view.pgc_library.cover_revision(style.kind));
                     let mut covers = state.grid_reveal.borrow_mut();
                     covers.prepare(cards.len(), follow_revision);
+                    let cover = |index| cards.card(index).cover.as_ref();
+                    rows.preload_covers(style.layout.cover, style.cover_style(), cover, window, cx);
                     let batch = covers.covers.prepare(
                         rows.cover_viewport(style.layout.cover, &page.scroll),
                         style.cover_style(),
-                        |index| (index, cards.card(index).cover.as_ref()),
+                        |index| (index, cover(index)),
                         window,
                         cx,
                     );
@@ -1706,7 +1713,8 @@ impl MainView {
                                 .context_menu(menu)
                                 .into_any_element()
                         } else {
-                            tile.context_menu(copy_link_menu(card.target.address()))
+                            let target = card.target;
+                            tile.context_menu(copy_link_menu(move || target.address()))
                                 .into_any_element()
                         }
                     })
@@ -1755,40 +1763,35 @@ impl MainView {
             PgcCardPreview::Scheduled(_, true) => Some("已追番".into()),
             _ => None,
         };
-        let overlays = div()
-            .absolute()
-            .inset_0()
-            .children(
-                card.badge
-                    .as_ref()
-                    .map(|badge| div().absolute().top_2().right_2().child(style.badge(badge, palette))),
+        let badge = card
+            .badge
+            .as_ref()
+            .map(|label| div().absolute().top_2().right_2().child(style.badge(label, palette)));
+        let callout = callout.map(|label| {
+            div().absolute().top_2().left_2().child(
+                ui::badge(palette, label, None, false)
+                    .bg(rgb(palette.primary_fill()))
+                    .text_color(rgb(palette.on_accent())),
             )
-            .children(callout.map(|label| {
-                div().absolute().top_2().left_2().child(
-                    ui::badge(palette, label, None, false)
-                        .bg(rgb(palette.primary_fill()))
-                        .text_color(rgb(palette.on_accent())),
-                )
-            }))
-            .children(
-                followed
-                    .filter(|item| item.status == FollowStatus::Watching && !item.is_complete())
-                    .and_then(FollowedSeason::completion)
-                    .map(|progress| {
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(3.))
-                            .bg(black().opacity(0.6))
-                            .child(div().h_full().w(relative(progress)).bg(rgb(palette.primary_fill())))
-                    }),
-            );
+        });
+        let progress = followed
+            .filter(|item| item.status == FollowStatus::Watching && !item.is_complete())
+            .and_then(FollowedSeason::completion)
+            .map(|progress| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(3.))
+                    .bg(black().opacity(0.6))
+                    .child(div().h_full().w(relative(progress)).bg(rgb(palette.primary_fill())))
+            });
         let title = card.title.clone();
         let subtitle = details.clone();
         let content = move |tile: CoverTile| {
-            let poster = div()
+            let poster = tile
+                .image
                 .on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
                     if let Some(cover) = quick_look(cx) {
                         window
@@ -1800,8 +1803,12 @@ impl MainView {
                 .h(layout.cover)
                 .rounded(style.radius())
                 .overflow_hidden()
-                .child(tile.image)
-                .child(overlays.opacity(tile.visual.opacity))
+                .children(
+                    [badge, callout, progress]
+                        .into_iter()
+                        .flatten()
+                        .map(|overlay| overlay.opacity(tile.visual.opacity)),
+                )
                 .child(ui::CoverOutline(style.radius()));
             div()
                 .w_full()

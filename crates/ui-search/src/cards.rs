@@ -1,4 +1,4 @@
-use std::{ops::Range, time::Duration};
+use std::{collections::BTreeMap, ops::Range, time::Duration};
 
 use app_core::{
     pgc_browse::BrowseKind,
@@ -21,7 +21,7 @@ use ui_kit::{
 
 use super::{Results, SearchView, follow::FollowTarget};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CardKind {
     User,
     Season,
@@ -43,6 +43,7 @@ impl CardKind {
 }
 
 struct ResultGroup<'a> {
+    kind: CardKind,
     grid: CardGrid,
     heading: Option<&'static str>,
     more: Option<Category>,
@@ -79,72 +80,65 @@ impl SearchView {
                 width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
             }
         };
-        let items = results.ready.visible_items(self.visibility());
-        let groups: Vec<_> = [
-            CardKind::User,
-            CardKind::Season,
-            CardKind::Live,
-            CardKind::Video,
-            CardKind::Article,
-        ]
-        .into_iter()
-        .filter_map(|kind| {
-            let mut items: Vec<_> =
-                items.clone().filter(|(_, item)| CardKind::of(item) == kind).collect();
-            if items.is_empty() {
-                return None;
-            }
-            let grid = match (kind, combined) {
-                (CardKind::User, true) => columns(width / scale, 1),
-                (CardKind::User, false) => columns(312., 3),
-                (CardKind::Season, true) => columns(304., 2),
-                (CardKind::Season, false) => self.layout.posters,
-                _ => self.layout.grid,
-            };
-            let heading = combined
-                .then(|| match kind {
-                    CardKind::Season => Some("番剧 / 影视"),
-                    CardKind::Live => Some("相关直播"),
-                    CardKind::Video => Some("相关视频"),
-                    CardKind::Article => Some("相关专栏"),
-                    CardKind::User => Some("相关用户"),
-                })
-                .flatten();
-            let more = match (kind, combined) {
-                (CardKind::User, true) => {
-                    items.truncate(1);
-                    Some(Category::User)
-                }
-                (CardKind::Live, true) => {
-                    live_preview(&mut items, |item| {
-                        results
-                            .ready
-                            .following
-                            .as_ref()
-                            .is_some_and(|state| state.contains(item, cx))
-                    });
-                    Some(Category::Live)
-                }
-                (CardKind::Season, true) => {
-                    let limit = usize::from(grid.columns) * 2;
-                    let more =
-                        items.get(limit).or_else(|| items.get(limit - 1)).and_then(|(_, item)| {
-                            match &item.kind {
-                                SearchKind::Season(season) => Some(match season.category {
-                                    BrowseKind::Anime => Category::Bangumi,
-                                    BrowseKind::Film => Category::Film,
-                                }),
-                                _ => None,
-                            }
+        let mut by_kind = BTreeMap::new();
+        for (index, item) in results.ready.visible_items(self.visibility()) {
+            by_kind
+                .entry(CardKind::of(item))
+                .or_insert_with(Vec::new)
+                .push((index, item));
+        }
+        let groups: Vec<_> = by_kind
+            .into_iter()
+            .map(|(kind, mut items)| {
+                let grid = match (kind, combined) {
+                    (CardKind::User, true) => columns(width / scale, 1),
+                    (CardKind::User, false) => columns(312., 3),
+                    (CardKind::Season, true) => columns(304., 2),
+                    (CardKind::Season, false) => self.layout.posters,
+                    _ => self.layout.grid,
+                };
+                let heading = combined.then_some(match kind {
+                    CardKind::Season => "番剧 / 影视",
+                    CardKind::Live => "相关直播",
+                    CardKind::Video => "相关视频",
+                    CardKind::Article => "相关专栏",
+                    CardKind::User => "相关用户",
+                });
+                let more = match (kind, combined) {
+                    (CardKind::User, true) => {
+                        items.truncate(1);
+                        Some(Category::User)
+                    }
+                    (CardKind::Live, true) => {
+                        live_preview(&mut items, |item| {
+                            results
+                                .ready
+                                .following
+                                .as_ref()
+                                .is_some_and(|state| state.contains(item, cx))
                         });
-                    items.truncate(limit);
-                    more
-                }
-                _ => None,
-            };
-            Some(ResultGroup { grid, heading, more, items })
-        })
-        .collect();
+                        Some(Category::Live)
+                    }
+                    (CardKind::Season, true) => {
+                        let limit = usize::from(grid.columns) * 2;
+                        let more =
+                            items.get(limit).or_else(|| items.get(limit - 1)).and_then(|(_, item)| {
+                                match &item.kind {
+                                    SearchKind::Season(season) => Some(match season.category {
+                                        BrowseKind::Anime => Category::Bangumi,
+                                        BrowseKind::Film => Category::Film,
+                                    }),
+                                    _ => None,
+                                }
+                            });
+                        items.truncate(limit);
+                        more
+                    }
+                    _ => None,
+                };
+                ResultGroup { kind, grid, heading, more, items }
+            })
+            .collect();
         let keyboard = &results.ready.keyboard;
         keyboard.borrow_mut().layout(
             groups
@@ -172,57 +166,54 @@ impl SearchView {
                     usize::from(grid.columns)
                 };
                 let width = rail.as_ref().map_or(grid.width, MediaRail::width);
-                let section = if let Some(rail) = &rail {
-                    let selected = group.items.iter().position(|(index, _)| Some(*index) == active);
-                    let selection = selected.map(|index| (index, width));
-                    if results.ready.live_selection.replace(selection) != selection
-                        && let Some(position) = selected
-                    {
-                        rail.reveal(position);
-                    }
-                    div().flex().flex_none().gap_x(px(rail.gap()))
+                let section = if group.kind == CardKind::Video {
+                    self.video_grid(group.items, first, results, interactive, window, cx)
                 } else {
-                    grid.container()
-                }
-                .items_stretch()
-                .gap_y(px(if group.heading == Some("相关视频") {
-                    24. * scale
-                } else {
-                    grid.gap
-                }))
-                .on_children_prepainted({
-                    let keyboard = keyboard.clone();
-                    move |bounds, _, _| {
-                        keyboard
-                            .borrow_mut()
-                            .track_measured_segment(first, columns, &scroll, &bounds);
-                    }
-                })
-                .children(group.items.into_iter().map(|(index, item)| {
-                    let focus = interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
-                    let keyword = &results.key.keyword;
-                    let selected = active == Some(index);
-                    let tile = VideoTile::new(width, scale, window);
-                    let card = match &item.kind {
-                        SearchKind::Video(video) => {
-                            self.video_result(index, item, video, tile, keyword, focus, selected, cx)
+                    let section = if let Some(rail) = &rail {
+                        let selected = group.items.iter().position(|(index, _)| Some(*index) == active);
+                        let selection = selected.map(|index| (index, width));
+                        if results.ready.live_selection.replace(selection) != selection
+                            && let Some(position) = selected
+                        {
+                            rail.reveal(position);
                         }
-                        SearchKind::Article { subtitle } => {
-                            self.result_row(index, item, subtitle, keyword, focus, selected, cx)
-                        }
-                        _ => self.distinct_card(
-                            index, item, tile, keyword, focus, selected, combined, window, cx,
-                        ),
-                    };
-                    if rail.is_some() {
-                        div().flex_none().w(px(width)).child(card).into_any_element()
+                        div().flex().flex_none().gap_x(px(rail.gap()))
                     } else {
-                        card
+                        grid.container()
                     }
-                }));
-                let section = match &rail {
-                    Some(rail) => rail.row([section]).into_any_element(),
-                    None => section.into_any_element(),
+                    .items_stretch()
+                    .gap_y(px(grid.gap))
+                    .on_children_prepainted({
+                        let keyboard = keyboard.clone();
+                        move |bounds, _, _| {
+                            keyboard
+                                .borrow_mut()
+                                .track_measured_segment(first, columns, &scroll, &bounds);
+                        }
+                    })
+                    .children(group.items.into_iter().map(|(index, item)| {
+                        let focus = interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
+                        let keyword = &results.key.keyword;
+                        let selected = active == Some(index);
+                        let tile = VideoTile::new(width, scale, window);
+                        let card = match &item.kind {
+                            SearchKind::Article { subtitle } => {
+                                self.result_row(index, item, subtitle, keyword, focus, selected, cx)
+                            }
+                            _ => self.distinct_card(
+                                index, item, tile, keyword, focus, selected, combined, window, cx,
+                            ),
+                        };
+                        if rail.is_some() {
+                            div().flex_none().w(px(width)).child(card).into_any_element()
+                        } else {
+                            card
+                        }
+                    }));
+                    match &rail {
+                        Some(rail) => rail.row([section]).into_any_element(),
+                        None => section.into_any_element(),
+                    }
                 };
                 let more = group.more.map(|category| {
                     section_more_link(
@@ -255,6 +246,72 @@ impl SearchView {
                 });
                 div().flex().flex_col().gap_2().children(heading).child(section)
             }))
+    }
+
+    fn video_grid(
+        &self,
+        videos: Vec<(usize, &SearchItem)>,
+        first: usize,
+        results: &Results,
+        interactive: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let grid = self.layout.grid;
+        let scale = f32::from(window.rem_size()) / 16.;
+        let combined = results.key.category == Category::All;
+        let positions = videos.into_iter().map(|(index, _)| index).collect::<Vec<_>>();
+        let tile = VideoTile::new(grid.width, scale, window);
+        let gap = px(if combined { 24. * scale } else { grid.gap });
+        let height = tile.height_without_title() + tile.title_line * 2.;
+        let owner = cx.weak_entity();
+        let keys = results.ready.keyboard.clone();
+        let active = keys.borrow().active().copied();
+        let items = results.ready.items.clone();
+        let keyword = results.key.keyword.clone();
+        grid.uniform_rows(positions.len(), height, gap, move |rows, window, cx| {
+            let visible = rows.card_range();
+            keys.borrow_mut().retain_segment_focus(
+                first..first + positions.len(),
+                first + visible.start..first + visible.end,
+                window,
+            );
+            if rows.is_empty() {
+                return Vec::new();
+            }
+            owner
+                .update(cx, |view, cx| {
+                    let size = gpui_kit::size(px(tile.width), tile.cover_height);
+                    rows.preload_covers(
+                        tile.cover_height,
+                        ui::reveal::CoverStyle::Feed(size),
+                        |position| items[positions[position]].cover.as_ref(),
+                        window,
+                        cx,
+                    );
+                    rows.render(|position| {
+                        let index = positions[position];
+                        let item = &items[index];
+                        let Some(video) = item.video() else {
+                            return div().into_any_element();
+                        };
+                        let focus = interactive.then(|| keys.borrow_mut().card_focus(&index, cx));
+                        view.video_result(
+                            index,
+                            item,
+                            video,
+                            tile,
+                            &keyword,
+                            focus,
+                            active == Some(index),
+                            cx,
+                        )
+                    })
+                })
+                .unwrap_or_default()
+        })
+        .keyboard(first, &self.scroll, &mut results.ready.keyboard.borrow_mut())
+        .into_any_element()
     }
 
     pub(super) fn highlighted_title(&self, title: &str, keyword: &str) -> StyledText {
