@@ -43,7 +43,7 @@ use ui_kit::ui::{
     theme::Palette,
 };
 use media_core::{
-    playback::{Command, Enhancement, EnhancementState, HardwareDecode, Phase, SuperResolution},
+    playback::{Command, Enhancement, EnhancementState, Phase, SuperResolution},
     source::Source,
 };
 
@@ -219,18 +219,34 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         let previous = self.player_volume();
-        let previous_super_resolution = self.super_resolution(cx);
+        self.sync_picture_preferences(&prefs, cx);
         self.media_prefs = prefs;
         let volume = self.player_volume();
         if previous != volume {
             self.volume.sync_slider(self.media_prefs.volume, window, cx);
             self.apply_volume_change(VolumeChange::between(previous.level, volume.level), cx);
         }
-        let super_resolution = self.super_resolution(cx);
-        if previous_super_resolution != super_resolution
-            && let Playback::Active { player, .. } = &self.playback
+        cx.notify();
+    }
+
+    pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs, cx: &mut Context<Self>) {
+        if prefs.hdr == self.media_prefs.hdr
+            && prefs.super_resolution == self.media_prefs.super_resolution
         {
-            player.send(Command::SetSuperResolution(super_resolution));
+            return;
+        }
+        let previous = self.super_resolution(cx);
+        let previous_hdr = self.media_prefs.hdr;
+        self.media_prefs.super_resolution = prefs.super_resolution;
+        self.media_prefs.hdr = prefs.hdr;
+        if let Playback::Active { player, .. } = &self.playback {
+            let mode = self.super_resolution(cx);
+            if previous != mode {
+                player.send(Command::SetSuperResolution(mode));
+            }
+            if previous_hdr != prefs.hdr {
+                player.send(Command::SetHdrOutput(prefs.hdr));
+            }
         }
         cx.notify();
     }
@@ -989,12 +1005,8 @@ impl DetailView {
             Playback::Active { status, .. } if status.phase != Phase::Loading => Some(status),
             _ => None,
         };
-        let available = status.map_or(self.media_prefs.hardware != HardwareDecode::Off, |s| {
-            s.supports_super_resolution
-        });
-        let note = if !available && self.media_prefs.hardware == HardwareDecode::Off {
-            Some("硬件解码已关闭".into())
-        } else if !available {
+        let available = status.is_none_or(|s| s.supports_super_resolution);
+        let note = if !available {
             Some("当前不可用".into())
         } else {
             status
@@ -1012,7 +1024,7 @@ impl DetailView {
                     .justify_between()
                     .text_size(rems(0.85))
                     .text_color(rgb(self.palette.player().muted))
-                    .child(div().flex_none().child("超分辨率"))
+                    .child(div().flex_none().child("画面增强"))
                     .when_some(note, |row, note| {
                         row.child(div().min_w_0().truncate().text_xs().child(note))
                     }),
@@ -1027,7 +1039,7 @@ fn enhancement_note(sr: Enhancement) -> Option<SharedString> {
         EnhancementState::Submitted if sr.selected != sr.requested => {
             Some(format!("已降至 {}", sr.selected.label()).into())
         }
-        EnhancementState::Submitted if sr.selected == SuperResolution::Adaptive => {
+        EnhancementState::Submitted if sr.selected == SuperResolution::Automatic => {
             sr.pipeline.map(|pipeline| pipeline.label().into())
         }
         _ => enhancement_status(sr.state).map(Into::into),
@@ -1066,7 +1078,7 @@ mod tests {
             pipeline: Some(EnhancementPipeline::Preset(SuperResolution::Apple)),
         };
         assert_eq!(
-            enhancement_note(status(SuperResolution::Adaptive)).as_deref(),
+            enhancement_note(status(SuperResolution::Automatic)).as_deref(),
             Some("Apple 低延迟")
         );
         assert_eq!(enhancement_note(status(SuperResolution::Apple)), None);

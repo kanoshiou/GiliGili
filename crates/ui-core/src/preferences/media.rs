@@ -8,7 +8,8 @@ use app_core::streams::{
 };
 use media_core::playlist::EndBehavior;
 
-use media_core::playback::{Buffer, HardwareDecode, OutputOptions, SuperResolution, Volume};
+pub use media_core::playback::EnhancementPreset;
+use media_core::playback::{Buffer, HdrOutput, HardwareDecode, OutputOptions, SuperResolution, Volume};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(from = "StoredStreamPrefs")]
@@ -149,31 +150,6 @@ pub struct PlaybackLayouts {
     pub live: PlaybackLayout,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EnhancementPreset {
-    Automatic,
-    #[serde(untagged)]
-    Fixed(SuperResolution),
-}
-
-impl Default for EnhancementPreset {
-    fn default() -> Self {
-        Self::Fixed(SuperResolution::Off)
-    }
-}
-
-impl EnhancementPreset {
-    pub fn resolve(self, kind: Option<SeasonKind>) -> SuperResolution {
-        match self {
-            Self::Fixed(mode) => mode,
-            Self::Automatic if cfg!(target_os = "macos") => SuperResolution::Adaptive,
-            Self::Automatic if kind == Some(SeasonKind::Anime) => SuperResolution::Efficiency,
-            Self::Automatic => SuperResolution::Fsrcnnx,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EnhancementPrefs {
@@ -199,7 +175,7 @@ impl EnhancementPrefs {
         temporary
             .or_else(|| kind.and_then(|kind| self.category(kind)))
             .unwrap_or(self.default)
-            .resolve(kind)
+            .mode()
     }
 }
 
@@ -210,15 +186,29 @@ fn enhancement_prefs<'de, D: serde::Deserializer<'de>>(
     #[serde(untagged)]
     enum Stored {
         Current(EnhancementPrefs),
-        Legacy(SuperResolution),
+        Legacy(EnhancementPreset),
     }
 
     Ok(match Stored::deserialize(deserializer)? {
         Stored::Current(prefs) => prefs,
         Stored::Legacy(mode) => {
-            let preset = (mode != SuperResolution::Off).then_some(EnhancementPreset::Fixed(mode));
+            let preset = (mode != EnhancementPreset::Original).then_some(mode);
             EnhancementPrefs { anime: preset, film: preset, ..Default::default() }
         }
+    })
+}
+
+fn hdr_output<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<HdrOutput, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Current(HdrOutput),
+        Legacy(bool),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::Current(output) => output,
+        Stored::Legacy(true) => HdrOutput::Expand,
+        Stored::Legacy(false) => HdrOutput::Auto,
     })
 }
 
@@ -231,8 +221,8 @@ pub struct MediaPrefs {
     pub hardware: HardwareDecode,
     #[serde(alias = "bangumi_super_resolution", deserialize_with = "enhancement_prefs")]
     pub super_resolution: EnhancementPrefs,
-    #[cfg(target_os = "macos")]
-    pub sdr_to_hdr: bool,
+    #[serde(alias = "sdr_to_hdr", deserialize_with = "hdr_output")]
+    pub hdr: HdrOutput,
     pub cdn_host: Option<String>,
     pub live_cdn: Option<String>,
     pub live_display: LiveDisplay,
@@ -383,8 +373,7 @@ impl Default for MediaPrefs {
             stream: StreamPrefs::default(),
             hardware: HardwareDecode::Auto,
             super_resolution: EnhancementPrefs::default(),
-            #[cfg(target_os = "macos")]
-            sdr_to_hdr: false,
+            hdr: HdrOutput::default(),
             cdn_host: None,
             live_cdn: None,
             live_display: LiveDisplay::default(),
@@ -436,6 +425,7 @@ impl MediaPrefs {
         OutputOptions {
             hardware: self.hardware,
             super_resolution,
+            hdr: self.hdr,
             buffer: if live { self.live_buffer } else { self.vod_buffer },
             volume: self.volume,
         }
@@ -528,88 +518,60 @@ mod tests {
         MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
     };
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn sdr_to_hdr_is_opt_in_and_persists() {
-        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
-        assert!(!prefs.sdr_to_hdr);
-        prefs.sdr_to_hdr = true;
-        let saved = serde_json::to_value(&prefs).unwrap();
-        let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
-        assert!(restored.sdr_to_hdr);
-    }
-
     #[test]
     fn legacy_anime_preset_preserves_films_and_explicit_off_overrides_defaults() {
-        use super::{EnhancementPreset::Fixed, SeasonKind::*, SuperResolution::*};
+        use super::{
+            EnhancementPreset::{Eco, Original},
+            SeasonKind::*,
+            SuperResolution as Mode,
+        };
         let mut prefs: MediaPrefs =
             serde_json::from_str(r#"{"bangumi_super_resolution":"quality"}"#).unwrap();
-        assert_eq!(prefs.super_resolution.resolve(Some(Anime), None), Quality);
-        assert_eq!(prefs.super_resolution.resolve(Some(Film), None), Quality);
-        assert_eq!(prefs.super_resolution.resolve(Some(Course), None), Off);
-        prefs.super_resolution.default = Fixed(Fsr);
-        prefs.super_resolution.film = Some(Fixed(Off));
+        assert_eq!(prefs.super_resolution.resolve(Some(Anime), None), Mode::Quality);
+        assert_eq!(prefs.super_resolution.resolve(Some(Film), None), Mode::Quality);
+        assert_eq!(prefs.super_resolution.resolve(Some(Course), None), Mode::Off);
+        prefs.super_resolution.default = Eco;
+        prefs.super_resolution.film = Some(Original);
         prefs.super_resolution.anime = None;
         let saved = serde_json::to_value(&prefs).unwrap();
         assert!(saved.get("bangumi_super_resolution").is_none());
         let restored = serde_json::from_value::<MediaPrefs>(saved).unwrap().super_resolution;
-        assert_eq!(restored.resolve(None, None), Fsr);
-        assert_eq!(restored.resolve(Some(Anime), None), Fsr);
-        assert_eq!(restored.resolve(Some(Film), None), Off);
-        assert_eq!(restored.resolve(Some(Course), None), Fsr);
+        assert_eq!(restored.resolve(None, None), Mode::Eco);
+        assert_eq!(restored.resolve(Some(Anime), None), Mode::Eco);
+        assert_eq!(restored.resolve(Some(Film), None), Mode::Off);
+        assert_eq!(restored.resolve(Some(Course), None), Mode::Eco);
     }
 
     #[test]
-    fn courses_follow_regular_videos_even_with_a_saved_course_override() {
-        use super::{EnhancementPreset::*, SeasonKind::Course, SuperResolution::*};
-        let mut prefs: MediaPrefs = serde_json::from_str(
-            r#"{"super_resolution":{"default":"automatic","course":"off","film":"quality"}}"#,
-        )
-        .unwrap();
+    fn legacy_hdr_preference_survives_migration() {
+        for (enabled, expected) in [(false, super::HdrOutput::Auto), (true, super::HdrOutput::Expand)] {
+            let prefs: MediaPrefs =
+                serde_json::from_value(serde_json::json!({"sdr_to_hdr": enabled})).unwrap();
+            assert_eq!(prefs.hdr, expected);
+            let saved = serde_json::to_value(&prefs).unwrap();
+            assert!(saved.get("sdr_to_hdr").is_none());
+            assert_eq!(serde_json::from_value::<MediaPrefs>(saved).unwrap().hdr, expected);
+        }
+    }
+
+    #[test]
+    fn automatic_reaches_the_renderer_and_temporary_choices_do_not_change_settings() {
+        use super::{EnhancementPreset as Preset, SeasonKind::*, SuperResolution as Mode};
+        let prefs: MediaPrefs = serde_json::from_str(
+            r#"{"super_resolution":{"default":"automatic","course":"off","film":"text","anime":"efficiency"},"hdr":"expand"}"#,
+        ).unwrap();
         let saved = serde_json::to_value(&prefs).unwrap();
         assert!(saved["super_resolution"].get("course").is_none());
-        assert_eq!(saved["super_resolution"]["film"], "quality");
-        for default in [Automatic, Fixed(Fsr), Fixed(Off)] {
-            prefs.super_resolution.default = default;
-            let policy = prefs.super_resolution;
-            assert_eq!(policy.resolve(Some(Course), Some(Fixed(Quality))), Quality);
-            assert_eq!(policy.resolve(Some(Course), None), policy.resolve(None, None));
-        }
-    }
-
-    #[test]
-    fn automatic_uses_content_and_temporary_choices_do_not_change_settings() {
-        use super::{
-            EnhancementPreset::{Automatic, Fixed},
-            SeasonKind::*,
-            SuperResolution::*,
-        };
-        let mut prefs = MediaPrefs::default();
-        assert_eq!(prefs.super_resolution.resolve(Some(Anime), None), Off);
-        prefs.super_resolution.default = Automatic;
-        let saved = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(saved["super_resolution"]["default"], "automatic");
-        let mut policy = serde_json::from_value::<MediaPrefs>(saved).unwrap().super_resolution;
-        for kind in [None, Some(Film), Some(Course)] {
-            assert_eq!(
-                policy.resolve(kind, None),
-                if cfg!(target_os = "macos") {
-                    Adaptive
-                } else {
-                    Fsrcnnx
-                }
-            );
-        }
-        let anime = if cfg!(target_os = "macos") {
-            Adaptive
-        } else {
-            Efficiency
-        };
-        assert_eq!(policy.resolve(Some(Anime), None), anime);
-        policy.anime = Some(Fixed(Quality));
-        assert_eq!(policy.resolve(Some(Anime), Some(Automatic)), anime);
-        assert_eq!(policy.resolve(Some(Anime), Some(Fixed(Off))), Off);
-        assert_eq!(policy.resolve(Some(Anime), None), Quality);
+        assert_eq!(saved["super_resolution"]["film"], "general");
+        assert_eq!(saved["super_resolution"]["anime"], "anime");
+        let prefs = serde_json::from_value::<MediaPrefs>(saved).unwrap();
+        let policy = prefs.super_resolution;
+        assert_eq!(policy.resolve(Some(Course), None), Mode::Automatic);
+        assert_eq!(policy.resolve(Some(Anime), Some(Preset::Automatic)), Mode::Automatic);
+        assert_eq!(policy.resolve(Some(Anime), Some(Preset::Original)), Mode::Off);
+        assert_eq!(policy.resolve(Some(Anime), None), Mode::Quality);
+        assert_eq!(prefs.output(false, policy.resolve(None, None)).hdr, super::HdrOutput::Expand);
+        assert_eq!(super::MediaPrefs::default().hdr, super::HdrOutput::Auto);
     }
 
     #[test]

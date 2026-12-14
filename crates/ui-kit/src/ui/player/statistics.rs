@@ -142,7 +142,7 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
         } else {
             match enhancement.pipeline {
                 Some(p @ (EnhancementPipeline::Anime4kX2S | EnhancementPipeline::Anime4kX2M))
-                    if enhancement.selected != media_core::playback::SuperResolution::Adaptive =>
+                    if enhancement.selected != media_core::playback::SuperResolution::Automatic =>
                 {
                     p.label().to_owned()
                 }
@@ -150,7 +150,7 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
                 _ => preset.to_owned(),
             }
         };
-        rows.push(Row::new("超分辨率", value));
+        rows.push(Row::new("画面增强", value));
         if let Some(call) = stats.render_call {
             rows.push(Row::new(
                 "渲染调用",
@@ -449,14 +449,14 @@ mod tests {
             ..Default::default()
         };
         let copied = |status: &Status| copy_text(status, None).unwrap_or_default();
-        assert!(copied(&status).contains("\n超分辨率  关闭\n"));
+        assert!(copied(&status).contains("\n画面增强  原画\n"));
         status.super_resolution = Enhancement {
-            requested: SuperResolution::Adaptive,
-            selected: SuperResolution::Adaptive,
+            requested: SuperResolution::Automatic,
+            selected: SuperResolution::Automatic,
             pipeline: Some(EnhancementPipeline::Preset(SuperResolution::Apple)),
             state: EnhancementState::Submitted,
         };
-        assert!(copied(&status).contains("超分辨率  自动 · Apple 低延迟"));
+        assert!(copied(&status).contains("画面增强  自动 · Apple 低延迟"));
         status.super_resolution = Enhancement {
             requested: SuperResolution::Text,
             selected: SuperResolution::Text,
@@ -464,7 +464,7 @@ mod tests {
             state: EnhancementState::Submitted,
         };
         let text = copied(&status);
-        assert!(text.contains("超分辨率  文字增强 · ArtCNN C4F16 + CfL"));
+        assert!(text.contains("画面增强  文字增强 · ArtCNN C4F16 + CfL"));
         assert!(!text.contains("性能降级"));
         status.super_resolution.state = EnhancementState::Recovered;
         status.super_resolution.pipeline = Some(EnhancementPipeline::Preset(SuperResolution::Fsrcnnx));
@@ -487,12 +487,12 @@ mod tests {
             };
             assert!(changed(&previous, &status));
             let text = copied(&status);
-            assert!(text.contains(&format!("超分辨率  通用 · {expected}")));
+            assert!(text.contains(&format!("画面增强  通用增强 · {expected}")));
         }
         status.super_resolution.selected = SuperResolution::Off;
         status.super_resolution.state = EnhancementState::Off;
         let text = copied(&status);
-        assert!(text.contains("超分辨率  通用 · 已自动关闭"));
+        assert!(text.contains("画面增强  通用增强 · 已自动关闭"));
         assert!(!text.contains("性能降级"));
     }
 
@@ -571,8 +571,8 @@ mod tests {
         status.stats.av_offset_seconds = Some(0.0012);
         status.stats.buffer_seconds = Some(4.5);
         let next = copy_text(&status, None).unwrap_or_default();
-        assert!(next.contains("性能降级  Anime4K 质量 → Anime4K 性能"));
-        assert!(next.contains("超分辨率  Anime4K 性能"));
+        assert!(next.contains("性能降级  动漫增强 → Anime4K 性能"));
+        assert!(next.contains("画面增强  Anime4K 性能"));
         assert!(next.contains("音画偏移  +1.2 ms"));
         assert!(next.contains("实时缓冲  4.5 秒 · 3.4 MB/s"));
     }

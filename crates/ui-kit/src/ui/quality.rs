@@ -14,39 +14,19 @@ pub struct EnhancementChoice {
 }
 
 impl EnhancementChoice {
-    pub fn options(automatic: Option<SuperResolution>) -> impl Iterator<Item = Self> {
-        use SuperResolution::*;
-        let fixed = |mode: SuperResolution| Self {
-            preset: Some(EnhancementPreset::Fixed(mode)),
-            name: mode.label(),
-            detail: match mode {
-                Apple => Some("macOS 26+"),
-                _ => mode.high_load().then_some("高负载"),
+    pub fn options() -> impl Iterator<Item = Self> {
+        EnhancementPreset::ALL.into_iter().map(|preset| Self {
+            preset: Some(preset),
+            name: preset.mode().label(),
+            detail: match preset {
+                EnhancementPreset::Original => None,
+                EnhancementPreset::Automatic if cfg!(target_os = "macos") => Some("按分辨率"),
+                EnhancementPreset::Automatic => Some("按设备能力选择"),
+                EnhancementPreset::Eco => Some("轻量缩放"),
+                EnhancementPreset::General => Some("CNN"),
+                EnhancementPreset::Anime => Some("Anime4K"),
             },
-        };
-        let detail = match automatic {
-            Some(Adaptive) | None if cfg!(target_os = "macos") => "按分辨率",
-            Some(mode) => mode.label(),
-            None => "按内容",
-        };
-        let auto = Self {
-            preset: Some(EnhancementPreset::Automatic),
-            name: "自动",
-            detail: Some(detail),
-        };
-        let modes = if automatic == Some(Efficiency) {
-            [Efficiency, Quality, Fsrcnnx, Eco, Text, Fsr]
-        } else {
-            [Fsrcnnx, Eco, Text, Efficiency, Quality, Fsr]
-        };
-        [
-            fixed(Off),
-            auto,
-            #[cfg(target_os = "macos")]
-            fixed(Apple),
-        ]
-        .into_iter()
-        .chain(modes.map(fixed))
+        })
     }
 
     pub fn follow(name: &'static str, mode: SuperResolution) -> Self {
@@ -152,39 +132,22 @@ mod tests {
 
     #[test]
     fn enhancement_choices_distinguish_inheritance_from_automatic_and_fixed_presets() {
-        use SuperResolution::*;
-        for mode in [Efficiency, Fsrcnnx] {
-            let follow = EnhancementChoice::follow("跟随设置", mode);
-            let choices = EnhancementChoice::options(Some(mode)).collect::<Vec<_>>();
-            assert_eq!(follow.preset, None);
-            assert_eq!(choices[1].preset, Some(EnhancementPreset::Automatic));
-            assert_eq!(choices[1].detail, follow.detail);
-            let first = choices.iter().find(|item| {
-                matches!(item.preset, Some(EnhancementPreset::Fixed(Efficiency | Fsrcnnx)))
-            });
-            assert_eq!(first.and_then(|item| item.preset), Some(EnhancementPreset::Fixed(mode)));
-            for fixed in SuperResolution::ALL {
-                let mut items = choices
-                    .iter()
-                    .filter(|entry| entry.preset == Some(EnhancementPreset::Fixed(fixed)));
-                let hint = match fixed {
-                    Apple => Some("macOS 26+"),
-                    Fsrcnnx | Quality | Text => Some("高负载"),
-                    _ => None,
-                };
-                assert_eq!(items.next().map(|item| item.detail), Some(hint));
-                assert!(items.next().is_none());
-            }
-        }
+        let follow = EnhancementChoice::follow("跟随设置", SuperResolution::Automatic);
+        let choices = EnhancementChoice::options().collect::<Vec<_>>();
+        assert_eq!(follow.preset, None);
+        assert_eq!(follow.detail, Some("自动"));
+        assert_eq!(choices[1].preset, Some(EnhancementPreset::Automatic));
+        assert_eq!(
+            choices.iter().map(|choice| choice.name).collect::<Vec<_>>(),
+            ["原画", "自动", "省电", "通用增强", "动漫增强"]
+        );
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn inherited_automatic_mode_is_distinct_from_a_temporary_override() {
-        let follow = EnhancementChoice::follow("跟随设置", SuperResolution::Adaptive);
-        let auto = EnhancementChoice::options(Some(SuperResolution::Adaptive))
-            .nth(1)
-            .unwrap();
+        let follow = EnhancementChoice::follow("跟随设置", SuperResolution::Automatic);
+        let auto = EnhancementChoice::options().nth(1).unwrap();
         assert_eq!(follow.title(), "跟随设置 · 自动");
         assert_eq!(auto.title(), "自动 · 按分辨率");
     }

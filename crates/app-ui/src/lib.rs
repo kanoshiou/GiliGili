@@ -290,10 +290,15 @@ impl MainView {
             if !view.settings.media.home_mini_player {
                 view.close_embedded_player(window, cx);
             }
-            if let Some(Route::Detail { view: detail, .. }) = view.playback_route() {
-                detail.update(cx, |detail, cx| {
+            match view.playback_route() {
+                Some(Route::Detail { view: detail, .. }) => detail.update(cx, |detail, cx| {
                     detail.sync_danmaku_preferences(&view.settings.danmaku, cx);
-                });
+                    detail.sync_picture_preferences(&view.settings.media, cx);
+                }),
+                Some(Route::Live { view: live, .. }) => live.update(cx, |live, _| {
+                    live.sync_picture_preferences(&view.settings.media);
+                }),
+                _ => {}
             }
             view.sync_recommendations(false, cx);
             view.messages

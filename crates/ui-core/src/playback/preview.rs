@@ -32,6 +32,7 @@ pub fn start_muted_preview(
     };
     let mut output = prefs.output(matches!(mode, Mode::Live { .. }), SuperResolution::Off);
     output.volume.level = 0;
+    output.hdr = media_core::playback::HdrOutput::Off;
     let options = Options {
         start: Start { paused, position: None },
         mode,

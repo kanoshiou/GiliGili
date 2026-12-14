@@ -283,7 +283,7 @@ impl LiveView {
             details_open: false,
             details_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
-            frame: cx.new(VideoFrame::for_playback),
+            frame: cx.new(|_| VideoFrame::default()),
             player_window: PlayerWindow::default(),
             fullscreen: None,
             auto_fullscreen: AutoFullscreen::new(matches!(visit, LiveVisit::Open(_))),
@@ -336,11 +336,27 @@ impl LiveView {
         self.surface == PlaybackSurface::Hidden
     }
 
+    pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs) {
+        if let State::Active(active) = &self.state {
+            if self.prefs.super_resolution.default != prefs.super_resolution.default {
+                active
+                    .player
+                    .send(Command::SetSuperResolution(prefs.super_resolution.default.mode()));
+            }
+            if self.prefs.hdr != prefs.hdr {
+                active.player.send(Command::SetHdrOutput(prefs.hdr));
+            }
+        }
+        self.prefs.super_resolution = prefs.super_resolution;
+        self.prefs.hdr = prefs.hdr;
+    }
+
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
         if let State::Active(active) = &self.state {
             active.media_track.set_on_playback_page(true);
         }
+        self.sync_picture_preferences(&prefs);
         self.prefs = prefs;
         let options = cx
             .global::<LocalHistory>()
@@ -812,7 +828,7 @@ impl LiveView {
         if self.control_menu.active() == Some(Panel::Lines) {
             self.start_cdn_probe(cx);
         }
-        let mut output = self.prefs.output(true, media_core::playback::SuperResolution::Off);
+        let mut output = self.prefs.output(true, self.prefs.super_resolution.default.mode());
         output.volume = self.player_volume();
         let options = media_core::playback::Options {
             start: media_core::playback::Start { position: None, paused },

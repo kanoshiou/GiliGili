@@ -20,7 +20,6 @@ use gpui_kit::{
     rems, rgb, transparent_black,
 };
 
-use ui_core::preferences::media::EnhancementPreset;
 use ui_kit::ui::quality::{EnhancementChoice, audio_label, nominal_audio_bitrate, video_label};
 
 use media_core::playback::SuperResolution;
@@ -299,7 +298,7 @@ impl QualitySelect {
         let follow = EnhancementChoice::follow("跟随设置", default);
         let mut selected = QualityAction::Enhancement(follow);
         let choices = std::iter::once(follow)
-            .chain(EnhancementChoice::options(Some(EnhancementPreset::Automatic.resolve(kind))))
+            .chain(EnhancementChoice::options())
             .map(|choice| {
                 let action = QualityAction::Enhancement(choice);
                 if choice.preset == view.media.super_resolution {
@@ -310,7 +309,7 @@ impl QualitySelect {
                     label: choice.title(),
                     audio: None,
                     unavailable: !available
-                        && choice.preset.is_some_and(|p| p.resolve(kind) != SuperResolution::Off),
+                        && choice.preset.is_some_and(|p| p.mode() != SuperResolution::Off),
                 }
             })
             .collect();
@@ -364,7 +363,7 @@ impl RenderOnce for QualitySelect {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (picker_id, select_id, label) = match self.kind {
             QualityKind::Enhancement => {
-                ("super-resolution-picker", "super-resolution-select", "超分辨率")
+                ("super-resolution-picker", "super-resolution-select", "画面增强")
             }
             QualityKind::Video => ("stream-quality-picker", "stream-quality-select", "画质"),
             QualityKind::Audio => ("stream-audio-picker", "stream-audio-select", "音质"),
