@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
-pub use preview::VideoPreview;
+pub use preview::{VideoPreview, PreviewTarget, PreviewProgress};
 pub use quality::{
     AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference,
 };

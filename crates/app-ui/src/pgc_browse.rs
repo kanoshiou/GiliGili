@@ -16,6 +16,7 @@ use app_core::{
         IndexGroup, IndexPageSnapshot, PgcCard,
     },
     snapshots::{self, SnapshotLookup, SnapshotStore},
+    streams::PreviewProgress,
 };
 use gpui_kit::{
     Anchor, App, ClickEvent, Context, Div, ElementId, FontWeight, Pixels, Task, Window,
@@ -32,6 +33,7 @@ use gpui_kit::{
 };
 
 use ui_core::feed::{BrowseIdentity, Reader};
+use ui_kit::gallery::{CoverActivation, VideoCover};
 use ui_core::snapshot::{AppendPage, LoadMode, Read, SnapshotRead};
 use crate::{
     MainView, PageContent, PageState, PlaybackLink,
@@ -441,6 +443,61 @@ enum FollowCardPresentation {
 }
 
 impl<'a> PgcCardPreview<'a> {
+    fn play(
+        &self,
+        page: &Rc<PageState>,
+        kind: BrowseKind,
+        cx: &Context<MainView>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let visit = Rc::downgrade(page);
+        let target = self.card().target;
+        let follow_id = match self {
+            Self::Following(item, _) => Some(item.id),
+            _ => None,
+        };
+        cx.listener(move |view, _, window, cx| {
+            if view.active_page(&visit).is_some() {
+                if let Some(id) = follow_id {
+                    view.activate_follow(kind, id, FollowAction::Resume, window, cx);
+                } else {
+                    view.open_playback_link(PlaybackLink::Season(target, None), None, window, cx);
+                }
+            }
+        })
+    }
+
+    fn quick_look(
+        &self,
+        page: &Rc<PageState>,
+        kind: BrowseKind,
+        cx: &Context<MainView>,
+    ) -> impl Fn(&mut App) -> Option<VideoCover> + 'static {
+        let card = self.card();
+        let target = card.target;
+        let title = card.title.clone();
+        let image = card.cover.clone();
+        let play = Rc::new(self.play(page, kind, cx));
+        let progress = match self {
+            Self::Following(item, _) if item.is_complete() => PreviewProgress::Finished,
+            Self::Following(item, _) => PreviewProgress::Watching {
+                episode: item.watch.map(|watch| watch.episode),
+                position: item.position(),
+            },
+            _ => PreviewProgress::Unknown,
+        };
+        move |cx| {
+            let play = play.clone();
+            VideoCover::season(
+                target,
+                progress,
+                &title,
+                image.as_deref(),
+                move |event, window, cx| play(event, window, cx),
+                cx,
+            )
+        }
+    }
+
     fn card(&self) -> &'a PgcCard {
         match self {
             Self::Standard(card) | Self::Scheduled(card, _) => card,
@@ -1035,6 +1092,21 @@ impl MainView {
                 let following = state.mode == Mode::Cards(CardList::Follows);
                 let mut keyboard = state.keyboard.borrow_mut();
                 keyboard.sync_focus(window);
+                if command == GridCommand::QuickLook {
+                    let Some(target) = keyboard.pointed_or_active() else {
+                        return false;
+                    };
+                    let rows = self.pgc_rows(kind, &state);
+                    let Some(index) = rows.targets().position(|key| key == target) else {
+                        return false;
+                    };
+                    let Some(cover) = rows.preview(index).quick_look(&page, kind, cx)(cx) else {
+                        return false;
+                    };
+                    window.prevent_default();
+                    window.dispatch_action(Box::new(CoverActivation::Open(cover)), cx);
+                    return true;
+                }
                 let target = keyboard.navigate(command);
                 let Some(target) = target
                     .filter(|target| self.pgc_rows(kind, &state).targets().any(|key| key == *target))
@@ -1576,6 +1648,7 @@ impl MainView {
                                 .track_focus(&keyboard.card_focus(&card.target, cx)),
                             )
                             .when(selected, |card| card.child(selection_outline(palette)));
+                        let tile = keyboard.track_hover(tile, card.target);
                         if let PgcCardPreview::Following(item, _) = preview {
                             let visit = Rc::downgrade(&page);
                             let id = item.id;
@@ -1672,9 +1745,8 @@ impl MainView {
             }
             _ => (None, compact_pgc_details(&card.details, kind)),
         };
-        let visit = Rc::downgrade(page);
-        let target = card.target;
-        let follow_id = followed.map(|item| item.id);
+        let play = preview.play(page, kind, cx);
+        let quick_look = preview.quick_look(page, kind, cx);
         let callout = match preview {
             PgcCardPreview::Following(item, _) if item.has_update() => Some(item.latest.map_or_else(
                 || "新".into(),
@@ -1717,6 +1789,12 @@ impl MainView {
         let subtitle = details.clone();
         let content = move |tile: CoverTile| {
             let poster = div()
+                .on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
+                    if let Some(cover) = quick_look(cx) {
+                        window
+                            .dispatch_action(Box::new(CoverActivation::Hold(cover, event.position)), cx);
+                    }
+                })
                 .relative()
                 .w_full()
                 .h(layout.cover)
@@ -1794,15 +1872,7 @@ impl MainView {
                         }))
                 }
             })
-            .on_click(cx.listener(move |view, _, window: &mut Window, cx| {
-                if view.active_page(&visit).is_some() {
-                    if let Some(id) = follow_id {
-                        view.activate_follow(kind, id, FollowAction::Resume, window, cx);
-                    } else {
-                        view.open_playback_link(PlaybackLink::Season(target, None), None, window, cx);
-                    }
-                }
-            }))
+            .on_click(play)
     }
 }
 

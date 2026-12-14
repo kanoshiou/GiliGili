@@ -6,8 +6,8 @@ use app_core::{
     streams::{LiveQuality, LiveStream},
 };
 use gpui_kit::{
-    AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task, Window, div, prelude::*,
-    px,
+    Animation, AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task,
+    Window, div, prelude::*, px,
 };
 use media_core::{
     playback::{Mode, Phase, PictureFit, Player},
@@ -29,6 +29,7 @@ pub(crate) struct LivePreview {
     pub(super) frame: Entity<VideoFrame>,
     task: Option<Task<()>>,
     player: Option<Box<dyn Player>>,
+    ready: bool,
 }
 
 impl LivePreview {
@@ -39,6 +40,7 @@ impl LivePreview {
 
     fn clear_player(&mut self, window: Option<&mut Window>, cx: &mut Context<MainView>) {
         self.player.take();
+        self.ready = false;
         self.frame.update(cx, |frame, cx| frame.clear(window, cx));
     }
 }
@@ -121,7 +123,6 @@ impl MainView {
                     .map_err(|error| eprintln!("无法启动直播间 {room} 的悬停预览：{error}"))
                     .ok()?;
                     view.live_preview.as_mut()?.player = Some(player);
-                    cx.notify();
                     Some(updates)
                 });
                 let Ok(Some(mut updates)) = updates else {
@@ -138,7 +139,7 @@ impl MainView {
                         let presented = update_in_owner_window(&view, cx, |view, window, cx| {
                             let Some(preview) = view
                                 .live_preview
-                                .as_ref()
+                                .as_mut()
                                 .filter(|preview| preview.frame.entity_id() == id)
                             else {
                                 return false;
@@ -146,6 +147,10 @@ impl MainView {
                             preview
                                 .frame
                                 .update(cx, |video, cx| video.replace(Some(frame), window, cx));
+                            if !preview.ready {
+                                preview.ready = true;
+                                cx.notify();
+                            }
                             true
                         })
                         .unwrap_or(false);
@@ -161,11 +166,12 @@ impl MainView {
                         .filter(|preview| preview.frame.entity_id() == id)
                     {
                         preview.clear_player(Some(window), cx);
+                        cx.notify();
                     }
                 });
             })
         });
-        self.live_preview = Some(LivePreview { room, frame, task, player: None });
+        self.live_preview = Some(LivePreview { room, frame, task, player: None, ready: false });
         cx.notify();
     }
 
@@ -213,7 +219,7 @@ impl MainView {
             .as_ref()
             .filter(|preview| card.live && preview.room == card.room);
         let snapshot = preview.and_then(|_| hover_snapshot(card));
-        let video = preview.and_then(|preview| {
+        let video = preview.filter(|preview| preview.ready).and_then(|preview| {
             let player = preview.player.as_deref()?;
             Some(
                 render_frame(
@@ -235,7 +241,13 @@ impl MainView {
             .overflow_hidden()
             .child(cover.image)
             .children(snapshot.map(|url| div().absolute().inset_0().child(ui::cover_overlay(url))))
-            .children(video.map(|frame| div().absolute().inset_0().child(frame)))
+            .children(video.map(|frame| {
+                div().absolute().inset_0().child(frame).with_animation(
+                    "live-preview-fade",
+                    Animation::new(Duration::from_millis(140)),
+                    |layer, progress| layer.opacity(progress),
+                )
+            }))
             .child(ui::CoverOutline(ui::COVER_RADIUS));
         ui::reveal::CoverTile { image, visual: cover.visual }
     }

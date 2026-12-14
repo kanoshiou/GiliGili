@@ -1,6 +1,6 @@
-use std::{num::NonZeroU64, time::Duration};
+use std::time::Duration;
 
-use app_core::{links::Bvid, streams::VideoPreview};
+use app_core::streams::{PreviewTarget, VideoPreview};
 use gpui_kit::{
     Context, Div, Entity, Subscription, Task, Window,
     component::{
@@ -45,8 +45,8 @@ impl Stage {
 }
 
 pub(super) struct Preview {
-    bvid: Bvid,
-    cid: NonZeroU64,
+    target: PreviewTarget,
+    gallery: gpui_kit::WeakEntity<Gallery>,
     title: String,
     state: State,
 }
@@ -120,15 +120,14 @@ impl Panel {
         cx: &mut Context<Gallery>,
     ) {
         self.stage = Stage::Cover;
-        let Some(detail) = self.detail() else { return };
-        let Ok(part) = detail.part(self.cover.link.part) else {
+        let Some(target) = self.preview_target() else {
             return;
         };
-        let (bvid, cid) = (detail.bvid.clone(), part.cid);
+        let gallery = cx.weak_entity();
         let preview = cx.new(|cx| Preview {
-            state: Preview::load(bvid.clone(), cid, intent, window, cx),
-            bvid,
-            cid,
+            gallery,
+            state: Preview::load(target.clone(), intent, window, cx),
+            target,
             title: self.cover.title.clone(),
         });
         self.stage = match intent {
@@ -146,8 +145,7 @@ impl Panel {
 
 impl Preview {
     fn load(
-        bvid: Bvid,
-        cid: NonZeroU64,
+        target: PreviewTarget,
         intent: PreviewStart,
         window: &Window,
         cx: &mut Context<Self>,
@@ -159,8 +157,7 @@ impl Preview {
                 .background_executor()
                 .spawn(async move {
                     api.preview_source(
-                        &bvid,
-                        cid,
+                        &target,
                         VideoPreview::QuickLook,
                         &identity.playback_account(&api)?,
                     )
@@ -170,6 +167,22 @@ impl Preview {
                 let State::Loading { intent, .. } = view.state else {
                     return;
                 };
+                if matches!(view.target, PreviewTarget::Episode { .. })
+                    && let Err(error) = &source
+                    && !error.can_retry()
+                {
+                    let id = cx.entity_id();
+                    let _ = view.gallery.update(cx, |gallery, cx| {
+                        if matches!(&gallery.panel.stage, Stage::Preloading(p) | Stage::Video(p) if p.entity_id() == id)
+                            && let Read::Ready(super::Detail::Season { preview, .. }) = &mut gallery.panel.detail
+                        {
+                            *preview = None;
+                            gallery.panel.stage = Stage::Cover;
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
                 let result = source.map_err(|error| error.to_string()).and_then(|source| {
                     let prefs = &cx.global::<CurrentSettings>().0.media;
                     start_muted_preview(
@@ -206,8 +219,7 @@ impl Preview {
     }
 
     fn retry(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.state =
-            Self::load(self.bvid.clone(), self.cid, PreviewStart::Play(Mode::Video), window, cx);
+        self.state = Self::load(self.target.clone(), PreviewStart::Play(Mode::Video), window, cx);
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {

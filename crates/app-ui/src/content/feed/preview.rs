@@ -1,6 +1,11 @@
 use std::time::Duration;
 
-use app_core::{Application, RequestError, feed::Card, links::VideoId, streams::VideoPreview};
+use app_core::{
+    Application, RequestError,
+    feed::Card,
+    links::VideoId,
+    streams::{VideoPreview, PreviewTarget},
+};
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use media_core::{
     playback::{Mode, Phase, Player},
@@ -168,5 +173,5 @@ fn preview_source(
             .map(|part| part.cid)
             .ok_or_else(|| RequestError::Unavailable("该视频没有可用的分 P。".into()))?,
     };
-    api.preview_source(&bvid, cid, VideoPreview::Hover, &account)
+    api.preview_source(&PreviewTarget::Video(bvid, cid), VideoPreview::Hover, &account)
 }

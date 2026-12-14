@@ -39,6 +39,9 @@ pub(crate) fn copy_link_menu(
 
 impl MainView {
     pub(crate) fn browse_grid_available(&self, command: GridCommand, cx: &App) -> bool {
+        if let Some(kind) = self.history.current().pgc_kind() {
+            return self.pgc_grid_available(kind, command);
+        }
         if command == GridCommand::QuickLook
             && !matches!(
                 self.history.current(),
@@ -46,9 +49,6 @@ impl MainView {
             )
         {
             return false;
-        }
-        if let Some(kind) = self.history.current().pgc_kind() {
-            return self.pgc_grid_available(kind, command);
         }
         match self.history.current() {
             Route::List(Page::Home(tab), _) => self.home_grid_available(*tab, command),

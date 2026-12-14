@@ -54,7 +54,8 @@ impl Panel {
         match &mut self.scrub {
             Scrub::Idle => {
                 let Some(detail) = self.detail() else { return };
-                let Ok(part) = detail.part(self.cover.link.part) else {
+                let Some(link) = self.cover.video() else { return };
+                let Ok(part) = detail.part(link.part) else {
                     return;
                 };
                 let (bvid, cid) = (detail.bvid.clone(), part.cid);

@@ -92,8 +92,8 @@ impl Gallery {
                                     )),
                             )
                             .child(self.metadata(palette, cx))
-                            .children(panel.detail().and_then(|detail| {
-                                let description = detail.description.trim();
+                            .children(panel.description().and_then(|text| {
+                                let description = text.trim();
                                 (!description.is_empty()
                                     && description != "-"
                                     && description != panel.cover.title)
@@ -126,6 +126,13 @@ impl Gallery {
                                 )
                             })
                             .child(self.actions(palette, cx))
+                            .when_some(
+                                match &panel.follow {
+                                    Read::Failed(error) => Some(error.to_string()),
+                                    _ => None,
+                                },
+                                |body, message| body.child(ui::notice(palette, &message, None)),
+                            )
                             .when(panel.copy_failed, |body| {
                                 body.child(ui::notice(palette, "复制封面图片失败，请重试", None))
                             })
@@ -216,10 +223,8 @@ impl Gallery {
         let position = frame.as_ref().map(|frame| frame.position);
         let bounds = Rc::new(std::cell::Cell::new(gpui_kit::Bounds::default()));
         let measured = bounds.clone();
-        let playable = self
-            .panel
-            .detail()
-            .is_none_or(|detail| detail.part(self.panel.cover.link.part).is_ok());
+        let playable =
+            !matches!(self.panel.detail, Read::Ready(_)) || self.panel.preview_target().is_some();
         let artwork = div()
             .id("quick-look-image")
             .absolute()
@@ -344,6 +349,23 @@ impl Gallery {
 
     fn metadata(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let panel = &self.panel;
+        if let Read::Ready(Detail::Season { season, preview }) = &panel.detail {
+            let mut items = Vec::new();
+            if let Some(rating) = season.rating {
+                items.push(format!("{:.1} 分", rating.score));
+            }
+            items.extend(season.areas.iter().chain(&season.styles).take(4).cloned());
+            items.extend(season.update.clone());
+            items.push(
+                preview
+                    .as_ref()
+                    .map_or_else(|| "暂无可用预览".into(), |(title, _)| format!("预览 · {title}")),
+            );
+            return div()
+                .text_sm()
+                .text_color(rgb(palette.muted))
+                .child(items.join("  ·  "));
+        }
         let detail = panel.detail();
         let stats = detail.and_then(|detail| detail.stats.as_ref());
         let creator = detail
@@ -414,8 +436,38 @@ impl Gallery {
             }))
     }
 
+    fn follow_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let Read::Ready(Detail::Season { season, .. }) = &self.panel.detail else {
+            return None;
+        };
+        let anime = season.kind == SeasonKind::Anime;
+        let followed =
+            matches!(self.panel.follow, Read::Ready(status) if status != FollowStatus::Unfollowed);
+        let label = match (&self.panel.follow, self.panel.following) {
+            (_, true) => "处理中…",
+            (Read::Failed(_), _) => "重试",
+            _ if followed && anime => "已追番",
+            _ if followed => "已追剧",
+            _ if anime => "追番",
+            _ => "追剧",
+        };
+        Some(
+            Button::new("cover-follow")
+                .ghost()
+                .label(label)
+                .when(followed, |button| button.icon(IconName::Check))
+                .disabled(
+                    followed
+                        || self.panel.following
+                        || matches!(self.panel.follow, Read::Loading { .. }),
+                )
+                .on_click(cx.listener(|gallery, _, _, cx| gallery.follow_season(cx))),
+        )
+    }
+
     fn actions(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let preferred = CopyKind::preferred(cx);
+        let season = self.panel.cover.video().is_none();
+        let preferred = CopyKind::preferred(cx, &self.panel.cover);
         let copied = self
             .panel
             .copied
@@ -448,6 +500,9 @@ impl Gallery {
             .menu_accessibility_label("选择复制内容")
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |mut menu, _, _| {
                 for kind in CopyKind::ALL {
+                    if season && kind == CopyKind::Bvid {
+                        continue;
+                    }
                     let weak = weak.clone();
                     menu = menu.item(
                         PopupMenuItem::new(kind.label())
@@ -518,39 +573,51 @@ impl Gallery {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Button::new("cover-watch-later")
-                            .ghost()
-                            .selected(later.added)
-                            .when(later.added, |button| {
-                                button.custom(ui::page::soft_accent_colors(palette, cx))
-                            })
-                            .icon(if later.added {
-                                IconName::Check
-                            } else {
-                                IconName::Clock
-                            })
-                            .label(if later.pending {
-                                "处理中…"
-                            } else if later.added {
-                                "已加入"
-                            } else {
-                                "稍后再看"
-                            })
-                            .tooltip(if later.added {
-                                "移出稍后再看 (W)"
-                            } else {
-                                "加入稍后再看 (W)"
-                            })
-                            .disabled(later.pending)
-                            .on_click(cx.listener(|gallery, _, _, cx| gallery.toggle_later(cx))),
-                    )
+                    .children(self.follow_button(cx))
+                    .when(!season, |group| {
+                        group.child(
+                            Button::new("cover-watch-later")
+                                .ghost()
+                                .selected(later.added)
+                                .when(later.added, |button| {
+                                    button.custom(ui::page::soft_accent_colors(palette, cx))
+                                })
+                                .icon(if later.added {
+                                    IconName::Check
+                                } else {
+                                    IconName::Clock
+                                })
+                                .label(if later.pending {
+                                    "处理中…"
+                                } else if later.added {
+                                    "已加入"
+                                } else {
+                                    "稍后再看"
+                                })
+                                .tooltip(if later.added {
+                                    "移出稍后再看 (W)"
+                                } else {
+                                    "加入稍后再看 (W)"
+                                })
+                                .disabled(later.pending)
+                                .on_click(cx.listener(|gallery, _, _, cx| gallery.toggle_later(cx))),
+                        )
+                    })
                     .child(
                         Button::new("cover-play")
                             .primary()
                             .icon(IconName::Play)
-                            .label("立即播放")
-                            .tooltip("立即播放 (Enter)")
+                            .label(
+                                if matches!(
+                                    self.panel.cover.target,
+                                    CoverTarget::Season(_, PreviewProgress::Watching { .. })
+                                ) {
+                                    "继续观看"
+                                } else {
+                                    "立即播放"
+                                },
+                            )
+                            .tooltip("打开播放器 (Enter)")
                             .on_click(cx.listener(|gallery, _, window, cx| gallery.play(window, cx))),
                     ),
             )

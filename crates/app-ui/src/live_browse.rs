@@ -751,14 +751,16 @@ impl MainView {
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
                                         .children(ui::wallpaper::card_background(palette))
-                                        .when(room.live, |element| {
-                                            Self::live_card_hover(element, &page, scope, room, size, cx)
-                                        })
                                         .child(
                                             Self::live_room_card(
                                                 &page,
                                                 room,
                                                 view.live_card_cover(room, cover, size, window),
+                                                |cover| {
+                                                    Self::live_card_hover(
+                                                        cover, &page, scope, room, size, cx,
+                                                    )
+                                                },
                                                 show_status,
                                                 layout,
                                                 scale,
@@ -806,6 +808,7 @@ impl MainView {
         page: &Rc<PageState>,
         card: &LiveRoomCard,
         cover: ui::reveal::CoverTile,
+        hover: impl FnOnce(gpui_kit::Stateful<Div>) -> gpui_kit::Stateful<Div>,
         show_status: bool,
         layout: BrowseCardLayout,
         scale: f32,
@@ -841,6 +844,8 @@ impl MainView {
                     .child(
                         cover
                             .image
+                            .id(("live-cover", room.get()))
+                            .when(card.live, hover)
                             .when(show_status, |cover| {
                                 cover.child(
                                     div().absolute().opacity(visual.opacity).top_2().left_2().child(
