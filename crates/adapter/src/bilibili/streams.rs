@@ -73,7 +73,7 @@ impl StreamsPort for Api {
         let mut formats = BTreeMap::new();
         merge_formats(&mut formats, &playback);
         add_playback(&mut catalog, playback, max_quality);
-        if catalog.video.is_empty()
+        let follow_up = if catalog.video.is_empty()
             || guest_ugc
                 && catalog.access == PlaybackAccess::Full
                 && !catalog.video.iter().any(|track| track.quality >= guest_target)
@@ -83,16 +83,28 @@ impl StreamsPort for Api {
             } else {
                 VideoQuality::HdrVivid.code()
             };
-            let progressive = self
-                .request_online_playback(id, quality, PlaybackFormat::Progressive, cookie)
-                .and_then(|mut playback| {
-                    let access = playback.online_access(episode)?;
-                    if AudioTranslation::from_code(playback.cur_language.take()) != catalog.translation {
-                        return Err(RequestError::Unavailable("哔哩哔哩未返回当前语言的流。".into()));
-                    }
-                    Ok((playback, access))
-                });
-            match progressive {
+            Some((quality, PlaybackFormat::Progressive))
+        } else if authenticated && episode.is_none() && catalog.access == PlaybackAccess::Full {
+            missing_standard_quality(&catalog, &formats)
+                .map(|quality| (quality, PlaybackFormat::Dash { try_look: false }))
+        } else {
+            None
+        };
+        if let Some((quality, format)) = follow_up {
+            let result =
+                self.request_online_playback(id, quality, format, cookie)
+                    .and_then(|mut playback| {
+                        let access = playback.online_access(episode)?;
+                        if AudioTranslation::from_code(playback.cur_language.take())
+                            != catalog.translation
+                        {
+                            return Err(RequestError::Unavailable(
+                                "哔哩哔哩未返回当前语言的流。".into(),
+                            ));
+                        }
+                        Ok((playback, access))
+                    });
+            match result {
                 Ok((mut playback, access)) if catalog.video.is_empty() || catalog.access == access => {
                     if catalog.video.is_empty() && access != catalog.access {
                         catalog.access = access;
@@ -306,6 +318,17 @@ impl WireTranslations {
             })
             .collect()
     }
+}
+
+fn missing_standard_quality(
+    catalog: &StreamCatalog,
+    formats: &BTreeMap<u32, WireQuality>,
+) -> Option<u32> {
+    let standard = VideoQuality::P1080.code();
+    if catalog.video.iter().any(|track| track.quality <= standard) {
+        return None;
+    }
+    formats.range(..=standard).next_back().map(|(&quality, _)| quality)
 }
 
 fn merge_formats(formats: &mut BTreeMap<u32, WireQuality>, playback: &Playback) {
@@ -738,13 +761,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prefers_the_selected_video_cdn_without_rewriting_audio_urls() {
-        let video = "https://primary.example/video?sign=video";
-        let mirror = "https://mirror.example/video?sign=mirror-video";
-        let audio = "https://audio.example/audio?sign=audio";
-        let mirror_audio = "https://mirror.example/audio?sign=mirror-audio";
-        let mut catalog = StreamCatalog {
+    fn empty_catalog() -> StreamCatalog {
+        StreamCatalog {
             resume_position: None,
             video: Vec::new(),
             audio: Vec::new(),
@@ -755,7 +773,44 @@ mod tests {
             account_uid: None,
             pgc_segments: Vec::new(),
             referer: "https://www.bilibili.com/".to_owned(),
-        };
+        }
+    }
+
+    #[test]
+    fn high_bitrate_only_dash_needs_one_standard_quality_request() {
+        let mut catalog = empty_catalog();
+        let mut formats = BTreeMap::new();
+        let high = serde_json::from_value(serde_json::json!({
+            "support_formats": [{"quality":112}, {"quality":80}, {"quality":32}],
+            "dash": {"video": [{"id":112, "baseUrl":"https://cdn.example/high"}]}
+        }))
+        .unwrap();
+        merge_formats(&mut formats, &high);
+        add_playback(&mut catalog, high, u32::MAX);
+        assert_eq!(missing_standard_quality(&catalog, &formats), Some(80));
+
+        let standard = serde_json::from_value(serde_json::json!({
+            "dash": {"video": [
+                {"id":80, "baseUrl":"https://cdn.example/standard"},
+                {"id":32, "baseUrl":"https://cdn.example/low"}
+            ]}
+        }))
+        .unwrap();
+        add_playback(&mut catalog, standard, u32::MAX);
+        assert_eq!(missing_standard_quality(&catalog, &formats), None);
+        assert_eq!(
+            catalog.video.iter().map(|track| track.quality).collect::<Vec<_>>(),
+            [112, 80, 32]
+        );
+    }
+
+    #[test]
+    fn prefers_the_selected_video_cdn_without_rewriting_audio_urls() {
+        let video = "https://primary.example/video?sign=video";
+        let mirror = "https://mirror.example/video?sign=mirror-video";
+        let audio = "https://audio.example/audio?sign=audio";
+        let mirror_audio = "https://mirror.example/audio?sign=mirror-audio";
+        let mut catalog = empty_catalog();
         let playback = serde_json::from_value(serde_json::json!({
             "dash": {
                 "video": [{"id": 80, "codecid": 7, "baseUrl": video, "backupUrl": [mirror]}],
