@@ -304,6 +304,7 @@ pub(super) fn video_options(paused: bool) -> Options {
             hardware: HardwareDecode::Off,
             super_resolution: Default::default(),
             hdr: Default::default(),
+            interpolation: Default::default(),
             buffer: Buffer::VOD,
             volume: Default::default(),
         },
@@ -484,5 +485,130 @@ fn one_shot_worker_delivers_terminal_error_before_closing() {
     }
     let update = complete(updates.next(), deadline).unwrap();
     assert!(matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))));
+    backend.wait_for_stopped_players();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires VideoToolbox and a 24 fps SDR motion clip with audio"]
+fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() {
+    use media_core::playback::{
+        Frame, SharedFrame,
+        interpolation::{State, Quality},
+    };
+    let backend = MpvBackend::default();
+    let mut options = video_options(false);
+    options.output.hardware = HardwareDecode::Auto;
+    options.output.interpolation.enabled = true;
+    let mut prefs = options.output.interpolation;
+    let source = || Source::File(std::env::var_os("GILIGILI_INTERPOLATION_CLIP").unwrap().into());
+    let (player, mut updates) = backend
+        .start(source(), String::new(), options, "GiliGili test")
+        .unwrap();
+    let captions = backend
+        .prepare_vtt(
+            "WEBVTT\n\n00:00:00.000 --> 00:00:07.000\nBefore\n\n00:00:08.000 --> 00:00:14.000\nAfter\n",
+        )
+        .unwrap();
+    player.send(Command::SetSubtitle { file: Some(captions), revision: 1 });
+    let mut pts = Vec::new();
+    let mut samples = 0;
+    let mut last_fps = None;
+    loop {
+        let update = next_matching(&mut updates, |_| true);
+        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = update.frame
+            && let Some(yuv) = frame.yuv()
+        {
+            pts.push(yuv.pts);
+        }
+        if let Some(status) = update.status {
+            if let Some(fps) = status.stats.render_fps
+                && last_fps != Some(fps)
+            {
+                last_fps = Some(fps);
+                samples += 1;
+                eprintln!(
+                    "t={:.2} fps={fps:.2} {:?} p95={:?} av={:?} drops={:?}",
+                    status.position,
+                    status.interpolation,
+                    status.stats.delivery_interval,
+                    status.stats.av_offset_seconds,
+                    status.stats.output_dropped_frames
+                );
+                if samples >= 3 && fps > 45. && status.interpolation.state == State::Active {
+                    assert!(status.stats.av_offset_seconds.unwrap().abs() < 0.05);
+                    assert_eq!(status.subtitle_text.as_deref(), Some("Before"));
+                    let (clock, playing) = status.danmaku_clock.position(Instant::now()).unwrap();
+                    assert!(playing && (clock - status.position).abs() < 0.1);
+                    break;
+                }
+            }
+            assert!(status.position < 7., "{:?}", status.info);
+        }
+    }
+    assert!(
+        pts.windows(3)
+            .filter(|p| (p[0] * 24. - (p[0] * 24.).round()).abs() < 0.001
+                && (p[2] - p[0] - 1. / 24.).abs() < 0.001
+                && (p[1] - (p[0] + p[2]) * 0.5).abs() < 0.00001)
+            .count()
+            > 16
+    );
+    player.send(Command::SetSpeed(1.5));
+    next_matching(&mut updates, |u| {
+        u.status.as_ref().is_some_and(|s| s.interpolation.state == State::Speed)
+    });
+    player.send(Command::SeekTo { position: 8., revision: 1 });
+    prefs.quality = Quality::Performance;
+    player.send(Command::SetInterpolation(prefs));
+    player.send(Command::SetSpeed(1.));
+    let resumed = next_matching(&mut updates, |u| {
+        u.status.as_ref().is_some_and(|s| {
+            s.seek_revision == 1
+                && s.interpolation.state == State::Active
+                && s.interpolation.quality == Quality::Performance
+        })
+    });
+    let status = resumed.status.unwrap();
+    assert!(status.position >= 8.);
+    assert_eq!(status.subtitle_text.as_deref(), Some("After"));
+    let (clock, _) = status.danmaku_clock.position(Instant::now()).unwrap();
+    assert!(clock >= 8. && (clock - status.position).abs() < 0.1);
+    prefs.enabled = false;
+    player.send(Command::SetInterpolation(prefs));
+    next_matching(&mut updates, |u| {
+        u.status.as_ref().is_some_and(|s| s.interpolation.state == State::Off)
+    });
+    prefs.enabled = true;
+    player.send(Command::SetInterpolation(prefs));
+    next_matching(&mut updates, |u| {
+        u.status
+            .as_ref()
+            .is_some_and(|s| s.interpolation.state == State::Active)
+    });
+    let worker = backend.session.worker_id().unwrap();
+    let mut options = video_options(false);
+    options.output.hardware = HardwareDecode::Auto;
+    let (next, mut replacement) = backend
+        .start(source(), String::new(), options, "GiliGili test")
+        .unwrap();
+    assert_eq!(backend.session.worker_id(), Some(worker));
+    drop(player);
+    let mut original_count = 0;
+    while original_count < 10 {
+        let update = next_matching(&mut replacement, |_| true);
+        if let Some(status) = update.status {
+            assert_eq!(status.interpolation.state, State::Off);
+            assert!(status.position < 2.);
+        }
+        if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) = update.frame
+            && let Some(yuv) = frame.yuv()
+        {
+            assert!((0.0..2.).contains(&yuv.pts));
+            assert!((yuv.pts * 24. - (yuv.pts * 24.).round()).abs() < 0.001);
+            original_count += 1;
+        }
+    }
+    drop(next);
     backend.wait_for_stopped_players();
 }

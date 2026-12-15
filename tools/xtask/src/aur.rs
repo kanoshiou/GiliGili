@@ -45,7 +45,9 @@ fn digest(path: &Path) -> Result<String> {
 fn build(url: &str, commit: &str, output: &Path, deps_only: bool) -> Result<()> {
     let version = env!("CARGO_PKG_VERSION");
     let pkgver = version.replacen('-', "", 1).replace('-', ".");
+    let key = std::env::var("GILIGILI_RIFE_PUBLIC_KEY").ok();
     let source = SOURCE
+        .replace("@rife_key@", &crate::interpolation::recipe_key(key.as_deref())?)
         .replace("@url@", url)
         .replace("@commit@", commit)
         .replace("@version@", &pkgver);

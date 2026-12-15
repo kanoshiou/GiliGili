@@ -2003,7 +2003,7 @@ impl DetailView {
         let pip_progress_changed = self.player_window.in_pip()
             && (status.position != current.position || status.duration != current.duration);
         let stats_changed = self.control_menu.active() == Some(chrome::ControlPanel::Info)
-            && status.stats != current.stats;
+            && (status.stats != current.stats || status.interpolation != current.interpolation);
         let interaction_status =
             (confirmed && self.interaction.active_cid().is_some()).then(|| current.clone());
         let position = if let Phase::Failed(message) = current.phase {

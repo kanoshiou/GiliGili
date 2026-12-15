@@ -3,10 +3,10 @@ use app_core::streams::{
     VideoQualityPreference,
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Div, Stateful, Window,
+    App, ClickEvent, Context, Div, Stateful, Task, Window,
     assets::IconName,
     component::{
-        Sizable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -18,7 +18,10 @@ use crate::{
     SettingsView,
     preferences::media::{EnhancementPrefs, EnhancementTier, MediaPrefs, StreamPrefs},
 };
-use media_core::playback::{Buffer, HardwareDecode, HdrOutput, Volume};
+use media_core::playback::{
+    Buffer, HardwareDecode, HdrOutput, Volume,
+    interpolation::{ComponentAction, Components, Engine, Quality},
+};
 
 use crate::ui::{
     quality::ENHANCEMENT_TIERS,
@@ -33,6 +36,11 @@ use super::{
 };
 
 pub(super) const ENGINE: &str = "编码、解码与缓冲";
+const INTERPOLATION: &str = "实时插帧（实验性）";
+const INTERPOLATION_ENGINE: &str = "插帧引擎 · 2×";
+const INTERPOLATION_QUALITY: &str = "插帧质量";
+const COMPONENTS: &str = "插帧组件";
+const LOSSLESS: &str = "Lossless Scaling";
 const HARDWARE: &str = "硬件解码模式";
 const VIDEO_QUALITY: &str = "默认画质";
 const AUDIO_QUALITY: &str = "默认音质";
@@ -98,6 +106,19 @@ fn engine_summary(prefs: &MediaPrefs) -> String {
 
 pub(super) fn matches_enhancement(title: &str, query: &str) -> bool {
     let keywords: &[&str] = match title {
+        INTERPOLATION | INTERPOLATION_ENGINE | INTERPOLATION_QUALITY | COMPONENTS | LOSSLESS => &[
+            "插帧",
+            "补帧",
+            "倍帧",
+            "2×",
+            "光流",
+            "videotoolbox",
+            "rife",
+            "ncnn",
+            "vulkan",
+            "lossless scaling",
+            "小黄鸭",
+        ],
         "HDR 输出" => {
             return ["sdr 转 hdr", "edr", "dxgi", "hdr"]
                 .iter()
@@ -223,6 +244,7 @@ impl SettingsView {
                 cx,
             ).into_any_element(),
         ), cx);
+        self.interpolation_rows(rows, cx);
     }
 
     pub(super) fn engine_controls(&self, cx: &Context<Self>) -> Div {
@@ -444,6 +466,193 @@ fn audio_label(preference: AudioQualityPreference) -> String {
         }
         Some(quality) => quality.label().to_owned(),
         None => code.to_string(),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct InterpolationSettings {
+    pub(super) info: Option<Components>,
+    notice: Option<String>,
+    task: Option<Task<()>>,
+}
+
+impl SettingsView {
+    pub(super) fn manage_interpolation(&mut self, action: ComponentAction, cx: &mut Context<Self>) {
+        if self.interpolation.task.is_some() {
+            return;
+        }
+        let backend = ui_core::services::playback_backend(cx);
+        self.interpolation.notice = None;
+        self.interpolation.task = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { backend.interpolation_components(action) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                let panel = &mut view.interpolation;
+                panel.task = None;
+                match result {
+                    Ok(info) => {
+                        panel.info = Some(info);
+                        if action == ComponentAction::ClearCache {
+                            panel.notice = Some("已清理闲置缓存".into());
+                        }
+                    }
+                    Err(error) => panel.notice = Some(error),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn interpolation_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
+        let info = self.interpolation.info.unwrap_or_default();
+        let prefs = self.settings.media.interpolation;
+        let ready = info.native || info.installed;
+        let available = if cfg!(target_os = "macos") {
+            Engine::VideoToolbox
+        } else {
+            Engine::Rife
+        };
+        let help = if cfg!(target_os = "macos") && self.interpolation.info.is_some() && !info.native {
+            "需要支持低延迟插帧的 Mac 和 macOS 26 或更新版本。"
+        } else if cfg!(target_os = "macos") {
+            "自动硬解下，为正常倍速、1080p 及以下的 15–30 fps SDR 点播视频生成中间帧。"
+        } else {
+            "需要 Vulkan 显卡和 RIFE 组件。仅用于正常倍速、1080p 及以下的 15–30 fps SDR 点播视频。"
+        };
+        let switch = self
+            .settings_toggle(
+                "interpolation",
+                INTERPOLATION,
+                prefs.enabled,
+                |s| &mut s.media.interpolation.enabled,
+                cx,
+            )
+            .disabled(!ready && !prefs.enabled);
+        rows.add((Card::Enhancement, INTERPOLATION, help, switch.into_any_element()), cx);
+        if prefs.enabled || ready && !rows.query.is_empty() {
+            let engines = [(Engine::Auto, "自动"), (available, available.label())];
+            rows.add(
+                (
+                    Card::Enhancement,
+                    INTERPOLATION_ENGINE,
+                    "仅提供 2× 插帧，保留原始帧。设备或片源不支持时使用原画。",
+                    choice(
+                        "interpolation-engine",
+                        INTERPOLATION_ENGINE,
+                        engines,
+                        (prefs.engine, "当前平台不支持"),
+                        |view, engine, window, cx| {
+                            view.edit_settings(window, cx, |s| s.media.interpolation.engine = engine)
+                        },
+                        cx,
+                    )
+                    .dropdown(rems(15.))
+                    .into_any_element(),
+                ),
+                cx,
+            );
+            let help = if cfg!(target_os = "macos") {
+                "画质模式最高按 720p 推理，性能模式最高按 960×544 推理。负载过高时自动降级或暂停插帧。"
+            } else {
+                "画质、均衡、性能分别以原宽高、1/2 和 1/4 宽高计算光流，均按原尺寸合成。"
+            };
+            let change = |view: &mut Self, value, window: &mut Window, cx: &mut Context<Self>| {
+                view.edit_settings(window, cx, |s| s.media.interpolation.quality = value)
+            };
+            let quality = if cfg!(target_os = "macos") {
+                segmented(
+                    "interpolation-quality",
+                    [
+                        (Quality::Adaptive, "自动"),
+                        (Quality::Performance, "性能"),
+                        (Quality::High, "画质"),
+                    ],
+                    prefs.quality,
+                    change,
+                    cx,
+                )
+            } else {
+                segmented(
+                    "interpolation-quality",
+                    [
+                        (Quality::Adaptive, "自动"),
+                        (Quality::Performance, "性能"),
+                        (Quality::Balanced, "均衡"),
+                        (Quality::High, "画质"),
+                    ],
+                    prefs.quality,
+                    change,
+                    cx,
+                )
+            };
+            rows.add(
+                (Card::Enhancement, INTERPOLATION_QUALITY, help, quality.into_any_element()),
+                cx,
+            );
+        }
+        if !cfg!(target_os = "macos") {
+            let mut controls = crate::ui::settings::action_flow();
+            let button = |label: &'static str, action| {
+                Button::new(label)
+                    .small()
+                    .label(label)
+                    .on_click(cx.listener(move |view, _, _, cx| view.manage_interpolation(action, cx)))
+            };
+            if self.interpolation.task.is_some() {
+                controls = controls.child(hint("处理中…", cx));
+            } else {
+                if let Some(notice) = &self.interpolation.notice {
+                    controls = controls.child(hint(notice.clone(), cx));
+                }
+                if info.downloadable {
+                    controls = controls.child(button(
+                        if info.installed {
+                            "重新安装"
+                        } else if info.package_present {
+                            "更新组件"
+                        } else {
+                            "安装组件"
+                        },
+                        ComponentAction::Install,
+                    ));
+                } else {
+                    controls = controls.child(hint("此构建未提供签名组件", cx));
+                }
+                if info.package_present {
+                    controls = controls.child(button("卸载", ComponentAction::Uninstall));
+                }
+                controls = controls.child(button("清理缓存", ComponentAction::ClearCache));
+            }
+            let help =
+                "按需下载 ncnn 和 RIFE 4.6，更新应用后可能需要重新安装。清理缓存会保留正在使用的文件。";
+            rows.add((Card::Enhancement, COMPONENTS, help, controls.into_any_element()), cx);
+            if info.lossless_scaling {
+                let action = if cfg!(windows) {
+                    Button::new("open-lossless-scaling")
+                        .small()
+                        .label("在 Steam 中启动")
+                        .on_click(|_, _, cx| cx.open_url("steam://run/993090"))
+                        .into_any_element()
+                } else if info.lsfg_settings {
+                    button("打开 lsfg-vk 设置", ComponentAction::ConfigureLosslessScaling)
+                        .into_any_element()
+                } else {
+                    hint("已检测到模型，缺少 lsfg-vk 设置工具", cx).into_any_element()
+                };
+                rows.add(
+                    (
+                        Card::Enhancement,
+                        LOSSLESS,
+                        "外部应用独立控制整窗插帧，可能影响弹幕和界面。使用前请关闭客户端插帧。",
+                        action,
+                    ),
+                    cx,
+                );
+            }
+        }
     }
 }
 

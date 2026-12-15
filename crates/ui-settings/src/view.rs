@@ -194,6 +194,7 @@ pub struct SettingsView {
     pub(crate) theme_editor: Option<crate::appearance::ThemeEditor>,
     pub(crate) shortcut_editor: ShortcutEditor,
     pub(crate) data_settings: DataSettings,
+    pub(super) interpolation: crate::media::InterpolationSettings,
     pub(crate) player_rate_input: Entity<InputState>,
     pub(crate) subtitle_fullscreen_preview: bool,
     pub(crate) danmaku_rule_editor: RuleEditor,
@@ -279,6 +280,7 @@ impl SettingsView {
             ),
             theme_editor: None,
             shortcut_editor: ShortcutEditor::new(window, cx),
+            interpolation: Default::default(),
             data_settings: DataSettings::new(&settings.webdav.prefs, window, cx),
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
             subtitle_fullscreen_preview: false,
@@ -347,6 +349,9 @@ impl SettingsView {
             cx.notify()
         });
         self.active = Some(visit);
+        if section == Section::Playback || self.interpolation.info.is_none() {
+            self.manage_interpolation(media_core::playback::interpolation::ComponentAction::Inspect, cx);
+        }
         if section == Section::Playback || detail == Some(crate::SettingsDetail::Sponsor) {
             self.recheck_sponsor_server(cx);
         }

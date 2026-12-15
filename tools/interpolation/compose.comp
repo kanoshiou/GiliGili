@@ -1,0 +1,57 @@
+#version 450
+#if NCNN_fp16_storage
+#extension GL_EXT_shader_16bit_storage: require
+#endif
+
+layout(binding = 0) readonly buffer Left { uint left[]; };
+layout(binding = 1) readonly buffer Right { uint right[]; };
+layout(binding = 2) readonly buffer Flow { sfp flow[]; };
+layout(binding = 3) readonly buffer Mask { sfp mask[]; };
+layout(binding = 4) writeonly buffer Result { uint pixels[]; };
+layout(push_constant) uniform parameter {
+    int w;
+    int h;
+    int stride;
+    int rows;
+    int scale;
+} p;
+
+vec4 motion(int i) {
+    int s = p.stride * p.rows;
+    return vec4(float(flow[i]), float(flow[i+s]), float(flow[i+2*s]), float(flow[i+3*s]));
+}
+
+ivec4 neighbors(vec2 pos, ivec2 size) {
+    ivec2 a = ivec2(floor(pos));
+    ivec2 b = min(a + 1, size - 1);
+    return ivec4(a.y, a.y, b.y, b.y) * size.x + ivec4(a.x, b.x, a.x, b.x);
+}
+
+vec4 color(int i, bool first) {
+    return unpackUnorm4x8(first ? left[i] : right[i]);
+}
+
+vec4 warp(vec2 pos, bool first) {
+    ivec2 size = ivec2(p.w, p.h);
+    pos = clamp(pos, vec2(0), vec2(size - 1));
+    ivec4 i = neighbors(pos, size);
+    vec2 t = fract(pos);
+    return mix(mix(color(i.x, first), color(i.y, first), t.x),
+               mix(color(i.z, first), color(i.w, first), t.x), t.y);
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= p.w || at.y >= p.h) return;
+    ivec2 size = ivec2(p.stride, p.rows);
+    vec2 pos = clamp((vec2(at) + 0.5) / float(p.scale) - 0.5, vec2(0), vec2(size - 1));
+    ivec4 i = neighbors(pos, size);
+    vec2 t = fract(pos);
+    vec4 offset = mix(mix(motion(i.x), motion(i.y), t.x), mix(motion(i.z), motion(i.w), t.x), t.y);
+    offset *= float(p.scale);
+    float weight = mix(mix(float(mask[i.x]), float(mask[i.y]), t.x),
+                       mix(float(mask[i.z]), float(mask[i.w]), t.x), t.y);
+    vec4 a = warp(vec2(at) + offset.xy, true);
+    vec4 b = warp(vec2(at) + offset.zw, false);
+    pixels[at.y * p.w + at.x] = packUnorm4x8(mix(b, a, weight));
+}

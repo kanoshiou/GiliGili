@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     name: ${{ matrix.target }}
+    outputs:
+      rife_linux_public_key: ${{ steps.interpolation.outputs.linux_public_key }}
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
@@ -46,7 +48,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates curl desktop-file-utils file git jq ninja-build pkg-config python3-pip zstd \
+            build-essential ca-certificates cmake curl desktop-file-utils file git jq ninja-build pkg-config python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libass-dev libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libdrm-dev \
@@ -73,7 +75,7 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-vulkan-loader
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-vulkan-headers mingw-w64-x86_64-ninja
 
       - name: Install Windows libmpv
         if: runner.os == 'Windows'
@@ -112,6 +114,44 @@ jobs:
           key: ${{ matrix.container || matrix.runner }}-${{ matrix.target }}-${{ env.RELEASE_PROFILE }}
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Build signed interpolation component
+        id: interpolation
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/rife"
+          build="$RUNNER_TEMP/rife-build"
+          git init -q "$src"
+          git -C "$src" fetch --depth 1 https://github.com/nihui/rife-ncnn-vulkan.git a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
+          git -C "$src" checkout --detach FETCH_HEAD
+          git -C "$src" submodule update --init --depth 1 src/ncnn
+          git -C "$src/src/ncnn" submodule update --init --depth 1 glslang
+          binary="$build/gili-rife"
+          flags=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary="$binary.exe"
+            flags=(-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static "-DCMAKE_PREFIX_PATH=$MINGW_BIN/..")
+          fi
+          cmake -G Ninja -S tools/interpolation -B "$build" -DCMAKE_BUILD_TYPE=Release "-DRIFE=$src" "${flags[@]}"
+          cmake --build "$build" --target gili-rife --parallel 2
+          name="rife-${RUNNER_OS,,}-x64.ggf"
+          key=$(cargo run --locked -p xtask -- pack-rife "$binary" "$src" "$name")
+          echo "$key" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            echo "linux_public_key=${key#GILIGILI_RIFE_PUBLIC_KEY=}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "RIFE_PACKAGE=$name" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os != 'macOS'
+        with:
+          name: ${{ env.RIFE_PACKAGE }}
+          path: ${{ env.RIFE_PACKAGE }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
 
       - name: Build release
         shell: bash
@@ -239,6 +279,7 @@ jobs:
 
   arch:
     name: Arch Linux x86_64
+    needs: build
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
@@ -280,7 +321,10 @@ jobs:
 
       - name: Build Arch package and AUR recipes
         shell: bash
+        env:
+          GILIGILI_RIFE_PUBLIC_KEY: ${{ needs.build.outputs.rife_linux_public_key }}
         run: |
+          test -n "$GILIGILI_RIFE_PUBLIC_KEY"
           chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR"
           runuser -u packager -- "$BUILDDIR/xtask/debug/xtask" aur build "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$PWD/dist"
 

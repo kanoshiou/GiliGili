@@ -11,7 +11,9 @@ fn main() {
     }
     let source = "src/playback/renderer/macos/scaler.m";
     println!("cargo:rerun-if-changed={source}");
+    println!("cargo:rerun-if-changed=src/playback/interpolation/apple.m");
     cc::Build::new()
+        .file("src/playback/interpolation/apple.m")
         .file(source)
         .flag("-fobjc-arc")
         .compile("giligili_scaler");

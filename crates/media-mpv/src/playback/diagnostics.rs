@@ -169,7 +169,7 @@ pub(super) fn playback_info(mpv: &Mpv, source: Option<&MediaCandidate>) -> Playb
 
 pub(super) fn video_info(mpv: &Mpv) -> VideoStreamInfo {
     let primaries = named(mpv, "video-dec-params/primaries");
-    let transfer = named(mpv, "video-dec-params/gamma");
+    let transfer = named(mpv, "video-dec-params/gamma").or_else(|| named(mpv, "video-params/gamma"));
     let matrix = named(mpv, "video-dec-params/colormatrix");
     let pixel_format = named(mpv, "video-dec-params/hw-pixelformat")
         .or_else(|| named(mpv, "video-dec-params/pixelformat"));

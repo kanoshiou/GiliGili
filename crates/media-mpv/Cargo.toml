@@ -45,6 +45,20 @@ video-frame.workspace = true
 video-frame.workspace = true
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
 
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+base64.workspace = true
+dirs.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+dirs.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+zip.workspace = true
+
 [build-dependencies]
 cc = "1"
 

@@ -240,3 +240,92 @@ index 558a1de..b23c746 100644
      ctx->img_params = *params;
      ctx->need_reconfig = true;
      ctx->need_resize = true;
+diff --git a/player/client.c b/player/client.c
+index de977a9..a9d7e85 100644
+--- a/player/client.c
++++ b/player/client.c
+@@ -394,6 +394,18 @@ static void unlock_core(mpv_handle *ctx)
+     mp_dispatch_unlock(ctx->mpctx->dispatch);
+ }
+
++MPV_EXPORT void mpv_giligili_interpolate_v1(mpv_handle *ctx, void *opaque,
++    void *(*interpolate)(void *, void *, double, void *, double));
++
++void mpv_giligili_interpolate_v1(mpv_handle *ctx, void *opaque,
++    void *(*interpolate)(void *, void *, double, void *, double))
++{
++    lock_core(ctx);
++    ctx->mpctx->interpolation_ctx = opaque;
++    ctx->mpctx->interpolate = interpolate;
++    unlock_core(ctx);
++}
++
+ void mpv_wait_async_requests(mpv_handle *ctx)
+ {
+     mp_mutex_lock(&ctx->lock);
+diff --git a/player/core.h b/player/core.h
+index f0124c7..50808cc 100644
+--- a/player/core.h
++++ b/player/core.h
+@@ -342,6 +342,8 @@ typedef struct MPContext {
+     // The +1 is for adding 1 additional frame in backstep mode.
+     struct mp_image *next_frames[VO_MAX_REQ_FRAMES + 1];
+     int num_next_frames;
++    void *interpolation_ctx;
++    void *(*interpolate)(void *, void *, double, void *, double);
+     struct mp_image *saved_frame;   // for hrseek_lastframe and hrseek_backstep
+
+     enum playback_status video_status, audio_status;
+diff --git a/player/video.c b/player/video.c
+index a4fb7e6..6624c4b 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -45,6 +45,12 @@
+ #include "core.h"
+ #include "command.h"
+ #include "screenshot.h"
++#include <CoreVideo/CoreVideo.h>
++
++static void release_interpolated(void *ref)
++{
++    CVPixelBufferRelease(ref);
++}
+
+ enum {
+     // update_video() - code also uses: <0 error, 0 eof, >0 progress
+@@ -487,6 +493,35 @@ static void add_new_frame(struct MPContext *mpctx, struct mp_image *frame)
+ {
+     mp_assert(mpctx->num_next_frames < MP_ARRAY_SIZE(mpctx->next_frames));
+     mp_assert(frame);
++    if (mpctx->interpolate && mpctx->num_next_frames == 1 &&
++        mpctx->video_speed == 1 && !mpctx->hrseek_active &&
++        frame->imgfmt == IMGFMT_VIDEOTOOLBOX && frame->planes[3] &&
++        !frame->params.repr.dovi && !frame->enhancement_layer &&
++        !frame->film_grain && !frame->icc_profile &&
++        !(frame->fields & MP_IMGFIELD_INTERLACED) &&
++        (frame->params.color.transfer == PL_COLOR_TRC_BT_1886 ||
++         frame->params.color.transfer == PL_COLOR_TRC_SRGB ||
++         frame->params.color.transfer == PL_COLOR_TRC_GAMMA22))
++    {
++        struct mp_image *prev = mpctx->next_frames[0];
++        if (prev->planes[3] && !(prev->fields & MP_IMGFIELD_INTERLACED) &&
++            mp_image_params_equal(&prev->params, &frame->params)) {
++            CVPixelBufferRef output = mpctx->interpolate(mpctx->interpolation_ctx,
++                prev->planes[3], prev->pts, frame->planes[3], frame->pts);
++            if (output) {
++                struct mp_image *mid = mp_image_new_custom_ref(frame, output, release_interpolated);
++                if (mid) {
++                    mid->planes[3] = (uint8_t *)output;
++                    mid->pkt_duration = (frame->pts - prev->pts) * 0.5;
++                    mid->pts = prev->pts + mid->pkt_duration;
++                    mid->dts = MP_NOPTS_VALUE;
++                    mpctx->next_frames[mpctx->num_next_frames++] = mid;
++                } else {
++                    CVPixelBufferRelease(output);
++                }
++            }
++        }
++    }
+     mpctx->next_frames[mpctx->num_next_frames++] = frame;
+     if (mpctx->num_next_frames == 1)
+         handle_new_frame(mpctx);

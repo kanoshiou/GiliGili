@@ -98,7 +98,7 @@ impl Card {
             Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
             Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
             Self::PlaybackQuality => Some("修改后下次播放生效"),
-            Self::Enhancement => Some("放大画面时启用增强，持续掉帧时自动降级"),
+            Self::Enhancement => Some("放大时启用超分，持续掉帧时自动降级"),
             Self::Network => Some("协议、代理与重试设置下次启动生效"),
             #[cfg(target_os = "linux")]
             Self::WindowAndSystem => Some("系统标题栏修改后重启生效"),

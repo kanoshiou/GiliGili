@@ -19,7 +19,7 @@ prepare() {
 
 build() {
     cd "$srcdir/$pkgname"
-    cargo build --frozen --profile "$_cargo_profile" --package giligili --bin giligili
+    @rife_key@cargo build --frozen --profile "$_cargo_profile" --package giligili --bin giligili
 }
 
 package() {

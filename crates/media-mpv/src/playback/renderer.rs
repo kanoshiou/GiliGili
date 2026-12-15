@@ -273,6 +273,30 @@ impl<'mpv> Renderer<'mpv> {
         self.context_mut().set_wake(wake);
     }
 
+    #[cfg(any(test, not(target_os = "macos")))]
+    pub(super) fn next_target(&mut self) -> Option<Instant> {
+        let mut info = sys::mpv_render_frame_info { flags: 0, target_time: 0 };
+        let request = param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_NEXT_FRAME_INFO,
+            ptr::from_mut(&mut info).cast(),
+        );
+        let result =
+            unsafe { sys::mpv_render_context_get_info(self.context_mut().context.as_ptr(), request) };
+        if result < 0
+            || info.flags != u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_PRESENT)
+            || info.target_time <= 0
+        {
+            return None;
+        }
+        let now = Instant::now();
+        let clock = unsafe { sys::mpv_get_time_ns(self.mpv.ctx.as_ptr()) };
+        let ahead = [info.target_time, info.target_time.saturating_mul(1000)]
+            .into_iter()
+            .map(|target| target.saturating_sub(clock))
+            .find(|offset| (-100_000_000..=100_000_000).contains(offset))?;
+        Some(now + Duration::from_nanos(ahead.max(0) as u64))
+    }
+
     pub(super) fn take_render_time(&mut self) -> Option<Duration> {
         self.context_mut().render_time.take()
     }
