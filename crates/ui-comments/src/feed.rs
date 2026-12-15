@@ -8,8 +8,8 @@ use app_core::comments::{Comment, Pin};
 use ui_core::snapshot::Load;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Size, TextStyle, WeakEntity, Window, div,
-    prelude::*, px, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Size, StyleRefinement, TextStyle, WeakEntity,
+    Window, canvas, div, prelude::*, px, size,
 };
 
 use super::{CommentsPresentation, CommentsView, Id};
@@ -50,6 +50,7 @@ struct Layout {
     text_style: RefCell<Option<TextStyle>>,
 }
 
+#[derive(Clone)]
 pub(super) struct ViewportRow {
     owner: WeakEntity<CommentsView>,
     id: Id,
@@ -236,12 +237,28 @@ impl ViewportRow {
             .unwrap_or_else(|_| div().into_any_element())
     }
 
+    fn measure(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let mut element = self.build(window, cx);
+        let measured = element.layout_as_root(
+            size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent),
+            window,
+            cx,
+        );
+        if bounds.size != measured {
+            self.layout.dimensions.set(Some(measured));
+            self.request_relayout(window);
+        }
+        element.prepaint_at(bounds.origin, window, cx);
+        element
+    }
+
     fn request_relayout(&self, window: &mut Window) {
         if !self.relayout_pending.replace(true) {
             let pending = self.relayout_pending.clone();
-            window.on_next_frame(move |window, _| {
+            let owner = self.owner.clone();
+            window.on_next_frame(move |_, cx| {
                 pending.set(false);
-                window.refresh();
+                let _ = owner.update(cx, |_, cx| cx.notify());
             });
         }
     }
@@ -314,44 +331,47 @@ impl Element for ViewportRow {
                 });
             });
         }
-        let visible = bounds.intersects(&window.content_mask().bounds)
-            || self.reveal
-            || self.live
-            || self.focus.contains_focused(window, cx);
-        if let Some(element) = row.as_mut() {
+        let interactive = self.reveal || self.live || self.focus.contains_focused(window, cx);
+        let visible = interactive || bounds.intersects(&window.content_mask().bounds);
+        if row.is_some() {
             self.layout.dimensions.set(Some(bounds.size));
-            if visible {
-                window.set_focus_handle(&self.focus, cx);
-                element.prepaint(window, cx);
-            } else {
-                *row = None;
-            }
-            return;
-        }
-        if self
+        } else if self
             .layout
             .dimensions
             .get()
-            .is_some_and(|dimensions| dimensions.width != bounds.size.width)
+            .is_some_and(|size| size.width != bounds.size.width)
         {
             self.layout.dimensions.set(None);
             self.request_relayout(window);
         }
-        if visible {
-            let mut element = self.build(window, cx);
-            let measured = element.layout_as_root(
-                size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MaxContent),
-                window,
-                cx,
-            );
-            if bounds.size != measured {
-                self.layout.dimensions.set(Some(measured));
-                self.request_relayout(window);
-            }
-            window.set_focus_handle(&self.focus, cx);
-            element.prepaint_at(bounds.origin, window, cx);
-            *row = Some(element);
+        if !visible {
+            *row = None;
+            return;
         }
+        window.set_focus_handle(&self.focus, cx);
+        if interactive || window.is_a11y_active() {
+            if let Some(element) = row.as_mut() {
+                element.prepaint(window, cx);
+            } else {
+                *row = Some(self.measure(bounds, window, cx));
+            }
+            return;
+        }
+        let current = self.clone();
+        let mut element = window.cached_element(
+            "visible-comment",
+            StyleRefinement::default().w(bounds.size.width).h(bounds.size.height),
+            cx,
+            move |_, _| {
+                canvas(
+                    move |bounds, window, cx| current.measure(bounds, window, cx),
+                    |_, mut element, window, cx| element.paint(window, cx),
+                )
+                .size_full()
+            },
+        );
+        element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        *row = Some(element);
     }
 
     fn paint(
