@@ -60,7 +60,7 @@ fn build(url: &str, commit: &str, output: &Path, deps_only: bool) -> Result<()> 
         return execute(make.args(["--nobuild", "--noextract"]));
     }
     recipe(dir, &output.join("giligili-aur.tar.gz"))?;
-    execute(&mut make)?;
+    execute(make.env("ZSTD_CLEVEL", "19"))?;
     let mut packages = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;

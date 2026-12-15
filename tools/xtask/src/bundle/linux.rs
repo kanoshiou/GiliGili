@@ -141,7 +141,11 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
             .env("ARCH", "x86_64")
             .arg("--runtime-file")
             .arg(runtime)
-            .args(["--mksquashfs-opt", "-processors", "--mksquashfs-opt", "2"])
+            .args(
+                ["-processors", "2", "-b", "256K", "-Xcompression-level", "19"]
+                    .into_iter()
+                    .flat_map(|arg| ["--mksquashfs-opt", arg]),
+            )
             .arg(app)
             .arg(bundle.output),
     )?;
