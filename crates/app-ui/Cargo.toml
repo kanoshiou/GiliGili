@@ -13,6 +13,7 @@ memory-soak = ["ui-detail/memory-soak", "ui-dynamics/memory-soak", "ui-kit/memor
 
 [dependencies]
 app-core.workspace = true
+serde.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 dirs.workspace = true

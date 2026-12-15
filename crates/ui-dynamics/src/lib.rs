@@ -83,7 +83,7 @@ use self::compose::{ComposeMode, ResolveComposerChrome, ComposerEvent, ComposerV
 use self::feed::Feed;
 use self::snapshot::{FeedRow, PostSnapshot};
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Screen {
     Feed,
     User(Person),
@@ -105,7 +105,7 @@ pub enum DynamicsEvent {
     Share(ShareCard),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FeedTab {
     All,
     Video,
@@ -872,6 +872,18 @@ impl DynamicsView {
 
     fn allows_post(&self, post: &Post) -> bool {
         allows_post(&self.prefs, &self.blocked_authors, post)
+    }
+
+    pub fn feed_anchor(&self) -> Option<(DynamicId, f32)> {
+        let Body::Feed(feed) = &self.body else { return None };
+        feed.active.listing.viewport.anchor()
+    }
+
+    pub fn resume_tab(&mut self, tab: FeedTab, anchor: Option<(DynamicId, f32)>) {
+        self.change_feed_tab(tab);
+        if let Body::Feed(feed) = &mut self.body {
+            feed.active.listing.viewport.resume = anchor;
+        }
     }
 
     pub fn enter(&mut self, target: Option<FeedTab>, cx: &mut Context<Self>) {

@@ -71,6 +71,15 @@ pub enum OpenContent {
     CancelPendingLink,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SavedSearch {
+    keyword: String,
+    category: Category,
+    items: Vec<SearchItem>,
+    next: Option<NonZeroU32>,
+    offset: f32,
+}
+
 #[derive(Clone)]
 pub struct SearchVisit {
     input: String,
@@ -404,6 +413,52 @@ pub struct SearchView {
 impl EventEmitter<OpenContent> for SearchView {}
 
 impl SearchView {
+    pub fn save_session(&self, cx: &App) -> Option<SavedSearch> {
+        let results = self.results.as_ref()?;
+        if results.key.account != SearchAccount::current(cx)
+            || results.key.filters != Ok(Filters::default())
+            || results.ready.items.len() > 400
+        {
+            return None;
+        }
+        let next = match results.state {
+            ResultsState::Waiting(page)
+            | ResultsState::Loading { page, .. }
+            | ResultsState::Failed { page, .. } => Some(page),
+            ResultsState::End => None,
+            ResultsState::InvalidFilters(_) => return None,
+        };
+        Some(SavedSearch {
+            keyword: results.key.keyword.clone(),
+            category: results.key.category,
+            items: results.ready.items.as_ref().clone(),
+            next,
+            offset: self.scroll.offset().y.into(),
+        })
+    }
+
+    pub fn resume(&mut self, saved: SavedSearch, window: &mut Window, cx: &mut Context<Self>) {
+        let visit = SearchVisit {
+            input: saved.keyword.clone(),
+            category: saved.category,
+            filters: self.filters.visit(cx),
+            results: Some(ResultsVisit {
+                key: SearchKey {
+                    keyword: saved.keyword,
+                    category: saved.category,
+                    account: SearchAccount::current(cx),
+                    filters: Ok(Filters::default()),
+                },
+                fetched: None,
+                items: Rc::new(saved.items),
+                state: saved.next.map_or(ResultsVisitState::End, ResultsVisitState::Waiting),
+                live_supplement_loaded: false,
+                offset: gpui_kit::point(px(0.), px(saved.offset.min(0.))),
+            }),
+        };
+        self.restore_visit(visit, window, cx);
+    }
+
     pub fn visit(&self, cx: &App) -> SearchVisit {
         SearchVisit {
             input: self.input.read(cx).value().to_string(),

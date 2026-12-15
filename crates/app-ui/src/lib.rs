@@ -202,6 +202,7 @@ enum StartupRoute {
 }
 
 struct WindowStartup {
+    session: Option<navigation::Session>,
     home_tab: HomeTab,
     home_feeds: HomeFeeds,
     route: StartupRoute,
@@ -254,27 +255,42 @@ struct MainView {
 }
 
 impl MainView {
-    fn prepare(cx: &gpui_kit::App) -> WindowStartup {
+    fn prepare(mut session: Option<navigation::Session>, cx: &gpui_kit::App) -> WindowStartup {
         let settings = &cx.global::<CurrentSettings>().0;
         let home_tab = settings.navigation.first_home_tab();
         let home_feeds = HomeFeeds::new(cx);
-        let page = Self::root_page(settings.navigation.startup, home_tab, settings);
+        let page = session
+            .as_ref()
+            .map(navigation::Session::page)
+            .unwrap_or_else(|| Self::root_page(settings.navigation.startup, home_tab, settings));
+        let home_tab = if let Page::Home(tab) = page { tab } else { home_tab };
         let route = match page {
             Page::Home(tab) => {
-                let feed = content::HomeFeed::prepare(
-                    tab,
-                    home_feeds.recommendation_source(&settings.feed),
-                    cx,
-                );
+                let source = home_feeds.recommendation_source(&settings.feed);
+                let scroll = ScrollHandle::new();
+                let feed = match session.as_mut().and_then(|session| session.home.take()) {
+                    Some((saved, region, cards)) if source == saved => {
+                        let offset = session.as_ref().map_or(0., |session| session.offset.min(0.));
+                        scroll.set_offset(gpui_kit::point(px(0.), px(offset)));
+                        content::HomeFeed::resume(tab, source, region, cards)
+                    }
+                    _ => content::HomeFeed::prepare(tab, source, cx),
+                };
                 StartupRoute::Prepared(PageState::list(
                     page,
-                    ScrollHandle::new(),
+                    scroll,
                     PageContent::HomeFeed(RefCell::new(feed)),
                 ))
             }
             _ => StartupRoute::Page(page),
         };
-        WindowStartup { home_tab, home_feeds, route, wallpaper: None }
+        WindowStartup {
+            home_tab,
+            home_feeds,
+            route,
+            session,
+            wallpaper: None,
+        }
     }
 
     fn new(
@@ -350,6 +366,7 @@ impl MainView {
             SuspendedPlayback::release_for_account_change(cx);
             navigation::PageSnapshotCache::clear(cx);
             ui_core::feed::VideoIntent::clear(cx);
+            view.history.discard_recent(cx);
             view.invalidate_quiet_playback(window, cx);
             view.stop_card_previews(Some(window), cx);
             view.home_accounts_changed(cx);
@@ -399,7 +416,12 @@ impl MainView {
                 view.restore_space_subpage(subpage, window, cx);
             }
         });
-        let quit = cx.on_app_quit(|view, cx| {
+        let quit = cx.on_app_quit(move |view, cx| {
+            let session = primary.then(|| view.session(cx)).flatten().map(|session| {
+                let api = application(cx);
+                let revision = api.snapshots().revision();
+                (session, api, revision)
+            });
             view.stop_card_previews(None, cx);
             SuspendedPlayback::release(cx);
             view.close_gallery(None, cx);
@@ -411,15 +433,38 @@ impl MainView {
             }
             let backend = playback_backend(cx);
             cx.background_executor().spawn(async move {
+                if let Some((session, api, revision)) = session {
+                    session.save(api, revision);
+                }
                 backend.wait_for_stopped_players();
             })
         });
-        let initial_route = match startup.route {
-            StartupRoute::Prepared(route) => route,
-            StartupRoute::Page(Page::Section(Destination::Dynamics)) => {
-                Self::dynamics_route(DynamicsScreen::Feed, window, cx)
+        let folder = startup.session.as_ref().and_then(|session| session.folder);
+        let initial_route = match (startup.route, folder) {
+            (StartupRoute::Prepared(route), _) => route,
+            (StartupRoute::Page(Page::Section(Destination::Dynamics)), _) => {
+                let screen = startup
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.screen.clone())
+                    .unwrap_or(DynamicsScreen::Feed);
+                Self::dynamics_route(screen, window, cx)
             }
-            StartupRoute::Page(page) => Self::list_route(
+            (
+                StartupRoute::Page(
+                    page @ Page::Mine(MineTab::Library(Library::Favorites | Library::Subscriptions)),
+                ),
+                Some(folder),
+            ) => {
+                let favorites = cx.new(|cx| FavoritesView::resume_folder(folder, window, cx));
+                let (view, events) = Self::subscribe_favorites(favorites, window, cx);
+                PageState::list(
+                    page,
+                    ScrollHandle::new(),
+                    PageContent::Favorites { view, _events: events },
+                )
+            }
+            (StartupRoute::Page(page), _) => Self::list_route(
                 page,
                 &settings,
                 startup.home_feeds.recommendation_source(&settings.feed),
@@ -467,6 +512,7 @@ impl MainView {
                 .observe_global::<FollowSnapshotChanged>(Self::follow_snapshot_changed),
             _incognito: cx.observe_global::<Incognito>(|view, cx| {
                 ui_core::feed::VideoIntent::clear(cx);
+                view.history.discard_recent(cx);
                 view.stop_card_previews(None, cx);
                 view.home_accounts_changed(cx);
                 view.refresh_live_browse_account(cx);
@@ -481,8 +527,9 @@ impl MainView {
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
-        cx.observe_global::<ui_core::services::CachePolicy>(|_, cx| {
+        cx.observe_global::<ui_core::services::CachePolicy>(|view, cx| {
             if ui_core::services::CachePolicy::constrained(cx) {
+                view.history.discard_recent(cx);
                 ui_core::feed::VideoIntent::clear(cx);
             }
         })
@@ -490,6 +537,9 @@ impl MainView {
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
             .detach();
         view.apply_theme(window, cx);
+        if let Some(session) = startup.session {
+            view.resume(session, window, cx);
+        }
         view.show_current(window, cx);
         view
     }
@@ -725,7 +775,11 @@ impl MainView {
         let departure = Departure::to_page(page, self.settings.media.home_mini_player);
         let cached = match (page, self.history.current()) {
             (Page::Settings(_), Route::List(Page::Settings(_), state)) => Some(state.clone()),
-            _ => self.history.retained_page(page).cloned(),
+            _ => self
+                .history
+                .retained_page(page)
+                .cloned()
+                .or_else(|| self.history.recent_library(page)),
         };
         let departure = if matches!((self.history.current(), &cached),
             (Route::List(_, active), Some(state)) if Rc::ptr_eq(active, state))
@@ -946,13 +1000,16 @@ impl MainView {
         {
             return;
         }
+        let retained = matches!(screen, DynamicsScreen::Feed)
+            .then(|| self.history.recent_feed(cx))
+            .flatten();
         self.push_route(Departure::Other, window, cx, |view, window, cx| {
             let subpage = if matches!(screen, DynamicsScreen::Feed) {
                 view.history.dynamics_tab()
             } else {
                 None
             };
-            (Self::dynamics_route(screen, window, cx), subpage)
+            (retained.unwrap_or_else(|| Self::dynamics_route(screen, window, cx)), subpage)
         });
     }
 
@@ -1591,7 +1648,7 @@ impl MainView {
             _ => {
                 if departure != Departure::SameView {
                     self.leave_home_feed();
-                    self.history.archive_inactive(&route, cx);
+                    self.history.leave_browse(&route, cx);
                 }
                 None
             }
@@ -2629,6 +2686,7 @@ fn run_with(
             std::process::exit(1);
         });
         let startup::Data {
+            session,
             settings,
             mut settings_error,
             wallpaper,
@@ -2681,7 +2739,7 @@ fn run_with(
         bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_keys(cx);
-        let startup = MainView::prepare(cx);
+        let startup = MainView::prepare(session.filter(|_| activations.is_empty()), cx);
         let opening = startup::open_with_wallpaper(cx, wallpaper, move |wallpaper, cx| {
             let startup = WindowStartup { wallpaper, ..startup };
             desktop::Desktop::open(cx, window_prefs, move |window, cx| {

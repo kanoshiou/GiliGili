@@ -1,7 +1,7 @@
 use crate::{
     Application, Episode, RequestError,
     accounts::Identity,
-    snapshots::{self, Snapshot, SnapshotLookup, SnapshotStore},
+    snapshots::{self, Snapshot, SnapshotLoad, SnapshotStore},
     history::{HistoryResult, PlaybackHistory, RemotePlaybackActivity, ResumePoint, WatchProgress},
     links::{Bvid, LinkTarget, VideoId},
     video::{VideoAccount, VideoTarget},
@@ -12,7 +12,10 @@ use media_core::playlist::Order;
 use std::{
     collections::HashMap,
     num::{NonZeroU32, NonZeroU64},
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -211,13 +214,8 @@ pub trait Library {
 pub(crate) struct FirstPages {
     history: Mutex<u64>,
     later: Mutex<u64>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FirstPageMode {
-    Preview,
-    Open,
-    Refresh,
+    favorites: AtomicU64,
+    folder_writes: Mutex<()>,
 }
 
 struct FirstPage<'a> {
@@ -235,20 +233,15 @@ impl FirstPage<'_> {
 
     fn load(
         &self,
-        mode: FirstPageMode,
+        mode: SnapshotLoad,
         fetch: impl FnOnce() -> Result<ListPage, RequestError>,
     ) -> Result<(ListPage, bool), RequestError> {
         let revision = self.store.revision();
         let request = {
             let mut generation = self.generation.lock().unwrap_or_else(|error| error.into_inner());
-            if mode != FirstPageMode::Refresh {
-                match self.snapshot.read(self.store) {
-                    SnapshotLookup::Fresh(page) => return Ok((page, false)),
-                    SnapshotLookup::Stale(page) if mode == FirstPageMode::Preview => {
-                        return Ok((page, true));
-                    }
-                    _ => {}
-                }
+            let (cached, refresh) = mode.plan(|| self.snapshot.read(self.store));
+            if let Some(page) = cached {
+                return Ok((page, refresh));
             }
             *generation += 1;
             *generation
@@ -263,6 +256,67 @@ impl FirstPage<'_> {
 }
 
 impl Application {
+    pub fn favorites_revision(&self) -> u64 {
+        self.library_pages.favorites.load(Ordering::Acquire)
+    }
+
+    pub fn invalidate_folders(&self, uid: NonZeroU64, folders: &[NonZeroU64]) {
+        let _guard = self
+            .library_pages
+            .folder_writes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.library_pages.favorites.fetch_add(1, Ordering::AcqRel);
+        for &id in folders {
+            snapshots::favorite_page(uid, id).remove(self.snapshots());
+        }
+    }
+
+    pub fn set_video_folders(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+        add: &[NonZeroU64],
+        remove: &[NonZeroU64],
+    ) -> Result<(), RequestError> {
+        self.video_actions().set_video_folders(target, account, add, remove)?;
+        self.invalidate_folders(account.mid, &[add, remove].concat());
+        Ok(())
+    }
+
+    pub fn favorite_folder_head(
+        &self,
+        account: &VideoAccount<'_>,
+        id: NonZeroU64,
+        mode: SnapshotLoad,
+    ) -> Result<(crate::favorites::FavoritePage, bool), RequestError> {
+        use crate::favorites::{FavoriteOrder, FavoriteScope};
+        let generation = self.favorites_revision();
+        let store = self.snapshots();
+        let revision = store.revision();
+        let snapshot = snapshots::favorite_page(account.mid, id);
+        let (cached, refresh) = mode.plan(|| snapshot.read(store));
+        if let Some(page) = cached {
+            return Ok((page, refresh));
+        }
+        let page = self.favorites().favorite_page(
+            FavoriteScope::Folder(id),
+            "",
+            FavoriteOrder::Added,
+            1,
+            Some(account.cookie),
+        )?;
+        let _guard = self
+            .library_pages
+            .folder_writes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.favorites_revision() == generation {
+            snapshot.write_at(store, revision, &page);
+        }
+        Ok((page, false))
+    }
+
     fn history_page(&self, uid: NonZeroU64) -> FirstPage<'_> {
         FirstPage {
             generation: &self.library_pages.history,
@@ -285,7 +339,7 @@ impl Application {
         keyword: &str,
         cookie: &HeaderValue,
         uid: NonZeroU64,
-        mode: FirstPageMode,
+        mode: SnapshotLoad,
     ) -> Result<(ListPage, bool), RequestError> {
         let fetch = || self.library().content_list(list, keyword, None, cookie);
         let page = match list {

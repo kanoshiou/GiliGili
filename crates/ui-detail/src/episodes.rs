@@ -104,7 +104,7 @@ struct SidebarListHeight(Option<f32>);
 
 impl Global for SidebarListHeight {}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum EpisodeList {
     Parts,
     Collection,
@@ -403,10 +403,19 @@ pub(super) struct EpisodeQueue {
     related_notice: Option<String>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct EpisodeQueueVisit {
+    playlist: Option<SavedPlaylist>,
     source: Option<EpisodeList>,
     autoplay: bool,
     order: GeneratedQueueOrder,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedPlaylist {
+    entries: Vec<Episode>,
+    current: usize,
+    order: Order,
 }
 
 pub(super) struct EpisodeQueueSnapshot {
@@ -414,7 +423,7 @@ pub(super) struct EpisodeQueueSnapshot {
     pub(super) related_seen: HashSet<Bvid>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct GeneratedQueueOrder {
     parts: Order,
     collection: Order,
@@ -575,6 +584,30 @@ mod tests {
     }
 
     #[test]
+    fn session_restores_the_current_video_and_playlist_order_without_a_history_snapshot() {
+        let entries = (1..=3)
+            .map(|index| Episode {
+                cover: None,
+                link: VideoLink {
+                    id: VideoId::Av(NonZeroU64::new(index).unwrap()),
+                    part: None,
+                    start: None,
+                },
+                cid: None,
+                title: index.to_string(),
+                duration: None,
+            })
+            .collect();
+        let queue = EpisodeQueue::new(Playlist::new(entries, 1, Order::Reverse), true);
+        let mut visit = queue.visit();
+        queue.save_playlist(&mut visit);
+        let restored = EpisodeQueue::restore(&visit, None).playlist.unwrap();
+        assert_eq!(restored.current().title, "2");
+        assert_eq!(restored.order(), Order::Reverse);
+        assert_eq!(restored.entries().len(), 3);
+    }
+
+    #[test]
     fn reopening_then_leaving_before_metadata_keeps_queue_orientation() {
         let mut visit = EpisodeQueue::new(None, false).visit();
         visit.source = Some(EpisodeList::Collection);
@@ -593,6 +626,7 @@ mod tests {
 impl EpisodeQueue {
     pub(super) fn visit(&self) -> EpisodeQueueVisit {
         EpisodeQueueVisit {
+            playlist: None,
             source: self.source,
             autoplay: self.autoplay,
             order: self.restored_order.unwrap_or_else(|| GeneratedQueueOrder {
@@ -602,6 +636,18 @@ impl EpisodeQueue {
                     .as_ref()
                     .map_or(Order::Forward, |collection| collection.list.order()),
             }),
+        }
+    }
+
+    pub(super) fn save_playlist(&self, visit: &mut EpisodeQueueVisit) {
+        if let Some(list) = &self.playlist
+            && list.entries().len() <= 500
+        {
+            visit.playlist = Some(SavedPlaylist {
+                entries: list.entries().to_vec(),
+                current: list.current_index(),
+                order: list.order(),
+            });
         }
     }
 
@@ -619,7 +665,13 @@ impl EpisodeQueue {
             autoplay: visit.autoplay,
             restored_order: Some(visit.order),
             related_seen: snapshot.map_or_else(HashSet::new, |snapshot| snapshot.related_seen.clone()),
-            ..Self::new(snapshot.and_then(|snapshot| snapshot.playlist.clone()), false)
+            ..Self::new(
+                snapshot.and_then(|snapshot| snapshot.playlist.clone()).or_else(|| {
+                    let list = visit.playlist.as_ref()?;
+                    Playlist::new(list.entries.clone(), list.current, list.order)
+                }),
+                false,
+            )
         }
     }
 

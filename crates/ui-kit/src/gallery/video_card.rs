@@ -313,8 +313,7 @@ impl VideoCardWrite {
             if folder.is_full() {
                 return Err(RequestError::Unavailable(format!("收藏夹「{}」已满。", folder.title)));
             }
-            api.video_actions()
-                .set_video_folders(target, account, &[folder.id], &[])?;
+            api.set_video_folders(target, account, &[folder.id], &[])?;
         }
         Ok(WriteResult::Favorited)
     }

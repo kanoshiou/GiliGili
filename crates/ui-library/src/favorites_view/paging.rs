@@ -165,6 +165,79 @@ impl Source {
 }
 
 impl FavoritesView {
+    pub(super) fn load_folder_head(
+        &mut self,
+        id: NonZeroU64,
+        identity: Arc<VideoIdentity>,
+        mode: LoadMode,
+        background: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let api = ui_core::services::application(cx);
+        let revision = self.revision;
+        self.content_revision = api.favorites_revision();
+        let reader = identity.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::page(background), async move {
+                    api.favorite_folder_head(&reader.account(), id, mode)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, Purpose::Main) {
+                    view.refresh_account(cx);
+                    return;
+                }
+                view.page_refresh = None;
+                if background
+                    && (view.batch_selection.is_some()
+                        || view.panel.is_some()
+                        || view.work.is_some()
+                        || view.scroll.offset().y != gpui_kit::Pixels::ZERO)
+                {
+                    return;
+                }
+                match result {
+                    Ok((page, stale)) => {
+                        if let Some(directory) = &mut view.directory {
+                            directory.loaded = Some(std::time::Instant::now());
+                            if let Some((folder, offset)) = directory.restore_offset.take()
+                                && folder == id
+                            {
+                                view.scroll
+                                    .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(offset)));
+                            }
+                        }
+                        let next = Append::after(
+                            NonZeroU64::MIN,
+                            !page.complete && page.has_more && !page.items.is_empty(),
+                            false,
+                        );
+                        let mut resources = Resources { next, ..Default::default() };
+                        resources.extend(page.items);
+                        view.details = CollectionDetails { info: page.info, subscribed: None };
+                        view.data = Read::Ready(Page::Resources(resources));
+                        if stale {
+                            view.load_folder_head(id, identity, LoadMode::Refresh, true, cx);
+                        }
+                    }
+                    Err(RequestError::Network(_) | RequestError::Retryable(_)) if background => {
+                        view.notice = Some("刷新失败，已保留上次的收藏".into());
+                    }
+                    Err(error) => view.data = Read::Failed(error),
+                }
+                cx.notify();
+            });
+        });
+        if background {
+            self.page_refresh = Some(task);
+        } else {
+            self.data = Read::Loading { _task: task };
+        }
+        cx.notify();
+    }
+
     pub(super) fn append(&mut self, number: NonZeroU64, cx: &mut Context<Self>) {
         if self.panel.is_some() || self.busy() || self.refresh_account(cx) {
             return;
@@ -177,6 +250,7 @@ impl FavoritesView {
             return;
         }
         let api = ui_core::services::application(cx);
+        self.page_refresh = None;
         let uid = self.uid;
         let revision = self.revision;
         let task = cx.spawn(async move |view, cx| {
@@ -245,6 +319,23 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn stale_folders_reopen_with_their_own_items_and_cursor_only_for_the_original_account() {
+        let store = ui_core::snapshot::fixtures::Snapshots::stale();
+        let uid = NonZeroU64::MIN;
+        let id = NonZeroU64::new(2).unwrap();
+        let snapshot = snapshots::favorite_page(uid, id);
+        snapshot.write(&store, &response(1, 20, true));
+        let (cached, fetch) = LoadMode::Open.plan(|| snapshot.read(&store));
+        let page = cached.unwrap();
+        assert!(fetch && page.has_more);
+        assert_eq!(page.items[19].id, Some(ResourceId::video(NonZeroU64::new(20).unwrap())));
+        assert!(snapshots::favorite_page(id, id).read(&store).into_value().is_none());
+        assert!(snapshots::favorite_page(uid, uid).read(&store).into_value().is_none());
+        snapshot.remove(&store);
+        assert!(snapshot.read(&store).into_value().is_none());
     }
 
     #[test]

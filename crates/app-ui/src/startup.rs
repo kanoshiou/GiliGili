@@ -48,6 +48,7 @@ pub(super) fn open_with_wallpaper(
 
 pub(super) struct Data {
     pub settings: Settings,
+    pub session: Option<crate::navigation::Session>,
     pub settings_error: Option<String>,
     pub wallpaper: Option<WallpaperJob>,
     pub api: Application,
@@ -90,8 +91,13 @@ impl Data {
                 }
             }
         }
+        let session = settings_error
+            .is_none()
+            .then(|| crate::navigation::Session::read(&api, &settings))
+            .flatten();
         Ok(Self {
             settings,
+            session,
             settings_error,
             wallpaper,
             history: LocalHistory::open(&api, local),

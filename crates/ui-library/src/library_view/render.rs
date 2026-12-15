@@ -373,7 +373,7 @@ impl LibraryView {
                 Self::play_list,
             ))
         });
-        let can_load = self.preview_refresh.is_none() && !self.actions.working();
+        let can_load = self.revalidation.is_none() && !self.actions.working();
         let prefetch = entries.is_some_and(|entries| entries.prefetch());
         let next = entries.map(|entries| &entries.next);
         let load_label = match next {

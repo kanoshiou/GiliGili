@@ -196,12 +196,14 @@ impl SnapshotStore for NoSnapshots {
 enum SnapshotKey {
     Fixed(&'static str),
     Weekly(u32),
+    Folder(NonZeroU64),
 }
 
 impl SnapshotKey {
     fn name(self) -> Cow<'static, str> {
         match self {
             Self::Fixed(key) => Cow::Borrowed(key),
+            Self::Folder(id) => Cow::Owned(format!("favorite-folder-{id}")),
             Self::Weekly(number) => Cow::Owned(format!("weekly-{number}")),
         }
     }
@@ -415,6 +417,52 @@ pub const fn followed_authors(uid: NonZeroU64) -> Snapshot<DynamicsPage<Followed
     )
 }
 
+pub fn session<T>(uid: Option<NonZeroU64>) -> Snapshot<T> {
+    Snapshot::new(reader_scope(uid), "last-session", 1, SnapshotPolicy::new(WEEK, WEEK))
+}
+
+pub const fn favorite_page(uid: NonZeroU64, id: NonZeroU64) -> Snapshot<crate::favorites::FavoritePage> {
+    Snapshot {
+        scope: SnapshotScope::Account(uid),
+        key: SnapshotKey::Folder(id),
+        schema_version: 1,
+        policy: LIBRARY,
+        value: PhantomData,
+    }
+}
+
+pub fn dynamic_feed(
+    uid: NonZeroU64,
+    source: crate::dynamics::Source,
+) -> Option<Snapshot<crate::dynamics::FeedPage>> {
+    use crate::dynamics::Source;
+    let key = match source {
+        Source::All => "dynamics-all",
+        Source::Video => "dynamics-video",
+        Source::TextAndImage => "dynamics-text-image",
+        Source::Forward => "dynamics-forward",
+        Source::Pgc => "dynamics-pgc",
+        _ => return None,
+    };
+    Some(Snapshot::new(
+        SnapshotScope::Account(uid),
+        key,
+        1,
+        SnapshotPolicy::new(Duration::from_mins(3), WEEK),
+    ))
+}
+
+pub const fn home_feed(source: Option<crate::feed::Source>) -> Snapshot<FeedPage> {
+    use crate::feed::Source;
+    let key = match source {
+        Some(Source::Web) => "recommend-web",
+        Some(Source::App) => "recommend-app",
+        Some(Source::Desktop) => "recommend-desktop",
+        None => "popular",
+    };
+    Snapshot::public(key, 1, SnapshotPolicy::new(Duration::from_mins(3), WEEK))
+}
+
 pub const fn favorite_folders(uid: NonZeroU64) -> Snapshot<Vec<Folder>> {
     Snapshot::new(
         SnapshotScope::Account(uid),
@@ -424,7 +472,8 @@ pub const fn favorite_folders(uid: NonZeroU64) -> Snapshot<Vec<Folder>> {
     )
 }
 
-const LIBRARY: SnapshotPolicy = SnapshotPolicy::new(Duration::from_secs(30), Duration::from_mins(15));
+pub const LIBRARY_FRESH: Duration = Duration::from_secs(30);
+const LIBRARY: SnapshotPolicy = SnapshotPolicy::new(LIBRARY_FRESH, WEEK);
 
 pub const fn history(uid: NonZeroU64) -> Snapshot<crate::list::ListPage> {
     Snapshot::new(SnapshotScope::Account(uid), "history", 1, LIBRARY)

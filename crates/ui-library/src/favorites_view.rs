@@ -346,6 +346,8 @@ pub struct FavoritesView {
     search_delay: Option<Task<()>>,
     folders: Vec<Folder>,
     folder_refresh: Option<Task<()>>,
+    page_refresh: Option<Task<()>>,
+    content_revision: u64,
     details: CollectionDetails,
     layout: MediaLayout,
     batch_selection: Option<HashMap<ResourceId, usize>>,
@@ -365,7 +367,48 @@ impl EventEmitter<FavoritesEvent> for FavoritesView {}
 
 impl FavoritesView {
     pub fn new(location: Location, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let directory = matches!(location, Location::Favorites).then(CollapsedGroups::default);
+        Self::open(location, false, window, cx)
+    }
+
+    pub fn current_folder(&self) -> Option<NonZeroU64> {
+        match self.location {
+            Location::Detail {
+                id: SubscriptionId::Folder(id),
+                origin: DetailOrigin::Folder,
+                ..
+            } if self.directory.is_some() => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn session_offset(&self) -> f32 {
+        self.scroll.offset().y.into()
+    }
+
+    pub fn restore_offset(&mut self, offset: f32) {
+        if let Some(id) = self.current_folder()
+            && let Some(directory) = &mut self.directory
+        {
+            directory.restore_offset = (offset < 0.).then_some((id, offset));
+        }
+    }
+
+    pub fn resume_folder(id: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::open(
+            Location::Detail {
+                id: SubscriptionId::Folder(id),
+                title: String::new(),
+                origin: DetailOrigin::Folder,
+            },
+            true,
+            window,
+            cx,
+        )
+    }
+
+    fn open(location: Location, resume: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let directory =
+            (resume || matches!(location, Location::Favorites)).then(CollapsedGroups::default);
         let reverse = matches!(location, Location::Detail { id: SubscriptionId::Season(_), .. });
         Self::restore(
             FavoritesVisit {
@@ -443,6 +486,8 @@ impl FavoritesView {
             search_delay: None,
             folders: Vec::new(),
             folder_refresh: None,
+            page_refresh: None,
+            content_revision: 0,
             details: CollectionDetails::default(),
             layout: options.layout,
             batch_selection: None,
@@ -493,7 +538,33 @@ impl FavoritesView {
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
-        self.refresh_account(cx);
+        if !self.refresh_account(cx)
+            && !self.busy()
+            && self.content_revision != ui_core::services::application(cx).favorites_revision()
+        {
+            self.first(cx);
+        } else {
+            self.refresh_stale_folder(cx);
+        }
+    }
+
+    fn refresh_stale_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.busy()
+            && self.page_refresh.is_none()
+            && self.batch_selection.is_none()
+            && let Some(id) = self.current_folder()
+            && self
+                .directory
+                .as_ref()
+                .and_then(|directory| directory.loaded)
+                .is_some_and(|at| at.elapsed() >= snapshots::LIBRARY_FRESH)
+            && matches!(&self.data, Read::Ready(Page::Resources(resources)) if resources.items.len() <= PAGE_SIZE as usize && !matches!(resources.next, Append::Loading { .. }))
+            && self.scroll.offset().y == gpui_kit::Pixels::ZERO
+            && let Ok(Some(reader)) = VideoIdentity::selected(&ui_core::services::application(cx))
+            && self.uid == Some(reader.mid())
+        {
+            self.load_folder_head(id, Arc::new(reader), LoadMode::Refresh, true, cx);
+        }
     }
 
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) -> bool {
@@ -661,8 +732,16 @@ impl FavoritesView {
     }
 
     fn load_with_folders(&mut self, mode: LoadMode, cx: &mut Context<Self>) {
+        self.page_refresh = None;
         self.scroll.set_offset(Default::default());
         let api = ui_core::services::application(cx);
+        if let Some(directory) = &mut self.directory {
+            directory.loaded = None;
+            if self.content_revision != api.favorites_revision() || mode == LoadMode::Refresh {
+                directory.recent.clear();
+            }
+        }
+        self.content_revision = api.favorites_revision();
         let snapshot_revision = api.snapshots().revision();
         let identity = match VideoIdentity::selected(&api) {
             Ok(identity) => identity,
@@ -792,6 +871,7 @@ impl FavoritesView {
         identity: Option<Arc<VideoIdentity>>,
         cx: &mut Context<Self>,
     ) {
+        self.page_refresh = None;
         let location = self.location.clone();
         let category = self.tab.category(self.follow, self.notes);
         let source = self.source();
@@ -807,6 +887,18 @@ impl FavoritesView {
         }
         let revision = self.revision;
         let reverse = self.reversed();
+        if directory
+            && !reverse
+            && category.is_none()
+            && let Location::Detail { origin: DetailOrigin::Folder, .. } = location
+            && let Some(Source::Favorites(FavoriteScope::Folder(id), keyword, FavoriteOrder::Added)) =
+                &source
+            && keyword.is_empty()
+            && let Some(identity) = &identity
+        {
+            self.load_folder_head(*id, identity.clone(), mode, false, cx);
+            return;
+        }
         let fetch_folders = !directory
             && self.folder_id().is_some()
             && (self.folders.is_empty() || mode == LoadMode::Refresh);
@@ -1179,7 +1271,9 @@ impl FavoritesView {
         let to = target.id;
         self.change(window, cx, Some(receipt), move |api, account| {
             api.favorites()
-                .transfer_favorite_resources(account, operation, from, to, &resources)
+                .transfer_favorite_resources(account, operation, from, to, &resources)?;
+            api.invalidate_folders(account.mid, &[from, to]);
+            Ok(())
         });
     }
 
@@ -1313,7 +1407,9 @@ impl FavoritesView {
         let folder = *folder;
         let desired: Vec<_> = order.items.iter().map(|(id, _)| *id).collect();
         self.change(window, cx, None, move |api, account| {
-            api.favorites().sort_favorite_resources(account, folder, &desired)
+            api.favorites().sort_favorite_resources(account, folder, &desired)?;
+            api.invalidate_folders(account.mid, &[folder]);
+            Ok(())
         });
     }
 
@@ -1364,6 +1460,7 @@ impl FavoritesView {
                     cx,
                     move |api, account| {
                         api.favorites().delete_favorite_folder(account, id)?;
+                        api.invalidate_folders(account.mid, &[id]);
                         Ok(FolderChange::Delete(id))
                     },
                     |view, window, cx| {
@@ -1397,10 +1494,16 @@ impl FavoritesView {
             _ => None,
         };
         self.change(window, cx, receipt, move |api, account| match confirm {
-            Confirmation::Clean(id) => api.favorites().clean_favorite_folder(account, id),
+            Confirmation::Clean(id) => {
+                api.favorites().clean_favorite_folder(account, id)?;
+                api.invalidate_folders(account.mid, &[id]);
+                Ok(())
+            }
             Confirmation::Remove { folder, resources } => {
                 api.favorites()
-                    .set_favorite_resources(account, &resources, &[], &[folder])
+                    .set_favorite_resources(account, &resources, &[], &[folder])?;
+                api.invalidate_folders(account.mid, &[folder]);
+                Ok(())
             }
             Confirmation::DeleteNotes { kind, ids } => {
                 api.favorite_categories().delete_notes(account, kind, &ids)

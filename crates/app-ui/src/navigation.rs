@@ -7,6 +7,8 @@ mod privacy;
 pub(crate) mod links;
 mod returning;
 mod snapshots;
+mod session;
+pub(crate) use session::Session;
 mod subpages;
 pub(crate) mod swipe;
 
@@ -32,6 +34,7 @@ pub(crate) use ui_core::navigation::{
 
 use ui_kit::ui::ImageClaimScope;
 
+const RECENT_VIEWS: usize = 6;
 const MAX_VISITS: usize = 64;
 
 pub(crate) type DetailSubscriptions = Rc<[Subscription; 7]>;
@@ -219,6 +222,7 @@ pub struct History {
     current: usize,
     next_visit_id: u64,
     previous_destination: Option<Destination>,
+    recent: VecDeque<Route>,
     retained_pages: HashMap<Page, Rc<crate::PageState>>,
     live_tab: Option<LiveTab>,
     dynamics_tab: Option<crate::dynamics_view::FeedTab>,
@@ -264,6 +268,7 @@ impl History {
             current: 0,
             next_visit_id: 0,
             previous_destination: None,
+            recent: VecDeque::new(),
             retained_pages: HashMap::new(),
             live_tab: None,
             dynamics_tab: None,
@@ -295,7 +300,53 @@ impl History {
         }
     }
 
-    pub(crate) fn archive_inactive(&mut self, current: &Route, cx: &App) {
+    pub(crate) fn leave_browse(&mut self, route: &Route, cx: &App) {
+        match route {
+            Route::List(Page::Home(_) | Page::Mine(MineTab::Media | MineTab::Profile), _) => return,
+            Route::List(Page::Messages(_) | Page::Settings(_), _) => {
+                self.archive_inactive(route, cx);
+                return;
+            }
+            _ => {}
+        }
+        if ui_core::services::CachePolicy::constrained(cx) {
+            self.archive_inactive(route, cx);
+            return;
+        }
+        self.recent.retain(|entry| !entry.same_view(route));
+        self.recent.push_back(route.clone());
+        if self.recent.len() > RECENT_VIEWS
+            && let Some(old) = self.recent.pop_front()
+        {
+            self.archive_inactive(&old, cx);
+        }
+    }
+
+    pub(crate) fn discard_recent(&mut self, cx: &App) {
+        while let Some(old) = self.recent.pop_front() {
+            if !old.same_view(self.current()) {
+                self.archive_inactive(&old, cx);
+            }
+        }
+    }
+
+    pub(crate) fn recent_library(&self, target: Page) -> Option<Rc<crate::PageState>> {
+        if !matches!(target, Page::Mine(MineTab::Library(_))) {
+            return None;
+        }
+        self.recent.iter().rev().find_map(|route| match route {
+            Route::List(page, state) if *page == target => Some(state.clone()),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn recent_feed(&self, cx: &App) -> Option<Route> {
+        self.recent.iter().rev().find(|route| {
+            matches!(route, Route::Dynamics { view, .. } if view.read(cx).feed_tab().is_some())
+        }).cloned()
+    }
+
+    fn archive_inactive(&mut self, current: &Route, cx: &App) {
         for visit in &mut self.routes {
             if visit.route.same_view(current)
                 && let Some(route) = InactiveRoute::capture(&visit.route, cx)
@@ -682,6 +733,43 @@ mod tests {
             assert!(history.retained_page(library).is_none());
             assert_eq!(history.pages().filter(|(page, _)| *page == profile).count(), 1);
         }
+    }
+
+    #[test]
+    fn a_recent_library_keeps_its_exact_position_until_eviction_or_account_change() {
+        let app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        app.update(|cx| {
+            let page = Page::Mine(MineTab::Library(Library::History));
+            let scroll = ScrollHandle::new();
+            let position = point(px(0.), px(-745.5));
+            scroll.set_offset(position);
+            let route = PageState::list(page, scroll, PageContent::Plain);
+            let mut history = History::new(route.clone());
+            history.leave_browse(&route, cx);
+            let favorites = Page::Mine(MineTab::Library(Library::Favorites));
+            let folder = PageState::list(favorites, ScrollHandle::new(), PageContent::Plain);
+            history.push(folder.clone());
+            assert_eq!(history.recent_library(page).unwrap().scroll.offset(), position);
+            assert!(history.travel(-1));
+            assert!(history.current().same_view(&route));
+            assert!(history.travel(1));
+            for _ in 0..RECENT_VIEWS {
+                let next = PageState::list(
+                    Page::Section(Destination::Search),
+                    ScrollHandle::new(),
+                    PageContent::Plain,
+                );
+                history.leave_browse(&history.current().clone(), cx);
+                history.push(next);
+            }
+            assert!(history.recent_library(page).is_none());
+            assert!(history.recent_library(favorites).is_some());
+            history.discard_recent(cx);
+            assert!(history.recent_library(favorites).is_none());
+            assert!(history.travel(-(RECENT_VIEWS as isize)));
+            assert_eq!(history.current().list_page(), Some(favorites));
+            assert!(!history.current().same_view(&folder));
+        });
     }
 
     #[test]

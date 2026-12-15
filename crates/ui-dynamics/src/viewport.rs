@@ -28,6 +28,7 @@ pub(super) struct Viewport {
     pub(super) state: ListState,
     rows: Vec<VisibleRow>,
     projected_end: Option<usize>,
+    pub(super) resume: Option<(DynamicId, f32)>,
 }
 
 impl Default for Viewport {
@@ -36,6 +37,7 @@ impl Default for Viewport {
             state: ListState::new(2, ListAlignment::Top, px(480.)),
             rows: Vec::new(),
             projected_end: None,
+            resume: None,
         }
     }
 }
@@ -46,9 +48,19 @@ impl Viewport {
     }
 
     pub(super) fn reset(&mut self) {
+        self.resume = None;
         self.state.reset(2);
         self.rows.clear();
         self.invalidate();
+    }
+
+    pub(super) fn anchor(&self) -> Option<(DynamicId, f32)> {
+        let offset = self.state.logical_scroll_top();
+        let row = self.rows.get(offset.item_ix.checked_sub(1)?)?;
+        match row.identity {
+            Identity::Post(id) => Some((id, offset.offset_in_item.into())),
+            Identity::Folded(_) => None,
+        }
     }
 
     pub(super) fn len(&self) -> usize {
@@ -77,6 +89,13 @@ impl Viewport {
             }
         } else {
             self.replace(added(0).collect());
+        }
+        if end > 0
+            && let Some((id, offset)) = self.resume.take()
+            && let Some(index) = self.rows.iter().position(|row| row.identity == Identity::Post(id))
+        {
+            self.state
+                .scroll_to(ListOffset { item_ix: index + 1, offset_in_item: px(offset) });
         }
     }
 

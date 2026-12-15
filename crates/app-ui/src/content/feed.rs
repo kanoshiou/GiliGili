@@ -65,6 +65,14 @@ impl Feed {
         }
     }
 
+    fn rolling_head(self) -> Option<Snapshot<CardPage>> {
+        match self {
+            Self::Recommended(source) => Some(snapshots::home_feed(Some(source))),
+            Self::Popular => Some(snapshots::home_feed(None)),
+            _ => None,
+        }
+    }
+
     fn scope(self) -> Scope {
         match self {
             Self::Recommended(source) => Scope::Recommendation(source),
@@ -75,11 +83,21 @@ impl Feed {
     fn start(self, operation: LoadKind, priority: Priority, cx: &gpui_kit::App) -> FeedRequest {
         let api = crate::application(cx);
         let identity = BrowseIdentity::recommendations(cx);
+        let revision = api.snapshots().revision();
         FeedRequest {
             started: Instant::now(),
-            task: cx
-                .background_executor()
-                .spawn_read(priority, async move { self.response(&api, operation, identity) }),
+            task: cx.background_executor().spawn_read(priority, async move {
+                let reader = identity.reader(&api)?;
+                if matches!(operation, LoadKind::Initial)
+                    && let Some(snapshot) = self.rolling_head().map(|head| head.for_reader(reader.uid()))
+                {
+                    let (cached, refresh) = LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
+                    if let Some(page) = cached {
+                        return Ok(FeedResponse { page, revalidate: refresh.then_some(snapshot) });
+                    }
+                }
+                self.response(&api, operation, &reader, revision)
+            }),
         }
     }
 
@@ -87,15 +105,19 @@ impl Feed {
         self,
         api: &Application,
         operation: LoadKind,
-        identity: BrowseIdentity,
+        reader: &Reader,
+        revision: u64,
     ) -> Result<FeedResponse, RequestError> {
-        let reader = identity.reader(api)?;
         let snapshot = self
             .snapshot()
+            .or_else(|| self.rolling_head())
             .filter(|_| !matches!(operation, LoadKind::More(_)))
             .map(|snapshot| snapshot.for_reader(reader.uid()));
-        let page = self.fetch(api, operation, &reader)?;
-        Ok(FeedResponse { page, snapshot })
+        let page = self.fetch(api, operation, reader)?;
+        if let Some(snapshot) = snapshot {
+            snapshot.write_at(api.snapshots(), revision, &page);
+        }
+        Ok(FeedResponse { page, revalidate: None })
     }
 
     fn fetch(
@@ -150,16 +172,7 @@ struct FeedRequest {
 
 struct FeedResponse {
     page: CardPage,
-    snapshot: Option<Snapshot<CardPage>>,
-}
-
-impl FeedResponse {
-    fn persist(self, api: &Application, revision: u64) -> CardPage {
-        if let Some(snapshot) = self.snapshot {
-            snapshot.write_at(api.snapshots(), revision, &self.page);
-        }
-        self.page
-    }
+    revalidate: Option<Snapshot<CardPage>>,
 }
 
 enum AppendTrigger {
@@ -469,6 +482,33 @@ impl HomeFeed {
         }
     }
 
+    pub(crate) fn save(&self, tab: HomeTab) -> Option<(Source, RankCategory, CardPage)> {
+        let feed = self.current(tab)?;
+        if matches!(feed, Feed::Weekly { .. }) {
+            return None;
+        }
+        let state = self.lists.get(&feed)?;
+        if state.cards.is_empty() || state.cards.len() > MAX_FEED_CARDS {
+            return None;
+        }
+        Some((
+            self.source,
+            self.region,
+            CardPage { cards: state.cards.clone(), next: state.next },
+        ))
+    }
+
+    pub(crate) fn resume(tab: HomeTab, source: Source, region: RankCategory, cards: CardPage) -> Self {
+        let mut home = Self::new(source);
+        home.region = region;
+        if let Some(feed) = home.current(tab) {
+            let mut state = FeedState::new(Instant::now());
+            state.replace_snapshot(cards);
+            home.insert_feed(feed, state);
+        }
+        home
+    }
+
     pub(crate) fn prepare(tab: HomeTab, source: Source, cx: &gpui_kit::App) -> Self {
         let mut state = Self::new(source);
         state.initial = state
@@ -725,7 +765,9 @@ impl MainView {
         };
         let unloaded = home.unloaded_feed(tab).is_some();
         drop(home);
-        if let Some(snapshot) = feed.snapshot()
+        if let Some(snapshot) = feed
+            .snapshot()
+            .or_else(|| (!unloaded).then(|| feed.rolling_head()).flatten())
             && let Ok(reader) = BrowseIdentity::recommendations(cx).reader(&crate::application(cx))
         {
             let snapshot = snapshot.for_reader(reader.uid());
@@ -778,13 +820,13 @@ impl MainView {
         let revision = api.snapshots().revision();
         let target = Rc::downgrade(page);
         let identity = BrowseIdentity::recommendations(cx);
-        let request_api = api.clone();
         let request = cx.background_executor().spawn_read(Priority::Background, async move {
-            let (_, fetch) = mode.plan(|| snapshot.read(request_api.snapshots()));
+            let (_, fetch) = mode.plan(|| snapshot.read(api.snapshots()));
             if !fetch {
                 return Ok(None);
             }
-            feed.response(&request_api, LoadKind::Initial, identity).map(Some)
+            feed.response(&api, LoadKind::Initial, &identity.reader(&api)?, revision)
+                .map(Some)
         });
         state.revalidation = Some(cx.spawn(async move |view, cx| {
             let result = request.await;
@@ -798,7 +840,9 @@ impl MainView {
                 };
                 state.revalidation = None;
                 if let Ok(Some(response)) = result
-                    && state.replace_snapshot(response.persist(&api, revision))
+                    && target.scroll.offset().y == gpui_kit::Pixels::ZERO
+                    && state.loaded_cursors.is_empty()
+                    && state.replace_snapshot(response.page)
                 {
                     state.status = Status::Ready;
                     home.prune_focus();
@@ -1027,8 +1071,6 @@ impl MainView {
         }
         let target = Rc::downgrade(page);
         let snapshot_head = feed.snapshot().is_some() && !matches!(operation, LoadKind::More(_));
-        let api = crate::application(cx);
-        let revision = api.snapshots().revision();
         let FeedRequest { started: request_started, task: request } = match state.initial.take() {
             Some((initial, request)) if initial == feed && matches!(operation, LoadKind::Initial) => {
                 request
@@ -1059,7 +1101,7 @@ impl MainView {
                 .then_some(columns);
                 match result {
                     Ok(response) => {
-                        let page = response.persist(&api, revision);
+                        let FeedResponse { page, revalidate } = response;
                         let changed = if snapshot_head {
                             let changed = state.replace_snapshot(page);
                             state.status = Status::Ready;
@@ -1076,6 +1118,16 @@ impl MainView {
                             state.trim_appended_cards(&target.scroll);
                         }
                         home.prune_focus();
+                        if let Some(snapshot) = revalidate {
+                            drop(home);
+                            Self::revalidate_home_snapshot(
+                                &target,
+                                feed,
+                                snapshot,
+                                LoadMode::Refresh,
+                                cx,
+                            );
+                        }
                     }
                     Err(error) => state.status = Status::Failed(operation, error),
                 }

@@ -121,7 +121,7 @@ pub use fullscreen::PlayerContinuation;
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
 use history::HistoryPoster;
-pub use history::{DetailSnapshot, DetailVisit};
+pub use history::{DetailSnapshot, DetailVisit, SavedPlayback};
 use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
 use layout::NarrowContentTab;
@@ -140,7 +140,7 @@ use watched::{PlaybackItem, WatchedPlayback};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum StartPosition {
     Beginning,
     Link(Duration),
@@ -156,7 +156,7 @@ impl StartPosition {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct PlaybackStart {
     cid: NonZeroU64,
     part: NonZeroU32,
@@ -169,7 +169,7 @@ pub enum Deactivation {
     Stopped,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct RestartPlayback {
     start: Start,
     selection: Option<PlaybackStart>,

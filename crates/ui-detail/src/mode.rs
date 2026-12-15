@@ -19,7 +19,7 @@ pub(super) enum PlaybackKind {
     LocalFile,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum LayoutChoice {
     PendingVideo(PlaybackLayouts),
     Selected(PlaybackLayout),

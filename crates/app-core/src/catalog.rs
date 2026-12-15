@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use url::Url;
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct VideoCard {
     pub bvid: Bvid,
     pub title: String,
@@ -51,7 +51,7 @@ pub struct VideoPart {
     pub duration: Option<Duration>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Episode {
     pub cover: Option<String>,
     pub link: VideoLink,
