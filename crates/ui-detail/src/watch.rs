@@ -25,20 +25,11 @@ const RESUME_TIMEOUT: Duration = Duration::from_millis(1200);
 
 pub(super) fn local_position(bvid: &Bvid, cx: &App) -> Result<Option<ResumePoint>, String> {
     let store = cx.global::<LocalHistory>().store()?;
-    if let Identity::Saved(uid) = LocalHistory::playback_identity(&ui_core::services::application(cx)) {
-        return store
-            .resume_for_account(uid, bvid)
-            .map(|point| point.map(|(_, point)| point))
-            .map_err(|error| error.to_string());
-    }
-    store.resume(bvid).map_err(|error| error.to_string())
-}
-
-fn resume_point(local: LocalWatch) -> Option<ResumePoint> {
-    let WatchProgress::At(position) = local.point.progress else {
-        return None;
-    };
-    (!position.is_zero()).then_some(ResumePoint { cid: local.point.cid, part: local.part, position })
+    let identity = LocalHistory::playback_identity(&ui_core::services::application(cx));
+    store
+        .resume(identity, bvid)
+        .map(|point| point.map(|(_, point)| point))
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Copy)]
@@ -220,7 +211,7 @@ impl Tracking {
                 .map_err(|error| error.to_string())?;
             self.saved = Some(progress);
         }
-        Ok(resume_point(entry))
+        Ok(entry.resume_point())
     }
 
     pub(super) fn observe(&mut self, status: &Status, valid: bool, cx: &mut App) {

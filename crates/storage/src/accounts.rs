@@ -227,10 +227,6 @@ impl AccountStore {
         Ok(())
     }
 
-    pub fn switch_all(&self, identity: Identity) -> Result<(), StoreError> {
-        set_all_purposes(&self.connection, identity)
-    }
-
     pub fn backup(&self) -> Result<AccountBackup, StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         let accounts = {
@@ -618,7 +614,7 @@ mod tests {
         let other_identity = Identity::Saved(other.account().mid);
         store.login(LoginRequest::Add, &history).unwrap();
         store.login(LoginRequest::Add, &other).unwrap();
-        store.switch_all(other_identity).unwrap();
+        set_all_purposes(&store.connection, other_identity).unwrap();
         store.switch(Purpose::History, Identity::Saved(history_uid)).unwrap();
 
         assert!(store.forget(history_uid).unwrap());
@@ -677,7 +673,7 @@ mod tests {
         }
         store.login(LoginRequest::Add, &account).unwrap();
         store.login(LoginRequest::Add, &second).unwrap();
-        store.switch_all(identity).unwrap();
+        set_all_purposes(&store.connection, identity).unwrap();
         store.switch(Purpose::Recommendations, Identity::Guest).unwrap();
         store.switch(Purpose::Playback, other).unwrap();
         let device = Buvid::parse("saved-id").unwrap();
@@ -726,7 +722,7 @@ mod tests {
         assert_eq!(store.buvid(Identity::Guest).unwrap(), Some(guest_device));
         assert_eq!(store.selected(Purpose::Main).unwrap(), identity);
         assert!(matches!(
-            store.switch_all(Identity::Saved(99.try_into().unwrap())),
+            set_all_purposes(&store.connection, Identity::Saved(99.try_into().unwrap())),
             Err(StoreError::UnknownAccount)
         ));
         assert_eq!(store.selected(Purpose::Main).unwrap(), identity);

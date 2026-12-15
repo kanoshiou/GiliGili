@@ -17,7 +17,6 @@ serde.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 dirs.workspace = true
-futures-util.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 media-core.workspace = true

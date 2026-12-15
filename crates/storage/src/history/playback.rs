@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
@@ -14,9 +13,8 @@ use app_core::{
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Error, OptionalExtension, Result, Row, Transaction, params, types::Type};
 
-use super::HistoryStore;
+use super::{HistoryStore, ANONYMOUS_ACCOUNT, account_uid};
 
-const ANONYMOUS_ACCOUNT: &str = "0";
 const COMPLETED_MS: i64 = -1;
 
 const SCHEMA: &str = "
@@ -109,59 +107,19 @@ impl PlaybackHistory for HistoryStore {
         Ok(())
     }
 
-    fn resume(&self, bvid: &Bvid) -> HistoryResult<Option<ResumePoint>> {
-        self.resume_with_recency(bvid)
-            .map(|resume| resume.map(|(_, point)| point))
-    }
-
-    fn resume_with_recency(&self, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>> {
-        Ok(self
+    fn resume(&self, identity: Identity, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>> {
+        let account = account_uid(identity);
+        let resume = self
             .connection
             .query_row(
-                "SELECT rowid, cid, part, position_ms FROM playback_resume
-                 WHERE account_uid = ?1 AND bvid = ?2",
-                params![ANONYMOUS_ACCOUNT, bvid.as_str()],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        ResumePoint {
-                            cid: row.get(1)?,
-                            part: row.get(2)?,
-                            position: Duration::from_millis(row.get::<_, NonZeroU64>(3)?.get()),
-                        },
-                    ))
-                },
-            )
-            .optional()?)
-    }
-
-    fn resume_for_account(
-        &self,
-        uid: NonZeroU64,
-        bvid: &Bvid,
-    ) -> HistoryResult<Option<(i64, ResumePoint)>> {
-        let local: Option<(i64, NonZeroU64, NonZeroU32, i64)> = self
-            .connection
-            .query_row(
-                "SELECT rowid, cid, part, position_ms FROM playback_resume
-             WHERE account_uid = ?1 AND bvid = ?2 AND cid IS NOT NULL",
-                params![uid.to_string(), bvid.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                "SELECT cid, part, position_ms, rowid FROM playback_resume
+                 WHERE account_uid IN (?1, ?2) AND bvid = ?3 AND cid IS NOT NULL
+                 ORDER BY account_uid = ?1 DESC LIMIT 1",
+                params![account.as_ref(), ANONYMOUS_ACCOUNT, bvid.as_str()],
+                |row| Ok((row.get(3)?, read_local_watch(row)?)),
             )
             .optional()?;
-        let Some((recency, cid, part, millis)) = local else {
-            return self.resume_with_recency(bvid);
-        };
-        Ok((millis > 0).then(|| {
-            (
-                recency,
-                ResumePoint {
-                    cid,
-                    part,
-                    position: Duration::from_millis(millis as u64),
-                },
-            )
-        }))
+        Ok(resume.and_then(|(recency, local)| local?.resume_point().map(|point| (recency, point))))
     }
 
     fn save_resume(&self, bvid: &Bvid, point: ResumePoint) -> HistoryResult<()> {
@@ -207,10 +165,7 @@ impl PlaybackHistory for HistoryStore {
         if bvids.is_empty() {
             return Ok(HashMap::new());
         }
-        let account = match identity {
-            Identity::Guest => Cow::Borrowed(ANONYMOUS_ACCOUNT),
-            Identity::Saved(uid) => Cow::Owned(uid.to_string()),
-        };
+        let account = account_uid(identity);
         let mut query = self.connection.prepare(
             "SELECT bvid, part, cid, recency, position_ms, watched_at_ms FROM playback_activity
              WHERE account_uid = ?1 AND bvid IN (SELECT value FROM json_each(?2))
@@ -322,12 +277,17 @@ fn watch_ms(progress: WatchProgress) -> Result<i64> {
 }
 
 fn read_account_resume(row: &Row<'_>) -> Result<AccountResume> {
-    let local = if let Some(point) = read_point(row, 0, 2)? {
-        Some(LocalWatch { point, part: row.get(1)? })
-    } else {
-        None
+    Ok(AccountResume {
+        local: read_local_watch(row)?,
+        last_synced: read_point(row, 3, 4)?,
+    })
+}
+
+fn read_local_watch(row: &Row<'_>) -> Result<Option<LocalWatch>> {
+    let Some(point) = read_point(row, 0, 2)? else {
+        return Ok(None);
     };
-    Ok(AccountResume { local, last_synced: read_point(row, 3, 4)? })
+    Ok(Some(LocalWatch { point, part: row.get(1)? }))
 }
 
 fn read_point(row: &Row<'_>, cid: usize, ms: usize) -> Result<Option<WatchPoint>> {

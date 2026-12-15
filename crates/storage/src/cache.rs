@@ -395,12 +395,11 @@ impl Drop for State {
     }
 }
 
-#[derive(Clone)]
-struct Cache(Arc<Mutex<State>>);
+pub struct Cache(Mutex<State>);
 
 impl Cache {
     fn new(max_bytes: u64) -> Self {
-        Self(Arc::new(Mutex::new(State::new(max_bytes))))
+        Self(Mutex::new(State::new(max_bytes)))
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -412,7 +411,7 @@ impl Cache {
         })
     }
 
-    fn open(&self, path: &Path, max_bytes: u64) -> io::Result<()> {
+    fn attach_disk(&self, path: &Path, max_bytes: u64) -> io::Result<()> {
         let disk = Disk::open(path, max_bytes.min(NetworkPrefs::MAX_CACHE_BYTES));
         let mut state = self.lock();
         state.disk_path = Some(path.to_path_buf());
@@ -429,46 +428,44 @@ impl Cache {
             }
         }
     }
-}
 
-pub struct MemoryCache(Cache);
-
-impl MemoryCache {
-    pub fn new(max_bytes: u64) -> Self {
-        Self(Cache::new(max_bytes))
-    }
-}
-
-pub struct PersistentCache(Cache);
-
-impl PersistentCache {
-    pub fn open(path: &Path, max_bytes: u64) -> io::Result<Self> {
-        let cache = Cache::new(max_bytes);
-        cache.open(path, max_bytes)?;
-        Ok(Self(cache))
+    #[cfg(test)]
+    fn open(path: &Path, max_bytes: u64) -> io::Result<Self> {
+        let cache = Self::new(max_bytes);
+        cache.attach_disk(path, max_bytes)?;
+        Ok(cache)
     }
 
     pub fn open_or_memory(max_bytes: u64) -> Arc<dyn ResponseCache> {
-        let cache = Cache::new(max_bytes);
+        let cache = Arc::new(Self::new(max_bytes));
         let pending = cache.clone();
-        match thread::Builder::new().name("http-cache-open".into()).spawn(move || {
+        if let Err(error) = thread::Builder::new().name("http-cache-open".into()).spawn(move || {
             let result = crate::paths::http_cache_dir()
                 .map_err(io::Error::other)
-                .and_then(|path| pending.open(&path, max_bytes));
+                .and_then(|path| pending.attach_disk(&path, max_bytes));
             if let Err(error) = result {
                 report("初始化", &error);
             }
         }) {
-            Ok(_) => Arc::new(Self(cache)),
-            Err(error) => {
-                report("初始化", &error);
-                Arc::new(MemoryCache(cache))
-            }
+            report("初始化", &error);
         }
+        cache
     }
 }
 
 impl ResponseCache for Cache {
+    fn release_disk_backed(&self) {
+        let mut state = self.lock();
+        let State { entries, recency, hot, stats, .. } = &mut *state;
+        hot.retain(|accessed, bytes| {
+            if entries[&recency[accessed]].on_disk {
+                stats.memory_bytes -= bytes.len() as u64;
+                return false;
+            }
+            true
+        });
+    }
+
     fn stats(&self) -> CacheStats {
         self.lock().stats
     }
@@ -505,78 +502,6 @@ impl ResponseCache for Cache {
     }
 }
 
-impl ResponseCache for MemoryCache {
-    fn stats(&self) -> CacheStats {
-        self.0.stats()
-    }
-
-    fn generation(&self) -> u64 {
-        self.0.generation()
-    }
-
-    fn clear(&self) {
-        self.0.clear();
-    }
-
-    fn set_max_bytes(&self, max_bytes: u64) {
-        self.0.set_max_bytes(max_bytes);
-    }
-
-    fn set_persist_enabled(&self, enabled: bool) {
-        self.0.set_persist_enabled(enabled);
-    }
-
-    fn lookup(&self, key: Key) -> (u64, Option<Arc<[u8]>>) {
-        self.0.lookup(key)
-    }
-
-    fn store(&self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime) {
-        self.0.store(generation, key, bytes, expires);
-    }
-}
-
-impl ResponseCache for PersistentCache {
-    fn release_disk_backed(&self) {
-        let mut state = self.0.lock();
-        let State { entries, recency, hot, stats, .. } = &mut *state;
-        hot.retain(|accessed, bytes| {
-            if entries[&recency[accessed]].on_disk {
-                stats.memory_bytes -= bytes.len() as u64;
-                return false;
-            }
-            true
-        });
-    }
-
-    fn stats(&self) -> CacheStats {
-        self.0.stats()
-    }
-
-    fn generation(&self) -> u64 {
-        self.0.generation()
-    }
-
-    fn clear(&self) {
-        self.0.clear();
-    }
-
-    fn set_max_bytes(&self, max_bytes: u64) {
-        self.0.set_max_bytes(max_bytes);
-    }
-
-    fn set_persist_enabled(&self, enabled: bool) {
-        self.0.set_persist_enabled(enabled);
-    }
-
-    fn lookup(&self, key: Key) -> (u64, Option<Arc<[u8]>>) {
-        self.0.lookup(key)
-    }
-
-    fn store(&self, generation: u64, key: Key, bytes: Arc<[u8]>, expires: SystemTime) {
-        self.0.store(generation, key, bytes, expires);
-    }
-}
-
 fn report(operation: &str, error: &io::Error) {
     let sqlite = error
         .get_ref()
@@ -610,13 +535,13 @@ mod tests {
         cache.store(cache.generation(), key, Arc::from(bytes), expiry());
     }
 
-    fn blob(cache: &PersistentCache, key: Key) -> std::path::PathBuf {
-        cache.0.lock().disk.as_ref().unwrap().path(key)
+    fn blob(cache: &Cache, key: Key) -> std::path::PathBuf {
+        cache.lock().disk.as_ref().unwrap().path(key)
     }
 
     #[test]
     fn hot_hits_share_the_response_and_update_eviction_order() {
-        let cache = MemoryCache::new(8);
+        let cache = Cache::new(8);
         let bytes = Arc::<[u8]>::from(b"abcd".as_slice());
         cache.store(cache.generation(), image(1), bytes.clone(), expiry());
         store(&cache, image(2), b"efgh");
@@ -629,28 +554,28 @@ mod tests {
     #[test]
     fn disk_reads_batch_distinct_accesses_and_flush_the_tail_on_close() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 128).unwrap();
+        let cache = Cache::open(dir.path(), 128).unwrap();
         for id in 0..ACCESS_BATCH as u8 {
             store(&cache, image(id), b"x");
         }
         drop(cache);
-        let cache = PersistentCache::open(dir.path(), 128).unwrap();
+        let cache = Cache::open(dir.path(), 128).unwrap();
         for id in 0..ACCESS_BATCH as u8 {
             assert!(cache.lookup(image(id)).1.is_some());
-            assert_eq!(cache.0.lock().pending_accesses.len(), (id as usize + 1) % ACCESS_BATCH);
+            assert_eq!(cache.lock().pending_accesses.len(), (id as usize + 1) % ACCESS_BATCH);
         }
         cache.lookup(image(0));
         cache.lookup(image(0));
-        assert_eq!(cache.0.lock().pending_accesses.len(), 1);
+        assert_eq!(cache.lock().pending_accesses.len(), 1);
         drop(cache);
-        let cache = PersistentCache::open(dir.path(), 1).unwrap();
+        let cache = Cache::open(dir.path(), 1).unwrap();
         assert!(cache.lookup(image(0)).1.is_some());
     }
 
     #[test]
     fn releasing_disk_backed_images_keeps_the_index_and_memory_only_responses() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"picture");
         store(&cache, network(), b"network");
         let generation = cache.generation();
@@ -666,7 +591,7 @@ mod tests {
     #[test]
     fn images_survive_reopen_and_fill_the_hot_cache_but_network_responses_do_not() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"picture");
         store(&cache, network(), b"network");
         assert_eq!(cache.stats().disk_bytes, 7);
@@ -674,7 +599,7 @@ mod tests {
         assert_eq!(cache.stats().image_bytes + cache.stats().network_bytes, 14);
         drop(cache);
 
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert_eq!(cache.stats().disk_bytes, 7);
         assert_eq!(cache.stats().memory_bytes, 0);
         assert!(cache.lookup(network()).1.is_none());
@@ -686,7 +611,7 @@ mod tests {
     #[test]
     fn startup_removes_expired_entries_and_orphan_blobs() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"expired");
         store(&cache, image(2), b"valid");
         let expired = blob(&cache, image(1));
@@ -699,7 +624,7 @@ mod tests {
             .unwrap();
         drop(index);
 
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert!(cache.lookup(image(1)).1.is_none());
         assert!(cache.lookup(image(2)).1.is_some());
         assert_eq!(cache.stats().disk_bytes, 5);
@@ -710,11 +635,11 @@ mod tests {
     #[test]
     fn lookup_removes_an_expired_disk_entry_and_rejects_expired_stores() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         let expired = blob(&cache, image(1));
         let expires = expiry();
         cache.store(cache.generation(), image(1), Arc::from(b"picture".as_slice()), expires);
-        assert!(cache.0.lock().lookup(image(1), expires).is_none());
+        assert!(cache.lock().lookup(image(1), expires).is_none());
         assert!(!expired.exists());
         cache.store(
             cache.generation(),
@@ -729,7 +654,7 @@ mod tests {
     #[test]
     fn disk_lru_respects_hot_accesses_and_shrinking_removes_blobs_and_hot_copies() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 8).unwrap();
+        let cache = Cache::open(dir.path(), 8).unwrap();
         store(&cache, image(1), b"aaaa");
         store(&cache, image(2), b"bbbb");
         cache.lookup(image(1));
@@ -759,14 +684,14 @@ mod tests {
     #[test]
     fn startup_lru_uses_access_order_from_the_previous_process() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 8).unwrap();
+        let cache = Cache::open(dir.path(), 8).unwrap();
         store(&cache, image(1), b"aaaa");
         store(&cache, image(2), b"bbbb");
         cache.lookup(image(1));
         let evicted = blob(&cache, image(2));
         drop(cache);
 
-        let cache = PersistentCache::open(dir.path(), 4).unwrap();
+        let cache = Cache::open(dir.path(), 4).unwrap();
         assert!(!evicted.exists());
         assert!(cache.lookup(image(1)).1.is_some());
         assert_eq!(cache.stats().disk_bytes, 4);
@@ -775,7 +700,7 @@ mod tests {
     #[test]
     fn concurrent_clear_invalidates_requests_that_already_missed() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(2), b"old");
         let ready = Barrier::new(2);
         let cleared = Barrier::new(2);
@@ -795,7 +720,7 @@ mod tests {
         assert!(cache.lookup(image(1)).1.is_none());
         assert!(!blob(&cache, image(2)).exists());
         drop(cache);
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert!(cache.lookup(image(1)).1.is_none());
         assert!(cache.lookup(image(2)).1.is_none());
     }
@@ -803,7 +728,7 @@ mod tests {
     #[test]
     fn clear_during_initialization_cannot_resurrect_old_blobs() {
         let dir = tempfile::tempdir().unwrap();
-        let previous = PersistentCache::open(dir.path(), 32).unwrap();
+        let previous = Cache::open(dir.path(), 32).unwrap();
         store(&previous, image(1), b"old");
         let path = blob(&previous, image(1));
         drop(previous);
@@ -822,10 +747,10 @@ mod tests {
         let pending = Cache::new(32);
         store(&pending, image(1), b"image");
         store(&pending, network(), b"network");
-        pending.open(dir.path(), 32).unwrap();
+        pending.attach_disk(dir.path(), 32).unwrap();
         assert_eq!(pending.stats().disk_bytes, 5);
         drop(pending);
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert!(cache.lookup(image(1)).1.is_some());
         assert!(cache.lookup(network()).1.is_none());
     }
@@ -833,7 +758,7 @@ mod tests {
     #[test]
     fn zero_disables_both_tiers_and_invalidates_writes_even_after_reenabling() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"image");
         store(&cache, network(), b"network");
         let stale = cache.generation();
@@ -862,7 +787,7 @@ mod tests {
     #[test]
     fn incognito_writes_are_memory_only_and_isolated_across_mode_switches() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"public");
         let public_request = cache.generation();
         cache.set_persist_enabled(false);
@@ -882,7 +807,7 @@ mod tests {
         assert!(cache.lookup(image(2)).1.is_none());
         assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"public".as_slice()));
         drop(cache);
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"public".as_slice()));
         assert!(cache.lookup(image(2)).1.is_none());
     }
@@ -890,7 +815,7 @@ mod tests {
     #[test]
     fn missing_blobs_are_removed_and_can_be_refetched() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"picture");
         store(&cache, image(2), b"picture");
         let missing_on_open = blob(&cache, image(1));
@@ -898,7 +823,7 @@ mod tests {
         drop(cache);
         fs::remove_file(missing_on_open).unwrap();
 
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert!(cache.lookup(image(1)).1.is_none());
         assert_eq!(cache.stats().disk_bytes, 7);
         fs::remove_file(missing_on_read).unwrap();
@@ -911,32 +836,32 @@ mod tests {
     #[test]
     fn corrupt_index_is_rebuilt_without_retaining_orphan_blobs() {
         let dir = tempfile::tempdir().unwrap();
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         store(&cache, image(1), b"picture");
         let orphan = blob(&cache, image(1));
         drop(cache);
         fs::write(dir.path().join("index.sqlite3"), b"not a database").unwrap();
 
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert_eq!(cache.stats().disk_bytes, 0);
         assert!(cache.lookup(image(1)).1.is_none());
         assert!(!orphan.exists());
         store(&cache, image(2), b"fresh");
         drop(cache);
-        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        let cache = Cache::open(dir.path(), 32).unwrap();
         assert!(cache.lookup(image(2)).1.is_some());
     }
 
     #[test]
     fn poisoned_memory_cache_resets_and_rejects_in_flight_writes() {
-        let cache = MemoryCache::new(16);
+        let cache = Cache::new(16);
         store(&cache, image(1), b"image");
         store(&cache, network(), b"network");
         let generation = cache.generation();
 
         assert!(
             std::panic::catch_unwind(|| {
-                let _guard = cache.0.0.lock().unwrap();
+                let _guard = cache.0.lock().unwrap();
                 panic!("poison cache state");
             })
             .is_err()
@@ -952,7 +877,7 @@ mod tests {
 
     #[test]
     fn memory_cache_evicts_across_kinds() {
-        let cache = MemoryCache::new(8);
+        let cache = Cache::new(8);
         store(&cache, image(1), b"image");
         store(&cache, network(), b"network");
         assert_eq!(cache.stats().image_bytes, 0);
@@ -964,7 +889,7 @@ mod tests {
     fn unavailable_disk_does_not_disable_the_memory_cache() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let cache = Cache::new(16);
-        assert!(cache.open(file.path(), 16).is_err());
+        assert!(cache.attach_disk(file.path(), 16).is_err());
         store(&cache, image(1), b"picture");
         assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"picture".as_slice()));
         assert_eq!(cache.stats().memory_bytes, 7);

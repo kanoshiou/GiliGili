@@ -115,9 +115,6 @@ impl MessagesView {
         else {
             return;
         };
-        if !reset && self.page_request.is_some() {
-            return;
-        }
         let kind = page.kind;
         if kind != NoticeKind::System
             && self.notice_emotes.is_none()
@@ -137,38 +134,38 @@ impl MessagesView {
                 },
             ));
         }
-        let cursor = page.entries.begin(reset);
-        self.page_request = Some(Self::fetch(
-            cx,
-            client,
-            move |client| {
-                let page = client.notifications(kind, cursor.as_ref())?;
-                let ack = if kind == NoticeKind::System && cursor.is_none() {
-                    page.items.first().map(|notice| client.mark_notice_read(notice))
-                } else {
-                    None
-                };
-                Ok((page, ack))
-            },
-            move |view, result, cx| {
-                view.page_request = None;
-                if let Screen::Notices(page) = &mut view.screen {
-                    let updated = page.entries.complete(
-                        result.map(|(entries, ack)| {
-                            if let Some(Err(error)) = ack {
-                                view.feedback = Some(error.to_string());
-                            }
-                            (entries.items, entries.next)
-                        }),
-                        false,
-                    );
-                    if updated {
-                        view.refresh_unread(cx);
+        page.entries.load(reset, |cursor| {
+            Self::fetch(
+                cx,
+                client,
+                move |client| {
+                    let page = client.notifications(kind, cursor.as_ref())?;
+                    let ack = if kind == NoticeKind::System && cursor.is_none() {
+                        page.items.first().map(|notice| client.mark_notice_read(notice))
+                    } else {
+                        None
+                    };
+                    Ok((page, ack))
+                },
+                move |view, result, cx| {
+                    if let Screen::Notices(page) = &mut view.screen {
+                        let updated = page.entries.complete(
+                            result.map(|(entries, ack)| {
+                                if let Some(Err(error)) = ack {
+                                    view.feedback = Some(error.to_string());
+                                }
+                                (entries.items, entries.next)
+                            }),
+                            false,
+                        );
+                        if updated {
+                            view.refresh_unread(cx);
+                        }
+                        cx.notify();
                     }
-                    cx.notify();
-                }
-            },
-        ));
+                },
+            )
+        });
         cx.notify();
     }
 
@@ -185,23 +182,20 @@ impl MessagesView {
         else {
             return;
         };
-        if !reset && self.page_request.is_some() {
-            return;
-        }
-        let cursor = likes.people.begin(reset);
-        let notice = likes.notice.clone();
-        self.page_request = Some(Self::fetch(
-            cx,
-            client,
-            move |client| client.like_details(&notice, cursor.as_ref()),
-            |view, result, cx| {
-                view.page_request = None;
-                if let Screen::Notices(Notices { likes: Some(likes), .. }) = &mut view.screen {
-                    likes.people.complete(result.map(|page| (page.items, page.next)), false);
-                    cx.notify();
-                }
-            },
-        ));
+        likes.people.load(reset, |cursor| {
+            let notice = likes.notice.clone();
+            Self::fetch(
+                cx,
+                client,
+                move |client| client.like_details(&notice, cursor.as_ref()),
+                |view, result, cx| {
+                    if let Screen::Notices(Notices { likes: Some(likes), .. }) = &mut view.screen {
+                        likes.people.complete(result.map(|page| (page.items, page.next)), false);
+                        cx.notify();
+                    }
+                },
+            )
+        });
         cx.notify();
     }
 
@@ -568,7 +562,6 @@ impl MessagesView {
                     .py_2()
                     .child(self.header_button("close-likes", "返回", IconName::ArrowLeft).on_click(
                         cx.listener(|view, _, _, cx| {
-                            view.page_request = None;
                             if let Screen::Notices(page) = &mut view.screen {
                                 page.likes = None;
                                 cx.notify();
@@ -618,5 +611,50 @@ impl MessagesView {
                         .into_any_element(),
                 )
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::Task;
+    use std::num::NonZeroU64;
+
+    #[test]
+    fn closing_like_details_keeps_the_pending_notification_page() {
+        let kind = NoticeKind::Like;
+        let owner = NonZeroU64::MIN;
+        let notice = Notification {
+            kind,
+            owner,
+            id: Some(1),
+            likes: 2,
+            muted: false,
+            actors: Vec::new(),
+            title: String::new(),
+            content: String::new(),
+            subject: NoticeSubject::Video,
+            quoted_reply: None,
+            cover: None,
+            system_segments: Vec::new(),
+            target: None,
+            timestamp: String::new(),
+            system_cursor: None,
+        };
+        let mut page = Notices { kind, entries: Paged::default(), likes: None };
+        let cursor = NoticeCursor { kind, owner, id: 1, time: None };
+        page.entries.complete(Ok((vec![notice.clone()], Some(cursor))), false);
+        page.entries.load(false, |_| Task::ready(()));
+        page.likes = Some(Likes { notice, people: Paged::default() });
+        if let Some(likes) = &mut page.likes {
+            likes.people.load(true, |_| Task::ready(()));
+        }
+        page.likes = None;
+        assert!(page.entries.loading());
+        page.entries.load(false, |_| unreachable!());
+        assert_eq!(page.entries.next.as_ref().map(|cursor| cursor.id), Some(1));
+        page.entries.complete(Ok((Vec::new(), None)), false);
+        assert!(!page.entries.loading());
+        assert_eq!(page.entries.items.len(), 1);
     }
 }

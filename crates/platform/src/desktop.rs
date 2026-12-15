@@ -85,9 +85,21 @@ impl Default for WindowPrefs {
     }
 }
 
+pub fn system_titlebar_available(cx: &App) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        cx.compositor_name() != "Wayland" || !wayland::border_only()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        cfg!(windows)
+    }
+}
+
 impl WindowPrefs {
-    fn uses_system_titlebar(self) -> bool {
-        !cfg!(target_os = "macos") && self.system_titlebar
+    fn uses_system_titlebar(self, cx: &App) -> bool {
+        self.system_titlebar && system_titlebar_available(cx)
     }
 }
 
@@ -280,9 +292,7 @@ impl<T: DesktopView> Desktop<T> {
     fn window_options(desktop: &Self, placement: Option<&Placement>, cx: &App) -> WindowOptions {
         let (bounds, display_id, min_size) = geometry::restore(&desktop.screens, placement);
         let wayland = cfg!(target_os = "linux") && cx.compositor_name() == "Wayland";
-        let system = desktop.prefs.uses_system_titlebar();
-        #[cfg(target_os = "linux")]
-        let system = system && !(wayland && wayland::border_only());
+        let system = desktop.prefs.uses_system_titlebar(cx);
         let (defaults, decorations) = if system {
             (WindowOptions::default(), WindowDecorations::Server)
         } else if wayland {
@@ -329,7 +339,7 @@ impl<T: DesktopView> Desktop<T> {
         if cfg!(target_os = "linux") {
             matches!(window.window_decorations(), Decorations::Client { .. })
         } else {
-            !cx.global::<Self>().prefs.uses_system_titlebar()
+            !cx.global::<Self>().prefs.uses_system_titlebar(cx)
         }
     }
 
@@ -338,7 +348,7 @@ impl<T: DesktopView> Desktop<T> {
         cx.global_mut::<Self>().prefs.system_titlebar = enabled;
         cx.defer(|cx| {
             let desktop = cx.global::<Self>();
-            let decorations = if desktop.prefs.uses_system_titlebar() {
+            let decorations = if desktop.prefs.uses_system_titlebar(cx) {
                 WindowDecorations::Server
             } else {
                 WindowDecorations::Automatic
@@ -388,12 +398,6 @@ impl<T: DesktopView> Desktop<T> {
             window.activate_window();
             Self::update_view(window, cx, f);
         });
-    }
-
-    pub fn with_main_window(cx: &mut App, f: impl FnOnce(&mut T, &mut Window, &mut Context<T>)) {
-        if let Some(handle) = cx.try_global::<Self>().and_then(|desktop| desktop.main.handle()) {
-            let _ = handle.update(cx, |_, window, cx| Self::update_view(window, cx, f));
-        }
     }
 
     fn update_view(

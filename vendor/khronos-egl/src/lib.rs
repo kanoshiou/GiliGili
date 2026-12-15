@@ -315,25 +315,8 @@ mod egl1_0 {
 		}
 	}
 
-	#[cfg(not(android))]
 	pub type NativePixmapType = *mut c_void;
-
-	#[cfg(not(android))]
 	pub type NativeWindowType = *mut c_void;
-
-	#[repr(C)]
-	#[cfg(android)]
-	struct android_native_window_t;
-
-	#[repr(C)]
-	#[cfg(android)]
-	struct egl_native_pixmap_t;
-
-	#[cfg(android)]
-	pub type NativePixmapType = *mut egl_native_pixmap_t;
-
-	#[cfg(android)]
-	pub type NativeWindowType = *mut android_native_window_t;
 
 	pub const ALPHA_SIZE: Int = 0x3021;
 	pub const BAD_ACCESS: Int = 0x3002;

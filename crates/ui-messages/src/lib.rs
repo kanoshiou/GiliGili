@@ -32,7 +32,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use ui_core::snapshot::Load;
+use ui_core::snapshot::{Load, Read};
 use ui_core::accounts::AccountChanges;
 use ui_account::{AccountView, offer_login};
 use ui_core::{navigation::MessageTab, preferences::MessagePrefs};
@@ -77,18 +77,24 @@ struct Paged<T, C> {
     rows: ListState,
     items: Vec<T>,
     next: Option<C>,
-    status: Load<()>,
+    status: Read<()>,
 }
 
 impl<T, C: Clone> Paged<T, C> {
-    fn begin(&mut self, reset: bool) -> Option<C> {
+    fn loading(&self) -> bool {
+        matches!(self.status, Read::Loading { .. })
+    }
+
+    fn load(&mut self, reset: bool, fetch: impl FnOnce(Option<C>) -> Task<()>) {
+        if !reset && self.loading() {
+            return;
+        }
         if reset {
             self.items.clear();
             self.rows.reset(1);
             self.next = None;
         }
-        self.status = Load::Loading;
-        self.next.clone()
+        self.status = Read::Loading { _task: fetch(self.next.clone()) };
     }
 
     fn complete(&mut self, result: Result<(Vec<T>, Option<C>), RequestError>, prepend: bool) -> bool {
@@ -104,11 +110,11 @@ impl<T, C: Clone> Paged<T, C> {
                     self.items.extend(items);
                 }
                 self.next = next;
-                self.status = Load::Ready(());
+                self.status = Read::Ready(());
                 true
             }
             Err(error) => {
-                self.status = Load::Failed(error);
+                self.status = Read::Failed(error);
                 false
             }
         }
@@ -121,7 +127,7 @@ impl<T, C> Default for Paged<T, C> {
             rows: ListState::new(1, ListAlignment::Top, px(240.)),
             items: Vec::new(),
             next: None,
-            status: Load::Loading,
+            status: Read::Idle,
         }
     }
 }
@@ -199,7 +205,6 @@ pub struct MessagesView {
     screen: Screen,
     notice_emotes: Option<BTreeMap<String, Emote>>,
     notice_emote_request: Option<Task<()>>,
-    page_request: Option<Task<()>>,
     work: Option<Task<()>>,
     feedback: Option<String>,
     palette: Palette,
@@ -263,7 +268,6 @@ impl MessagesView {
             screen: Screen::Inbox,
             notice_emotes: None,
             notice_emote_request: None,
-            page_request: None,
             work: None,
             feedback: None,
             palette: Palette::LIGHT,
@@ -517,7 +521,6 @@ impl MessagesView {
     }
 
     fn change_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
-        self.page_request = None;
         self.feedback = None;
         self.screen = screen;
         cx.notify();
@@ -580,8 +583,8 @@ impl MessagesView {
         cx: &Context<Self>,
     ) -> Div {
         match &list.status {
-            Load::Loading => self.caption("加载中…"),
-            Load::Failed(error) if error.needs_sign_in() => div()
+            Read::Idle | Read::Loading { .. } => self.caption("加载中…"),
+            Read::Failed(error) if error.needs_sign_in() => div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -589,7 +592,7 @@ impl MessagesView {
                 .child(ui_account::login_button(id, Purpose::Main, cx, move |view, _, cx| {
                     load(view, false, cx);
                 })),
-            Load::Failed(error) => div()
+            Read::Failed(error) => div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -598,12 +601,12 @@ impl MessagesView {
                     self.refresh_button(id, "重试")
                         .on_click(cx.listener(move |view, _, _, cx| load(view, false, cx))),
                 ),
-            Load::Ready(()) if list.next.is_some() => div().child(
+            Read::Ready(()) if list.next.is_some() => div().child(
                 self.header_button(id, more, IconName::ChevronDown)
                     .on_click(cx.listener(move |view, _, _, cx| load(view, false, cx))),
             ),
-            Load::Ready(()) if list.items.is_empty() => self.caption(empty.to_owned()),
-            Load::Ready(()) => div(),
+            Read::Ready(()) if list.items.is_empty() => self.caption(empty.to_owned()),
+            Read::Ready(()) => div(),
         }
     }
 

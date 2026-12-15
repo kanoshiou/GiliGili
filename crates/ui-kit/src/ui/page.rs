@@ -423,16 +423,6 @@ pub fn batch_button(id: &'static str, selecting: bool, palette: Palette, cx: &Ap
         .h(CONTROL_HEIGHT)
 }
 
-pub fn primary_cta(id: &'static str, palette: Palette, cx: &App) -> Button {
-    Button::new(id)
-        .small()
-        .h(CONTROL_HEIGHT)
-        .rounded_md()
-        .custom(soft_accent_colors(palette, cx))
-        .border_1()
-        .border_color(accent_border(palette))
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum MediaLayout {
     List,
@@ -519,10 +509,6 @@ fn soft_accent_variant(accent: Rgba, surface_opacity: f32, cx: &App) -> ButtonCu
         .foreground(accent.into())
         .hover(overlay(0.22).into())
         .active(overlay(0.26).into())
-}
-
-fn accent_border(palette: Palette) -> Rgba {
-    palette.accent_fill(0.30)
 }
 
 pub fn section_more_link(

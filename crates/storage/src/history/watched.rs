@@ -1,7 +1,6 @@
 use std::{io, time::SystemTime};
 
 use app_core::{
-    accounts::Identity,
     history::{
         HistoryResult, WatchedCoverage, WatchedHistory, WatchedKey, WatchedMedia, WatchedRevision,
         WatchedSave,
@@ -36,10 +35,7 @@ struct StoredKey {
 
 impl From<&WatchedKey> for StoredKey {
     fn from(key: &WatchedKey) -> Self {
-        let uid = match key.identity {
-            Identity::Guest => "0".to_owned(),
-            Identity::Saved(uid) => uid.to_string(),
-        };
+        let uid = super::account_uid(key.identity).into_owned();
         let (kind, media) = match &key.media {
             WatchedMedia::Part { bvid, cid } => {
                 let mut bytes = cid.get().to_le_bytes().to_vec();
@@ -179,6 +175,7 @@ mod tests {
     use std::{num::NonZeroU64, time::Duration};
 
     use app_core::{
+        accounts::Identity,
         history::{LocalFileVersion, PlaybackHistory, ResumePoint},
         links::Bvid,
     };
@@ -303,7 +300,10 @@ mod tests {
             WatchedSave::Cleared
         );
         assert_intervals(&store, &key, &[]);
-        assert_eq!(store.resume(&bvid).unwrap(), Some(point));
+        assert_eq!(
+            store.resume(Identity::Guest, &bvid).unwrap().map(|(_, point)| point),
+            Some(point)
+        );
         assert_eq!(save(&store, &key, &[(3., 4.)]), WatchedSave::Saved);
         assert_intervals(&store, &key, &[(3., 4.)]);
     }

@@ -109,10 +109,6 @@ impl MessagesView {
         else {
             return;
         };
-        if !reset && self.page_request.is_some() {
-            return;
-        }
-        let page = contacts.people.begin(reset).unwrap_or(NonZeroU64::MIN);
         let owner = client.owner();
         let target = match contacts.tab {
             ContactList::Fans => RelationList::Fans(owner),
@@ -124,30 +120,32 @@ impl MessagesView {
             }
         };
         let api = ui_core::services::application(cx);
-        self.page_request = Some(Self::fetch(
-            cx,
-            client,
-            move |_| {
-                let space = api.space_client()?;
-                if space.uid() != Some(owner) {
-                    return Err(RequestError::Unavailable("主账号已切换。".into()));
-                }
-                space.relation_list(&target, page)
-            },
-            move |view, result, cx| {
-                view.page_request = None;
-                if let Screen::Contacts(contacts) = &mut view.screen {
-                    contacts.people.complete(
-                        result.map(|people| {
-                            let next = people.has_more.then(|| page.checked_add(1)).flatten();
-                            (people.users, next)
-                        }),
-                        false,
-                    );
-                    cx.notify();
-                }
-            },
-        ));
+        contacts.people.load(reset, |cursor| {
+            let page = cursor.unwrap_or(NonZeroU64::MIN);
+            Self::fetch(
+                cx,
+                client,
+                move |_| {
+                    let space = api.space_client()?;
+                    if space.uid() != Some(owner) {
+                        return Err(RequestError::Unavailable("主账号已切换。".into()));
+                    }
+                    space.relation_list(&target, page)
+                },
+                move |view, result, cx| {
+                    if let Screen::Contacts(contacts) = &mut view.screen {
+                        contacts.people.complete(
+                            result.map(|people| {
+                                let next = people.has_more.then(|| page.checked_add(1)).flatten();
+                                (people.users, next)
+                            }),
+                            false,
+                        );
+                        cx.notify();
+                    }
+                },
+            )
+        });
         cx.notify();
     }
 

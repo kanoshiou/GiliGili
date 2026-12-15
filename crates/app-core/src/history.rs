@@ -78,6 +78,15 @@ pub struct LocalWatch {
     pub part: NonZeroU32,
 }
 
+impl LocalWatch {
+    pub fn resume_point(self) -> Option<ResumePoint> {
+        let WatchProgress::At(position) = self.point.progress else {
+            return None;
+        };
+        (!position.is_zero()).then_some(ResumePoint { cid: self.point.cid, part: self.part, position })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct AccountResume {
     pub local: Option<LocalWatch>,
@@ -175,13 +184,7 @@ pub trait PlayerPreferences {
 pub trait PlaybackHistory {
     fn playback_settings(&self) -> HistoryResult<PlaybackSettings>;
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()>;
-    fn resume(&self, bvid: &Bvid) -> HistoryResult<Option<ResumePoint>>;
-    fn resume_with_recency(&self, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;
-    fn resume_for_account(
-        &self,
-        uid: NonZeroU64,
-        bvid: &Bvid,
-    ) -> HistoryResult<Option<(i64, ResumePoint)>>;
+    fn resume(&self, identity: Identity, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;
     fn playback_activity(
         &self,
         identity: Identity,

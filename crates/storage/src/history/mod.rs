@@ -6,11 +6,22 @@ mod playback;
 mod search;
 mod watched;
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
+
+use app_core::accounts::Identity;
 
 pub use backup::{HistoryPreferences, LocalBlacklist, SearchHistory, SentCommentHistory};
 use rusqlite::Result;
 use rusqlite::{Connection, TransactionBehavior};
+
+const ANONYMOUS_ACCOUNT: &str = "0";
+
+fn account_uid(identity: Identity) -> Cow<'static, str> {
+    match identity {
+        Identity::Guest => Cow::Borrowed(ANONYMOUS_ACCOUNT),
+        Identity::Saved(uid) => Cow::Owned(uid.to_string()),
+    }
+}
 
 pub struct HistoryStore {
     connection: Connection,

@@ -36,9 +36,7 @@ pub(super) struct InboxState {
     matches: Option<Vec<usize>>,
     filter: Option<(Entity<InputState>, Subscription)>,
     menu: Option<InboxMenu>,
-    request: Option<Task<()>>,
     read_request: Option<InboxRead>,
-    loaded: bool,
     chat: Option<Chat>,
 }
 
@@ -53,9 +51,7 @@ impl Default for InboxState {
             matches: None,
             filter: None,
             menu: None,
-            request: None,
             read_request: None,
-            loaded: false,
             chat: None,
         }
     }
@@ -63,13 +59,11 @@ impl Default for InboxState {
 
 impl InboxState {
     pub(super) fn needs_load(&self) -> bool {
-        !self.loaded && self.request.is_none()
+        matches!(self.entries.status, super::Read::Idle)
     }
 
     fn complete_page(&mut self, result: Result<Inbox, RequestError>, first_page: bool) {
-        self.request = None;
         self.matches = None;
-        self.loaded = true;
         let result = result.map(|mut page| {
             if first_page {
                 self.menu = Some(page.menu);
@@ -221,7 +215,6 @@ enum ChatPane {
 struct Chat {
     peer: Peer,
     messages: Paged<Message, HistoryCursor>,
-    history_request: Option<Task<()>>,
     receipt: Option<ReadReceipt>,
     history_emotes: BTreeMap<String, String>,
     deleted_messages: HashSet<NonZeroU64>,
@@ -252,25 +245,23 @@ impl MessagesView {
         let Ok(Some(client)) = self.client.as_ref().cloned() else {
             return;
         };
-        if !reset && self.inbox.request.is_some() {
-            return;
-        }
         let group = self.inbox.group;
         if reset {
             self.inbox.shortcuts.clear();
             self.inbox.matches = None;
         }
-        let cursor = self.inbox.entries.begin(reset);
-        let first_page = cursor.is_none();
-        self.inbox.request = Some(Self::fetch(
-            cx,
-            client,
-            move |client| client.inbox(group, cursor.as_ref()),
-            move |view, result, cx| {
-                view.inbox.complete_page(result, first_page);
-                cx.notify();
-            },
-        ));
+        self.inbox.entries.load(reset, |cursor| {
+            let first_page = cursor.is_none();
+            Self::fetch(
+                cx,
+                client,
+                move |client| client.inbox(group, cursor.as_ref()),
+                move |view, result, cx| {
+                    view.inbox.complete_page(result, first_page);
+                    cx.notify();
+                },
+            )
+        });
         cx.notify();
     }
 
@@ -328,22 +319,19 @@ impl MessagesView {
         else {
             return;
         };
-        if !reset && self.page_request.is_some() {
-            return;
-        }
-        let cursor = page.begin(reset);
-        self.page_request = Some(Self::fetch(
-            cx,
-            client,
-            move |client| client.assistant_messages(cursor.as_ref()),
-            |view, result, cx| {
-                view.page_request = None;
-                if let Screen::Assistant(page) = &mut view.screen {
-                    page.complete(result.map(|response| (response.messages, response.next)), false);
-                    cx.notify();
-                }
-            },
-        ));
+        page.load(reset, |cursor| {
+            Self::fetch(
+                cx,
+                client,
+                move |client| client.assistant_messages(cursor.as_ref()),
+                |view, result, cx| {
+                    if let Screen::Assistant(page) = &mut view.screen {
+                        page.complete(result.map(|response| (response.messages, response.next)), false);
+                        cx.notify();
+                    }
+                },
+            )
+        });
         cx.notify();
     }
 
@@ -387,7 +375,6 @@ impl MessagesView {
         self.inbox.chat = Some(Chat {
             peer,
             messages: Paged::default(),
-            history_request: None,
             receipt: None,
             history_emotes: BTreeMap::new(),
             deleted_messages: HashSet::new(),
@@ -411,52 +398,50 @@ impl MessagesView {
         else {
             return;
         };
-        if !reset && chat.history_request.is_some() {
-            return;
-        }
         let id = chat.peer.id;
         if reset {
             chat.receipt = None;
         }
         let api = ui_core::services::application(cx);
-        let cursor = chat.messages.begin(reset);
-        let older = cursor.is_some();
-        chat.history_request = Some(Self::fetch(
-            cx,
-            client,
-            move |client| api.message_history(client, id, cursor.as_ref()),
-            move |view, result, cx| {
-                let Some(chat) = view.inbox.chat.as_mut() else {
-                    return;
-                };
-                chat.history_request = None;
-                let result = result.map(|mut history| {
-                    history.messages.retain(|message| {
-                        message.key.is_none_or(|key| !chat.deleted_messages.contains(&key))
-                    });
-                    if let Some(receipt) = history.receipt {
-                        chat.receipt = Some(receipt);
-                    }
-                    chat.history_emotes.extend(history.emotes);
-                    (history.messages, history.next)
-                });
-                let added = older
-                    .then(|| result.as_ref().ok().map(|(rows, _)| rows.len()))
-                    .flatten();
-                if chat.messages.complete(result, true) {
-                    if let Some(added) = added {
-                        if chat.messages.rows.logical_scroll_top().item_ix == 0 {
-                            chat.messages
-                                .rows
-                                .scroll_to(ListOffset { item_ix: added + 1, offset_in_item: px(0.) });
+        chat.messages.load(reset, |cursor| {
+            let older = cursor.is_some();
+            Self::fetch(
+                cx,
+                client,
+                move |client| api.message_history(client, id, cursor.as_ref()),
+                move |view, result, cx| {
+                    let Some(chat) = view.inbox.chat.as_mut() else {
+                        return;
+                    };
+                    let result = result.map(|mut history| {
+                        history.messages.retain(|message| {
+                            message.key.is_none_or(|key| !chat.deleted_messages.contains(&key))
+                        });
+                        if let Some(receipt) = history.receipt {
+                            chat.receipt = Some(receipt);
                         }
-                    } else {
-                        chat.messages.rows.scroll_to_end();
+                        chat.history_emotes.extend(history.emotes);
+                        (history.messages, history.next)
+                    });
+                    let added = older
+                        .then(|| result.as_ref().ok().map(|(rows, _)| rows.len()))
+                        .flatten();
+                    if chat.messages.complete(result, true) {
+                        if let Some(added) = added {
+                            if chat.messages.rows.logical_scroll_top().item_ix == 0 {
+                                chat.messages.rows.scroll_to(ListOffset {
+                                    item_ix: added + 1,
+                                    offset_in_item: px(0.),
+                                });
+                            }
+                        } else {
+                            chat.messages.rows.scroll_to_end();
+                        }
                     }
-                }
-                cx.notify();
-            },
-        ));
+                    cx.notify();
+                },
+            )
+        });
         cx.notify();
     }
 
@@ -491,7 +476,8 @@ impl MessagesView {
                     return;
                 }
                 if result.is_ok() {
-                    if view.inbox.group == group && view.inbox.request.take().is_some() {
+                    if view.inbox.group == group && view.inbox.entries.loading() {
+                        view.inbox.entries.status = super::Read::Idle;
                         view.load_inbox(false, cx);
                     }
                     view.refresh_unread(cx);
@@ -932,7 +918,7 @@ mod tests {
         assert_eq!(rows.items[top.item_ix - 1], 27);
         assert_eq!(top.offset_in_item, px(7.));
         assert_eq!(rows.rows.item_count(), 41);
-        rows.begin(true);
+        rows.load(true, |_| Task::ready(()));
         assert_eq!(rows.rows.item_count(), 1);
         rows.rows.scroll_to(Default::default());
         rows.complete(Ok(((0..10).collect(), Some(10))), false);
@@ -960,14 +946,17 @@ mod tests {
         inbox.remove_conversation(removed, clicked);
         assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
 
-        assert!(matches!(
-            inbox.entries.begin(false),
-            Some(InboxCursor { position: InboxPosition::Web(90), .. })
-        ));
+        inbox.entries.load(false, |cursor| {
+            assert!(matches!(cursor, Some(InboxCursor { position: InboxPosition::Web(90), .. })));
+            Task::ready(())
+        });
         inbox.complete_page(Ok(page(&[(removed, 99)])), false);
         assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
 
-        assert!(inbox.entries.begin(true).is_none());
+        inbox.entries.load(true, |cursor| {
+            assert!(cursor.is_none());
+            Task::ready(())
+        });
         inbox.complete_page(Ok(page(&[(removed, 100), (unrelated, 90)])), true);
         assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
 
@@ -981,7 +970,7 @@ mod tests {
         let mut inbox = InboxState::default();
         inbox.complete_page(Ok(page(&[(id, 100)])), true);
         let clicked = inbox.conversation_timestamp(id);
-        inbox.entries.begin(true);
+        inbox.entries.load(true, |_| Task::ready(()));
         inbox.complete_page(Ok(page(&[(id, 101)])), true);
 
         inbox.remove_conversation(id, clicked);

@@ -15,6 +15,8 @@ pub(crate) struct SnapshotRevision(u64);
 pub(crate) enum PageSnapshot {
     Detail(Box<DetailSnapshot>),
     Live(Box<LiveSnapshot>),
+    #[cfg(test)]
+    Fixture(usize),
 }
 
 impl PageSnapshot {
@@ -22,40 +24,48 @@ impl PageSnapshot {
         match self {
             Self::Detail(snapshot) => snapshot.estimated_bytes(),
             Self::Live(snapshot) => snapshot.estimated_bytes(),
+            #[cfg(test)]
+            Self::Fixture(bytes) => *bytes,
         }
     }
 }
 
-struct Cached<K, V> {
-    key: K,
-    value: V,
+struct Cached {
+    key: VisitKey,
+    value: Rc<PageSnapshot>,
     bytes: usize,
     revision: SnapshotRevision,
 }
 
-struct Lru<K, V> {
-    pages: VecDeque<Cached<K, V>>,
+#[derive(Default)]
+pub(crate) struct PageSnapshotCache {
+    pages: VecDeque<Cached>,
     next: u64,
 }
 
-impl<K: Eq, V> Lru<K, V> {
-    fn insert(&mut self, key: K, value: V, bytes: usize) -> Option<SnapshotRevision> {
+impl Global for PageSnapshotCache {}
+
+impl PageSnapshotCache {
+    fn insert(&mut self, key: VisitKey, snapshot: PageSnapshot) -> Option<SnapshotRevision> {
+        let bytes = snapshot.estimated_bytes();
         self.pages.retain(|page| page.key != key);
         if bytes > MAX_BYTES {
             return None;
         }
         let revision = SnapshotRevision(self.next);
         self.next = self.next.wrapping_add(1);
-        self.pages.push_back(Cached { key, value, bytes, revision });
+        self.pages
+            .push_back(Cached { key, value: Rc::new(snapshot), bytes, revision });
         self.trim();
         Some(revision)
     }
 
-    fn touch(&mut self, key: &K) -> Option<&V> {
-        let index = self.pages.iter().position(|page| &page.key == key)?;
+    fn touch(&mut self, key: VisitKey) -> Option<Rc<PageSnapshot>> {
+        let index = self.pages.iter().position(|page| page.key == key)?;
         let page = self.pages.remove(index)?;
+        let value = page.value.clone();
         self.pages.push_back(page);
-        self.pages.back().map(|page| &page.value)
+        Some(value)
     }
 
     fn trim(&mut self) {
@@ -67,23 +77,11 @@ impl<K: Eq, V> Lru<K, V> {
             bytes -= page.bytes;
         }
     }
-}
 
-pub(crate) struct PageSnapshotCache(Lru<VisitKey, Rc<PageSnapshot>>);
-
-impl Default for PageSnapshotCache {
-    fn default() -> Self {
-        Self(Lru { pages: VecDeque::new(), next: 0 })
-    }
-}
-
-impl Global for PageSnapshotCache {}
-
-impl PageSnapshotCache {
     #[cfg(feature = "memory-soak")]
     pub(crate) fn usage(cx: &App) -> (usize, usize) {
         cx.try_global::<Self>().map_or((0, 0), |cache| {
-            (cache.0.pages.len(), cache.0.pages.iter().map(|page| page.bytes).sum())
+            (cache.pages.len(), cache.pages.iter().map(|page| page.bytes).sum())
         })
     }
 
@@ -95,12 +93,11 @@ impl PageSnapshotCache {
         if ui_core::services::CachePolicy::constrained(cx) {
             return None;
         }
-        let bytes = snapshot.estimated_bytes();
-        cx.default_global::<Self>().0.insert(key, Rc::new(snapshot), bytes)
+        cx.default_global::<Self>().insert(key, snapshot)
     }
 
     pub(crate) fn get(key: VisitKey, cx: &mut App) -> Option<Rc<PageSnapshot>> {
-        Self::get_mut(cx)?.0.touch(&key).cloned()
+        Self::get_mut(cx)?.touch(key)
     }
 
     pub(crate) fn attach_poster(
@@ -113,7 +110,6 @@ impl PageSnapshotCache {
             return;
         };
         let Some(entry) = cache
-            .0
             .pages
             .iter_mut()
             .find(|page| page.key == key && page.revision == revision)
@@ -123,7 +119,7 @@ impl PageSnapshotCache {
         if let Some(PageSnapshot::Detail(snapshot)) = Rc::get_mut(&mut entry.value) {
             snapshot.set_poster(jpeg);
             entry.bytes = snapshot.estimated_bytes();
-            cache.0.trim();
+            cache.trim();
         }
     }
 
@@ -133,14 +129,13 @@ impl PageSnapshotCache {
         };
         let mut retain = retain;
         cache
-            .0
             .pages
             .retain(|page| page.key.window != window || retain(page.key.id));
     }
 
     pub(crate) fn clear(cx: &mut App) {
         if let Some(cache) = Self::get_mut(cx) {
-            cache.0.pages.clear();
+            cache.pages.clear();
         }
     }
 
@@ -153,29 +148,33 @@ impl PageSnapshotCache {
 mod tests {
     use super::*;
 
+    fn key(id: usize) -> VisitKey {
+        VisitKey { window: WindowId::from(1), id: id as u64 }
+    }
+
     #[test]
     fn touching_a_recent_visit_keeps_it_through_count_eviction() {
-        let mut cache = Lru { pages: VecDeque::new(), next: 0 };
-        for key in 0..MAX_PAGES {
-            cache.insert(key, key, 1);
+        let mut cache = PageSnapshotCache::default();
+        for id in 0..MAX_PAGES {
+            cache.insert(key(id), PageSnapshot::Fixture(1));
         }
-        assert_eq!(cache.touch(&0), Some(&0));
-        cache.insert(MAX_PAGES, MAX_PAGES, 1);
-        assert_eq!(cache.touch(&1), None);
-        assert_eq!(cache.touch(&0), Some(&0));
+        assert!(cache.touch(key(0)).is_some());
+        cache.insert(key(MAX_PAGES), PageSnapshot::Fixture(1));
+        assert!(cache.touch(key(1)).is_none());
+        assert!(cache.touch(key(0)).is_some());
         assert_eq!(cache.pages.len(), MAX_PAGES);
     }
 
     #[test]
     fn the_budget_counts_payloads_and_updates_have_distinct_revisions() {
-        let mut cache = Lru { pages: VecDeque::new(), next: 0 };
-        let old = cache.insert(0, "old", MAX_BYTES / 2);
-        cache.insert(1, "other", MAX_BYTES / 2);
-        let new = cache.insert(0, "new", MAX_BYTES / 2 + 1);
+        let mut cache = PageSnapshotCache::default();
+        let old = cache.insert(key(0), PageSnapshot::Fixture(MAX_BYTES / 2));
+        cache.insert(key(1), PageSnapshot::Fixture(MAX_BYTES / 2));
+        let new = cache.insert(key(0), PageSnapshot::Fixture(MAX_BYTES / 2 + 1));
         assert_ne!(old.map(|r| r.0), new.map(|r| r.0));
-        assert_eq!(cache.touch(&1), None);
-        assert_eq!(cache.touch(&0), Some(&"new"));
-        assert!(cache.insert(2, "oversized", MAX_BYTES + 1).is_none());
-        assert_eq!(cache.touch(&0), Some(&"new"));
+        assert!(cache.touch(key(1)).is_none());
+        assert_eq!(cache.touch(key(0)).unwrap().estimated_bytes(), MAX_BYTES / 2 + 1);
+        assert!(cache.insert(key(2), PageSnapshot::Fixture(MAX_BYTES + 1)).is_none());
+        assert!(cache.touch(key(0)).is_some());
     }
 }

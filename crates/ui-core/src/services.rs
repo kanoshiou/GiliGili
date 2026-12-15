@@ -198,15 +198,7 @@ impl LocalHistory {
             .then(|| cx.global::<LocalHistory>().store().ok())
             .flatten();
         let identity = store.map_or(Identity::Guest, |_| Self::playback_identity(&application(cx)));
-        move |bvid| {
-            let store = store?;
-            match identity {
-                Identity::Saved(uid) => store.resume_for_account(uid, bvid),
-                Identity::Guest => store.resume_with_recency(bvid),
-            }
-            .ok()
-            .flatten()
-        }
+        move |bvid| store?.resume(identity, bvid).ok().flatten()
     }
 
     pub fn update_player_options(

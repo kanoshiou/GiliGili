@@ -243,6 +243,8 @@ impl SettingsView {
             || self.cdn_settings.summary(),
             cx,
         );
+        #[cfg(not(target_os = "macos"))]
+        let titlebar_available = platform::desktop::system_titlebar_available(cx);
         let options = [
             row(
                 Card::Privacy,
@@ -408,14 +410,21 @@ impl SettingsView {
             row(
                 Card::WindowAndSystem,
                 "系统标题栏",
-                "",
+                if !titlebar_available {
+                    "当前桌面环境需要使用应用内标题栏"
+                } else if cfg!(target_os = "linux") {
+                    "修改后重启生效"
+                } else {
+                    ""
+                },
                 self.settings_toggle(
                     "system-titlebar",
                     "系统标题栏",
-                    settings.window.system_titlebar,
+                    titlebar_available && settings.window.system_titlebar,
                     |settings| &mut settings.window.system_titlebar,
                     cx,
                 )
+                .disabled(!titlebar_available)
                 .into_any_element(),
             ),
             #[cfg(windows)]

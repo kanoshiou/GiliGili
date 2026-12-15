@@ -267,10 +267,6 @@ pub fn sidebar_icon(name: IconName) -> Icon {
     Icon::default().path(format!("{SIDEBAR_PREFIX}{}", name.path()))
 }
 
-pub fn sidebar_icon_asset(name: &str) -> Icon {
-    Icon::default().path(format!("{SIDEBAR_PREFIX}icons/{name}.svg"))
-}
-
 fn icon(name: &str) -> Option<&'static [u8]> {
     let name = name.strip_suffix(".svg")?;
     let index = ICONS.binary_search_by_key(&name, |(name, _)| *name).ok()?;

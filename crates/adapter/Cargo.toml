@@ -16,7 +16,6 @@ app-core.workspace = true
 async-channel.workspace = true
 base64.workspace = true
 chrono.workspace = true
-crc32fast.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
 futures-util.workspace = true

@@ -12,7 +12,7 @@ use std::{
 use app_ui::soak::{self, Sample};
 use media_mpv::MpvBackend;
 use serde_json::{Value, json};
-use storage::{backup, cache::PersistentCache, offline};
+use storage::{backup, cache::Cache, offline};
 
 const WORKER: &str = "GILIGILI_SOAK_WORKER";
 const MIB: u64 = 1024 * 1024;
@@ -122,7 +122,7 @@ fn worker(file: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         MpvBackend::default(),
         env::current_dir()?,
         |prefs| {
-            let cache = PersistentCache::open_or_memory(prefs.cache_max_bytes);
+            let cache = Cache::open_or_memory(prefs.cache_max_bytes);
             Ok(app_core::Application::new(
                 adapter::memory_soak(prefs, cache)?,
                 storage::Repositories,
