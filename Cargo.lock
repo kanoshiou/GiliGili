@@ -2400,7 +2400,6 @@ dependencies = [
  "embed-resource",
  "image",
  "libc",
- "media-core",
  "media-mpv",
  "memory-allocator",
  "platform",
@@ -8710,7 +8709,6 @@ dependencies = [
  "http",
  "ui-account",
  "ui-core",
- "ui-dynamics",
  "ui-kit",
 ]
 

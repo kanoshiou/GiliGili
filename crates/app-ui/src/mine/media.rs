@@ -10,15 +10,13 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use ui_library::{
-    library_view::{LibraryList, LibraryView},
-    space_view::SpaceSubpage,
-};
+use ui_library::library_view::{LibraryList, LibraryView};
 use super::AccountPage;
 use crate::{
     MainView, PageContent, PageState, downloads,
     navigation::{MineTab, Page, Subpage},
     offline_view::OfflinePreview,
+    space_view::SpaceSubpage,
     ui::{self, Palette},
 };
 

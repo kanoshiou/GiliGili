@@ -2,13 +2,12 @@ use chrono::{DateTime, Local, Utc};
 
 pub mod favorites_view;
 pub mod library_view;
-pub mod space_view;
-mod space_account_view;
+pub mod space_account_view;
 pub mod relations_view;
 pub mod pgc_reviews;
 pub mod user_card;
 
-fn relative_date(date: DateTime<Utc>, now: DateTime<Utc>) -> String {
+pub fn relative_date(date: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let age = now.signed_duration_since(date);
     if age.num_seconds() < 0 || age.num_weeks() >= 4 {
         date.with_timezone(&Local).format("%Y-%m-%d").to_string()

@@ -128,7 +128,7 @@ impl RelationsView {
             .child(message.to_owned())
     }
 
-    pub(crate) fn profile_metrics(
+    pub fn profile_metrics(
         &self,
         entity: &Entity<Self>,
         window: &Window,
@@ -150,7 +150,7 @@ impl RelationsView {
         })
     }
 
-    pub(crate) fn profile_controls(&self, entity: &Entity<Self>, window: &Window) -> Option<Div> {
+    pub fn profile_controls(&self, entity: &Entity<Self>, window: &Window) -> Option<Div> {
         self.viewer.filter(|_| !self.is_own())?;
         use RelationshipChange::{Follow, Unfollow};
         let follow = match &self.status {
@@ -195,7 +195,7 @@ impl RelationsView {
         )
     }
 
-    pub(crate) fn profile_menu(
+    pub fn profile_menu(
         &self,
         mut menu: PopupMenu,
         entity: &Entity<Self>,

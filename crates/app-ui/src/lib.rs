@@ -12,6 +12,7 @@ mod navigation;
 mod offline_view;
 mod pgc_browse;
 mod playback;
+mod space_view;
 mod startup;
 #[cfg(feature = "memory-soak")]
 pub mod soak;
@@ -96,7 +97,7 @@ use ui_core::{
 };
 pub use ui_core::playback::ListPlayback;
 use ui_dynamics as dynamics_view;
-use ui_library::{favorites_view, library_view, pgc_reviews, relations_view, space_view};
+use ui_library::{favorites_view, library_view, pgc_reviews, relations_view};
 use ui_messages as messages_view;
 use ui_search as search_view;
 use ui_settings::{SettingsPersistence, SettingsView, SettingsVisit};
@@ -1034,9 +1035,6 @@ impl MainView {
             }
             match event {
                 SpaceEvent::Dynamic(event) => view.handle_dynamic(event, window, cx),
-                SpaceEvent::SignIn => {
-                    view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
-                }
                 SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                 SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
                 SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),

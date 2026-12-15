@@ -32,7 +32,7 @@ use ui_core::snapshot::{Load, LoadMode, Read};
 use ui_core::accounts::AccountChanges;
 use ui_core::{playback::ListPlayback, preferences::Settings, services::CurrentSettings};
 use ui_kit::ui::{Palette, grid::CardGrid, page::PAGE_INSET as INSET};
-use crate::{
+use ui_library::{
     favorites_view::{DetailOrigin, Location},
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     space_account_view::{Section as AccountSection, SpaceAccountEvent, SpaceAccountView},
@@ -43,7 +43,6 @@ const SPACE_CONTENT_WIDTH: f32 = 760.;
 pub enum SpaceEvent {
     Dynamic(DynamicsEvent),
     SelectSubpage(SpaceSubpage),
-    SignIn,
     Profile(NonZeroU64),
     Content(LinkTarget),
     Playlist(ListPlayback),

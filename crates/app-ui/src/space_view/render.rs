@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use ui_core::snapshot::{Load, Read};
-use crate::relations_view::OwnRelationsTab;
+use ui_library::relations_view::OwnRelationsTab;
 use ui_core::actions::ShareMessage;
 use ui_kit::{
     gallery::{VideoCardMenu, VideoCreator},
@@ -1286,7 +1286,7 @@ impl SpaceView {
                         .child(ui::abbreviated_count(views))
                 }))
                 .when(views.is_some() && published_at.is_some(), |row| row.child("·"))
-                .children(published_at.map(|date| crate::relative_date(date, now))),
+                .children(published_at.map(|date| ui_library::relative_date(date, now))),
         )
     }
 

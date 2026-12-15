@@ -2,7 +2,6 @@ use std::{
     collections::HashSet,
     env, fs,
     io::{self, Write},
-    num::NonZeroU64,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc,
@@ -11,10 +10,6 @@ use std::{
 };
 
 use app_ui::soak::{self, Sample};
-use media_core::{
-    playback::{Backend, Options, Player, SubtitleFile, Updates},
-    source::Source,
-};
 use media_mpv::MpvBackend;
 use serde_json::{Value, json};
 use storage::{backup, cache::PersistentCache, offline};
@@ -111,59 +106,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     check(&file)
 }
 
-struct Clips(MpvBackend, PathBuf);
-
-impl Clips {
-    fn local(&self, media: Source) -> io::Result<Source> {
-        let Source::Online(media) = media else {
-            return Err(io::Error::other("未收到测试视频流"));
-        };
-        let cid = media
-            .candidates
-            .first()
-            .and_then(|item| item.url.strip_prefix("https://media.invalid/"))
-            .and_then(|path| path.strip_suffix(".mp4"))
-            .and_then(|id| id.parse::<NonZeroU64>().ok())
-            .ok_or_else(|| io::Error::other("测试媒体地址无效"))?;
-        let path = self.1.join(format!("{cid}.mp4"));
-        Ok(Source::File(path))
-    }
-}
-
-impl Backend for Clips {
-    fn warm_up(&self) -> io::Result<()> {
-        self.0.warm_up()
-    }
-
-    fn start(
-        &self,
-        media: Source,
-        title: String,
-        options: Options,
-        agent: &'static str,
-    ) -> io::Result<(Box<dyn Player>, Updates)> {
-        self.0.start(self.local(media)?, title, options, agent)
-    }
-
-    fn start_preview(
-        &self,
-        media: Source,
-        title: String,
-        options: Options,
-        agent: &'static str,
-    ) -> io::Result<(Box<dyn Player>, Updates)> {
-        self.0.start_preview(self.local(media)?, title, options, agent)
-    }
-
-    fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
-        self.0.prepare_vtt(text)
-    }
-
-    fn wait_for_stopped_players(&self) {
-        self.0.wait_for_stopped_players();
-    }
-}
-
 fn worker(file: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     memory_allocator::initialize_linux();
@@ -177,7 +119,8 @@ fn worker(file: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     });
     soak::run(
         backup::LocalFiles,
-        Clips(MpvBackend::default(), env::current_dir()?),
+        MpvBackend::default(),
+        env::current_dir()?,
         |prefs| {
             let cache = PersistentCache::open_or_memory(prefs.cache_max_bytes);
             Ok(app_core::Application::new(
@@ -262,7 +205,7 @@ fn record(rx: mpsc::Receiver<Sample>, mut output: fs::File) -> io::Result<()> {
             .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
             .filter(|name| name.trim() == "giligili-player")
             .count();
-        let mut row = json!({
+        let row = json!({
             "ms": start.elapsed().as_millis(), "phase": sample.phase, "completed": sample.completed,
             "checkpoint": checkpoint, "rss": rss, "peak_rss": field("VmHWM:")? * 1024,
             "anonymous": field("RssAnon:")? * 1024, "swap": field("VmSwap:")? * 1024, "drm_resident": drm_bytes(),
@@ -272,11 +215,13 @@ fn record(rx: mpsc::Receiver<Sample>, mut output: fs::File) -> io::Result<()> {
             "alive_views": sample.alive_views, "subscription_groups": sample.subscription_groups,
         });
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        {
+        let row = {
+            let mut row = row;
             let heap = unsafe { libc::mallinfo2() };
             row["heap_used"] = json!(heap.uordblks + heap.hblkhd);
             row["heap_free"] = json!(heap.fordblks);
-        }
+            row
+        };
         writeln!(output, "{row}")?;
         if checkpoint && (sample.phase == "covers" || sample.completed.is_multiple_of(10)) {
             println!(

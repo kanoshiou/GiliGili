@@ -40,7 +40,7 @@ pub enum BalanceKind {
 }
 
 impl Section {
-    pub(super) fn menu_sections(self) -> [Self; 3] {
+    pub fn menu_sections(self) -> [Self; 3] {
         let balance = match self {
             Self::Balance(kind) => kind,
             _ => BalanceKind::Coins,
@@ -48,7 +48,7 @@ impl Section {
         [Self::Privacy, Self::Security, Self::Balance(balance)]
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Profile => "账号资料",
             Self::Privacy => "空间隐私",

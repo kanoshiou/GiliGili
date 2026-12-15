@@ -1,13 +1,17 @@
 use std::{
     io,
     num::NonZeroU64,
+    path::PathBuf,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
 
 use app_core::{Application, NetworkPrefs, backup::LocalData, dynamics::Person};
 use gpui_kit::{App, AsyncWindowContext, Context, Result, WeakEntity, Window, point, px};
-use media_core::playback::Backend;
+use media_core::{
+    playback::{Backend, Options, Player, SubtitleFile, Updates},
+    source::Source,
+};
 
 use crate::{
     CommentSource, Destination, DynamicsScreen, MainView, Page, PageContent, Route, Settings,
@@ -269,13 +273,67 @@ async fn drawn(cx: &mut AsyncWindowContext) -> Result<()> {
     Ok(())
 }
 
+struct Clips<B>(B, PathBuf);
+
+impl<B> Clips<B> {
+    fn local(&self, media: Source) -> io::Result<Source> {
+        let Source::Online(media) = media else {
+            return Err(io::Error::other("未收到测试视频流"));
+        };
+        let cid = media
+            .candidates
+            .first()
+            .and_then(|item| item.url.strip_prefix("https://media.invalid/"))
+            .and_then(|path| path.strip_suffix(".mp4"))
+            .and_then(|id| id.parse::<NonZeroU64>().ok())
+            .ok_or_else(|| io::Error::other("测试媒体地址无效"))?;
+        let path = self.1.join(format!("{cid}.mp4"));
+        Ok(Source::File(path))
+    }
+}
+
+impl<B: Backend> Backend for Clips<B> {
+    fn warm_up(&self) -> io::Result<()> {
+        self.0.warm_up()
+    }
+
+    fn start(
+        &self,
+        media: Source,
+        title: String,
+        options: Options,
+        agent: &'static str,
+    ) -> io::Result<(Box<dyn Player>, Updates)> {
+        self.0.start(self.local(media)?, title, options, agent)
+    }
+
+    fn start_preview(
+        &self,
+        media: Source,
+        title: String,
+        options: Options,
+        agent: &'static str,
+    ) -> io::Result<(Box<dyn Player>, Updates)> {
+        self.0.start_preview(self.local(media)?, title, options, agent)
+    }
+
+    fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
+        self.0.prepare_vtt(text)
+    }
+
+    fn wait_for_stopped_players(&self) {
+        self.0.wait_for_stopped_players();
+    }
+}
+
 pub fn run(
     local: impl LocalData<Settings> + 'static,
     backend: impl Backend + 'static,
+    clips: PathBuf,
     connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
     report: impl Fn(Sample) + 'static,
 ) {
-    crate::run_with(local, backend, connect, move |window, cx| {
+    crate::run_with(local, Clips(backend, clips), connect, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             let mut session = Session {
                 main,
