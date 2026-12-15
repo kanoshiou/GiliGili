@@ -510,10 +510,7 @@ pub struct InteractionPrefs {
 
 impl Default for InteractionPrefs {
     fn default() -> Self {
-        Self {
-            image_source: true,
-            check_visibility: false,
-        }
+        Self { image_source: true, check_visibility: false }
     }
 }
 
@@ -1272,7 +1269,8 @@ mod tests {
         let mut settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.auto_check_updates);
         settings.auto_check_updates = false;
-        let restored: Settings = serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        let restored: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
         assert!(!restored.auto_check_updates);
     }
 

@@ -136,8 +136,7 @@ impl ComposerView {
     pub fn new(
         mode: ComposeMode,
         api: Application,
-        session: Session,
-        cookie: HeaderValue,
+        super::Writer { session, cookie }: super::Writer,
         check_public: Option<bool>,
         chrome: ResolveComposerChrome,
         window: &mut Window,

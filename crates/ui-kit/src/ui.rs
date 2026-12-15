@@ -1024,7 +1024,7 @@ mod tests {
         let image = render_cover(raster::resize(DynamicImage::ImageRgba8(image), size, Fit::Center));
         let pixels = image.as_bytes(0).unwrap();
         assert_eq!(pixels.len(), 60 * 80 * 4);
-        assert!(pixels.chunks_exact(4).all(|bgra| bgra == [0, 0, 255, 255]));
+        assert!(pixels.as_chunks::<4>().0.iter().all(|&bgra| bgra == [0, 0, 255, 255]));
     }
 
     #[test]

@@ -403,11 +403,7 @@ impl History {
                 }
                 _ => None,
             })
-            .chain(
-                self.retained_pages
-                    .iter()
-                    .map(|(page, state)| (*page, state.as_ref())),
-            )
+            .chain(self.retained_pages.iter().map(|(page, state)| (*page, state.as_ref())))
     }
 
     pub fn route_at_offset(&self, direction: isize) -> Option<&Route> {

@@ -75,8 +75,9 @@ impl Viewport {
         let end = items.len();
         let added = |start| {
             items
-                .from_position(start)
-                .filter_map(|(position, row)| allows(row).then(|| VisibleRow::new(position, row)))
+                .iter_from(start)
+                .filter(|(_, row)| allows(row))
+                .map(|(position, row)| VisibleRow::new(position, row))
         };
         if let Some(start) = self.projected_end.replace(end) {
             if start != end {

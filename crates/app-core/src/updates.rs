@@ -31,7 +31,7 @@ pub struct Package {
 pub struct Release {
     pub version: Version,
     pub notes_url: Url,
-    pub package: Option<Package>,
+    pub package: Option<Box<Package>>,
 }
 
 pub enum Check {

@@ -682,6 +682,11 @@ impl gpui_kit::RenderOnce for Waiting {
     }
 }
 
+pub fn rate_label(rate: u16) -> String {
+    let rate = format!("{:.2}", f64::from(rate) / 100.);
+    format!("{}×", rate.trim_end_matches('0').trim_end_matches('.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,9 +711,4 @@ mod tests {
         );
         assert!(Waiting::video(&Phase::Ended, true, Some(&target)).0.is_none());
     }
-}
-
-pub fn rate_label(rate: u16) -> String {
-    let rate = format!("{:.2}", f64::from(rate) / 100.);
-    format!("{}×", rate.trim_end_matches('0').trim_end_matches('.'))
 }

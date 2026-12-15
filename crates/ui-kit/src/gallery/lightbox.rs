@@ -96,7 +96,7 @@ impl Photo {
         }
         let extent = self.pixels.size(0);
         let mut pixels = self.pixels.as_bytes(0)?.to_vec();
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         let image = image::RgbaImage::from_raw(extent.width.into(), extent.height.into(), pixels)?;

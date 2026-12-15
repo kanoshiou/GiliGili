@@ -273,26 +273,23 @@ impl FavoritesView {
             )
     }
 
-    fn card(
+    fn order_card(
         &self,
-        id: impl Into<ElementId>,
         title: &str,
         subtitle: &str,
         cover: Option<&String>,
-        event: Option<FavoritesEvent>,
-        creator: Option<VideoCreator>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let element = div()
-            .id(id)
+        div()
+            .id("favorite-order-card")
             .min_w_0()
             .flex_1()
             .flex()
             .items_center()
             .gap_3()
             .children(cover.map(|cover| self.media_row(cx).thumbnail(ui::video_cover(Some(cover)))))
-            .child(self.card_text(title, subtitle));
-        self.card_link(element, title, cover.map(String::as_str), event, creator, cx)
+            .child(self.card_text(title, subtitle))
+            .into_any_element()
     }
 
     fn card_link(
@@ -529,13 +526,10 @@ impl FavoritesView {
                     .iter()
                     .enumerate()
                     .map(|(index, folder)| {
-                        let card = self.card(
-                            "favorite-order-card",
+                        let card = self.order_card(
                             &folder.title,
                             &folder_summary(folder),
                             folder.cover.as_ref(),
-                            None,
-                            None,
                             cx,
                         );
                         self.order_row(order, index, card, cx)
@@ -548,15 +542,7 @@ impl FavoritesView {
                     .iter()
                     .enumerate()
                     .map(|(index, (_, item))| {
-                        let card = self.card(
-                            "favorite-order-card",
-                            &item.title,
-                            &item.subtitle,
-                            item.cover.as_ref(),
-                            None,
-                            None,
-                            cx,
-                        );
+                        let card = self.order_card(&item.title, &item.subtitle, item.cover.as_ref(), cx);
                         self.order_row(order, index, card, cx)
                     })
                     .collect(),

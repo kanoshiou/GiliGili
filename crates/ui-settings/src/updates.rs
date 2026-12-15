@@ -601,12 +601,12 @@ mod tests {
             let release = Release {
                 version: "1.2.3".parse().unwrap(),
                 notes_url: "https://example.com/release".parse().unwrap(),
-                package: Some(Package {
+                package: Some(Box::new(Package {
                     url: "https://example.com/package".parse().unwrap(),
                     mirror_url: None,
                     size: 5,
                     sha256: [0; 32],
-                }),
+                })),
             };
             let mut state = State::Transferring { release, transfer, _task: Task::ready(()) };
             assert!(Card::for_state(&state).cancel.is_some());

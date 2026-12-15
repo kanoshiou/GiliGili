@@ -147,7 +147,7 @@ impl LiveView {
                         .cleared_at
                         .is_none_or(|cleared_at| received_at >= cleared_at);
                     self.messages.push_chat(
-                        message,
+                        *message,
                         received_at,
                         overlay,
                         self.chat.shields(),

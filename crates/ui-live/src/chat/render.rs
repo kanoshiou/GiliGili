@@ -537,13 +537,12 @@ impl LiveView {
                                 )
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
-                                        if view.chat.session.report.is_none() {
-                                            if let Some(Selection::Report { reason, .. }) =
+                                        if view.chat.session.report.is_none()
+                                            && let Some(Selection::Report { reason, .. }) =
                                                 &mut view.chat.session.selected
-                                            {
-                                                *reason = Some(choice);
-                                                cx.notify();
-                                            }
+                                        {
+                                            *reason = Some(choice);
+                                            cx.notify();
                                         }
                                     },
                                 ))

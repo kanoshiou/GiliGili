@@ -163,7 +163,7 @@ pub fn horizontal_split_handle<V: 'static>(
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
 ) -> impl IntoElement + 'static {
-    split_handle(id, Axis::Horizontal, width, edge, palette, window, cx, update)
+    split_handle(id, (Axis::Horizontal, edge), width, palette, window, cx, update)
 }
 
 pub fn vertical_split_handle<V: 'static>(
@@ -174,14 +174,21 @@ pub fn vertical_split_handle<V: 'static>(
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
 ) -> impl IntoElement + 'static {
-    split_handle(id, Axis::Vertical, height, HandleEdge::Trailing, palette, window, cx, update)
+    split_handle(
+        id,
+        (Axis::Vertical, HandleEdge::Trailing),
+        height,
+        palette,
+        window,
+        cx,
+        update,
+    )
 }
 
 fn split_handle<V: 'static>(
     id: &'static str,
-    axis: Axis,
+    (axis, edge): (Axis, HandleEdge),
     extent: Pixels,
-    edge: HandleEdge,
     palette: Palette,
     window: &mut Window,
     cx: &mut Context<V>,

@@ -242,10 +242,8 @@ impl Chat {
         let shield_events =
             cx.subscribe_in(&shield_input, window, |view, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => view.add_shield(false, window, cx),
-                InputEvent::Change => {
-                    if view.chat.session.shield_input_error.take().is_some() {
-                        cx.notify();
-                    }
+                InputEvent::Change if view.chat.session.shield_input_error.take().is_some() => {
+                    cx.notify();
                 }
                 _ => {}
             });
@@ -515,13 +513,13 @@ impl LiveView {
     }
 
     fn mention(&mut self, message: &LiveDanmaku, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chat.session.send.is_none() {
-            if let Some(sender) = message.sender.clone() {
-                let reply = ReplyTo { uid: sender.uid, id: message.id.clone() };
-                self.chat.session.reply = Some((sender, reply));
-                self.chat.session.selected = None;
-                self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
-            }
+        if self.chat.session.send.is_none()
+            && let Some(sender) = message.sender.clone()
+        {
+            let reply = ReplyTo { uid: sender.uid, id: message.id.clone() };
+            self.chat.session.reply = Some((sender, reply));
+            self.chat.session.selected = None;
+            self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
     }

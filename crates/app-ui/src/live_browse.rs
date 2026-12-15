@@ -107,6 +107,14 @@ pub(crate) struct LiveBrowse {
     recommendations: BrowseIdentity,
 }
 
+#[derive(Clone, Copy)]
+struct LiveCardStyle {
+    show_status: bool,
+    layout: BrowseCardLayout,
+    scale: f32,
+    palette: Palette,
+}
+
 #[derive(Default)]
 struct RoomList {
     covers: RefCell<CoverReveal>,
@@ -713,7 +721,12 @@ impl MainView {
                     let index = list.rooms.iter().position(|room| room.room == preview.room)?;
                     Some((index / usize::from(grid.columns), preview.frame.entity_id()))
                 });
-                let show_status = list.rooms.iter().any(|card| !card.live);
+                let card_style = LiveCardStyle {
+                    show_status: list.rooms.iter().any(|card| !card.live),
+                    layout,
+                    scale,
+                    palette,
+                };
                 let visit = Rc::downgrade(page);
                 let view = cx.weak_entity();
                 body.child(
@@ -769,10 +782,7 @@ impl MainView {
                                                         cover, &page, scope, room, size, cx,
                                                     )
                                                 },
-                                                show_status,
-                                                layout,
-                                                scale,
-                                                palette,
+                                                card_style,
                                                 cx,
                                             )
                                             .track_focus(&keyboard.card_focus(&room.room, cx)),
@@ -816,10 +826,7 @@ impl MainView {
         card: &LiveRoomCard,
         cover: ui::reveal::CoverTile,
         hover: impl FnOnce(gpui_kit::Stateful<Div>) -> gpui_kit::Stateful<Div>,
-        show_status: bool,
-        layout: BrowseCardLayout,
-        scale: f32,
-        palette: Palette,
+        LiveCardStyle { show_status, layout, scale, palette }: LiveCardStyle,
         cx: &Context<Self>,
     ) -> Button {
         let visual = cover.visual;

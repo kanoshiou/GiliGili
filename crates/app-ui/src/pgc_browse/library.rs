@@ -326,6 +326,15 @@ impl Drop for FollowFetch {
     }
 }
 
+struct FollowUpdate {
+    kind: BrowseKind,
+    account: NonZeroU64,
+    id: NonZeroU64,
+    previous: FollowStatus,
+    next: FollowStatus,
+    persist_revision: u64,
+}
+
 enum FollowWrite {
     Undo { previous: FollowStatus, _timer: Task<()> },
     Saving { previous: FollowStatus },
@@ -598,19 +607,26 @@ impl MainView {
                 }
                 list.fetch = None;
                 list.notice = None;
-                let persist_revision = crate::application(cx).snapshots().revision();
+                let update = FollowUpdate {
+                    kind,
+                    account,
+                    id,
+                    previous,
+                    next,
+                    persist_revision: crate::application(cx).snapshots().revision(),
+                };
                 if next == FollowStatus::Unfollowed {
                     let timer = cx.spawn(async move |view, cx| {
                         cx.background_executor().timer(UNDO_WINDOW).await;
                         let _ = view.update(cx, |view, cx| {
-                            view.save_follow(kind, account, id, previous, next, persist_revision, cx);
+                            view.save_follow(update, cx);
                         });
                     });
                     Self::update_follow_status(list, id, next);
                     list.writes.insert(id, FollowWrite::Undo { previous, _timer: timer });
                     cx.notify();
                 } else {
-                    self.save_follow(kind, account, id, previous, next, persist_revision, cx);
+                    self.save_follow(update, cx);
                 }
             }
         }
@@ -626,16 +642,15 @@ impl MainView {
         }
     }
 
-    fn save_follow(
-        &mut self,
-        kind: BrowseKind,
-        account: NonZeroU64,
-        id: NonZeroU64,
-        previous: FollowStatus,
-        next: FollowStatus,
-        persist_revision: u64,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_follow(&mut self, update: FollowUpdate, cx: &mut Context<Self>) {
+        let FollowUpdate {
+            kind,
+            account,
+            id,
+            previous,
+            next,
+            persist_revision,
+        } = update;
         self.pgc_library
             .list_mut(kind)
             .writes

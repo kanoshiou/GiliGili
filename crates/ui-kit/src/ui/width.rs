@@ -23,6 +23,13 @@ const SNAP_DISTANCE: f32 = 16.;
 const DRAG_THRESHOLD: f32 = 3.;
 const RAIL_HOVER_DELAY: Duration = Duration::from_millis(120);
 
+#[derive(Clone, Copy)]
+pub struct WidthRails<'a> {
+    pub width: f32,
+    pub offset: f32,
+    pub scroll: Option<&'a ScrollHandle>,
+}
+
 pub trait WidthTarget: Copy + Eq + 'static {
     fn delayed(self) -> bool {
         true
@@ -258,9 +265,7 @@ pub trait WidthHost: Sized + 'static {
     fn width_overlay(
         &mut self,
         pane: WidthPane<Self::Target>,
-        width: f32,
-        offset: f32,
-        scroll: Option<&ScrollHandle>,
+        rails: WidthRails<'_>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -271,12 +276,9 @@ pub trait WidthHost: Sized + 'static {
             .inset_0()
             .child(Self::resize_events(pane, dragging, cx));
         for side in [Side::Left, Side::Right] {
-            let rail = side.position(div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)), offset);
             overlay = overlay.child(self.width_rail(
-                rail,
                 Rail { target: pane.target, side },
-                width,
-                scroll,
+                rails,
                 palette,
                 window,
                 cx,
@@ -320,10 +322,8 @@ pub trait WidthHost: Sized + 'static {
 
     fn width_rail(
         &mut self,
-        rail: Div,
         key: Rail<Self::Target>,
-        width: f32,
-        scroll: Option<&ScrollHandle>,
+        WidthRails { width, offset, scroll }: WidthRails<'_>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -331,7 +331,9 @@ pub trait WidthHost: Sized + 'static {
         let Rail { target, side } = key;
         let state = self.resize_state().rail_state(target, side);
         let id = side.id(target.delayed());
-        let mut rail = rail.id(id);
+        let mut rail = side
+            .position(div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)), offset)
+            .id(id);
         let opacity = if target.delayed() {
             let duration = if state == ResizeHandleState::Hovered {
                 super::motion::HOVER

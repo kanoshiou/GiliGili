@@ -105,7 +105,11 @@ pub struct SentComment {
     pub created_at: u64,
 }
 
-pub fn sent_comment_anchors(links: &[String], subject: Subject, content_url: &Url) -> Vec<CommentAnchor> {
+pub fn sent_comment_anchors(
+    links: &[String],
+    subject: Subject,
+    content_url: &Url,
+) -> Vec<CommentAnchor> {
     let source = Source::from_url(content_url);
     let video = VideoLink::parse(content_url.as_str()).map(|link| link.id);
     let canonical_bvid = Bvid::from_aid(subject.oid).map(VideoId::Bv);

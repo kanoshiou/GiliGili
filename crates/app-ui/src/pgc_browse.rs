@@ -1670,10 +1670,10 @@ impl MainView {
                             let control_size = px(26. * scale);
                             let control_border = white().opacity(0.5);
                             let control_colors = ButtonCustomVariant::new(cx)
-                                .color(control_border.into())
-                                .foreground(white().into())
-                                .hover(black().opacity(0.88).into())
-                                .active(black().opacity(0.94).into());
+                                .color(control_border)
+                                .foreground(white())
+                                .hover(black().opacity(0.88))
+                                .active(black().opacity(0.94));
                             let hover_button = |id, icon, label| {
                                 ui::page::icon_button(id, icon, label)
                                     .custom(control_colors)

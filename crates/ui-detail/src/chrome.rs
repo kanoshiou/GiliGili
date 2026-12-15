@@ -214,7 +214,7 @@ impl Render for ControlStrip {
         self.owner
             .update(cx, |detail, cx| {
                 let active = match &detail.playback {
-                    Playback::Active { status, .. } => Some(status),
+                    Playback::Active { status, .. } => Some(status.as_ref()),
                     _ => None,
                 };
                 detail.controls(active, self, window, cx)

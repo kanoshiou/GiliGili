@@ -1254,7 +1254,12 @@ mod tests {
         let space = [Keystroke::parse(PLAYBACK_SPACE).unwrap()];
         let popover = KeyContext::parse("Popover").unwrap();
         let player = KeyContext::parse("Global PlayerPage").unwrap();
-        assert!(!bindings.bindings_for_input(&space, &[popover.clone()]).0.is_empty());
+        assert!(
+            !bindings
+                .bindings_for_input(&space, std::slice::from_ref(&popover))
+                .0
+                .is_empty()
+        );
         assert!(bindings.bindings_for_input(&space, &[player, popover]).0.is_empty());
     }
 

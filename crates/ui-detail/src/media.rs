@@ -51,7 +51,7 @@ use super::{DetailView, Load, Playback, Progress, chrome::ControlPanel};
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
-    Online(StreamCatalog, StreamPrefs),
+    Online(Box<StreamCatalog>, StreamPrefs),
 }
 
 #[derive(Default)]
@@ -127,6 +127,7 @@ impl MediaState {
         match playback {
             ResolvedPlayback::Local(local) => Source::Local(*local),
             ResolvedPlayback::Online(catalog, profile) => {
+                let catalog = *catalog;
                 let automatic = self
                     .streams
                     .as_ref()

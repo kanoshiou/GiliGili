@@ -1175,7 +1175,7 @@ mod tests {
             feed.active.listing.viewport.state.scroll_to(offset);
         }
 
-        let mut body = Body::Feed(feed);
+        let mut body = Body::Feed(Box::new(feed));
         let id = post(10).id;
         body.update_post(id, |post| {
             let stats = post.stats_mut();

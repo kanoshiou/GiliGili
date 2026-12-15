@@ -114,7 +114,9 @@ impl MainView {
         match self.history.current() {
             Route::List(Page::Home(_) | Page::Section(Destination::Live), _) => true,
             Route::List(_, page) => match &page.content {
-                PageContent::Search { .. } | PageContent::Messages { .. } | PageContent::Media(_) => true,
+                PageContent::Search { .. } | PageContent::Messages { .. } | PageContent::Media(_) => {
+                    true
+                }
                 PageContent::Library { view, .. } => view.read(cx).can_refresh(),
                 PageContent::Favorites { view, .. } => view.read(cx).can_refresh(),
                 PageContent::MineAccount(account) => {
@@ -149,7 +151,9 @@ impl MainView {
                 PageContent::Messages { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Library { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Favorites { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
-                PageContent::MineAccount(_) | PageContent::Media(_) => self.reload_mine_account(window, cx),
+                PageContent::MineAccount(_) | PageContent::Media(_) => {
+                    self.reload_mine_account(window, cx)
+                }
                 _ => cx.propagate(),
             },
             Route::Favorites { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),

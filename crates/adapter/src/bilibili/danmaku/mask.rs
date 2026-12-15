@@ -126,7 +126,7 @@ fn render_coverage(svg: &[u8], options: &usvg::Options<'_>, pixmap: &mut Pixmap)
     );
 
     let mut rows = [0; HEIGHT];
-    for (row, pixels) in rows.iter_mut().zip(pixmap.pixels().chunks_exact(WIDTH)) {
+    for (row, pixels) in rows.iter_mut().zip(pixmap.pixels().as_chunks::<WIDTH>().0) {
         for (x, pixel) in pixels.iter().enumerate() {
             if pixel.alpha() < 128 {
                 *row |= 1 << x;

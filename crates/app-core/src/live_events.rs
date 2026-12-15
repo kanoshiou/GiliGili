@@ -10,7 +10,7 @@ pub type Events = Result<LiveEvent, RequestError>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveEvent {
-    Danmaku(LiveDanmaku),
+    Danmaku(Box<LiveDanmaku>),
     SuperChat(SuperChat),
 }
 

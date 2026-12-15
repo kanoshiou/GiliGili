@@ -152,7 +152,7 @@ impl Change {
         )
     }
 
-    fn from_account(&self, mid: NonZeroU64) -> bool {
+    fn matches_account(&self, mid: NonZeroU64) -> bool {
         match self {
             Self::Folders { mid: expected, .. } => *expected == mid,
             _ => true,
@@ -488,7 +488,7 @@ impl DetailView {
             Err(error) => return self.show_change_error(feedback_target, error, window, cx),
         };
         let mid = identity.mid();
-        if !change.from_account(mid) {
+        if !change.matches_account(mid) {
             self.dismiss_video_panel(window, cx);
             return self.show_video_error("主账号已切换，请重新选择。", cx);
         }
@@ -888,7 +888,7 @@ mod tests {
             }),
             ..ActionState::default()
         };
-        assert_eq!(actions.owner_follow_pending(), false, "点赞请求不应禁用关注");
+        assert!(!actions.owner_follow_pending(), "点赞请求不应禁用关注");
     }
 
     #[test]

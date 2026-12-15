@@ -372,8 +372,8 @@ enum Playback {
     Resolving(Start),
     Active {
         player: Box<dyn Player>,
-        media_track: media_session::Track,
-        status: Status,
+        media_track: Box<media_session::Track>,
+        status: Box<Status>,
         progress: Progress,
         checkpoint: Checkpoint,
         initial: media_core::playback::Start,
@@ -436,7 +436,7 @@ fn detail_preview(
 }
 
 enum DetailMetadata {
-    Video(VideoDetail, Option<PrefetchedCatalog>),
+    Video(Box<VideoDetail>, Option<PrefetchedCatalog>),
     Season(app_core::pgc::Season),
 }
 
@@ -911,7 +911,7 @@ impl DetailView {
                 && catalog.request.account == account
                 && detail.matches_id(&id)
             {
-                return Ok(DetailMetadata::Video(detail, Some(catalog)));
+                return Ok(DetailMetadata::Video(Box::new(detail), Some(catalog)));
             }
             let prefetched = hint.map(|(bvid, cid)| {
                 PrefetchedCatalog::spawn(
@@ -958,7 +958,10 @@ impl DetailView {
                         .season(SeasonLink::Episode(episode), account.cookie.as_ref())
                 })
                 .transpose()?;
-            Ok(season.map_or(DetailMetadata::Video(detail, prefetched), DetailMetadata::Season))
+            Ok(match season {
+                Some(season) => DetailMetadata::Season(season),
+                None => DetailMetadata::Video(Box::new(detail), prefetched),
+            })
         });
         self.metadata_request = Some(cx.spawn(async move |view, cx| {
             let detail = metadata.await;
@@ -981,7 +984,7 @@ impl DetailView {
                             }
                         }
                         Ok(DetailMetadata::Video(detail, prefetched)) => {
-                            let video = ReadyVideo::new(detail, &link, view.restart_is_private(), cx);
+                            let video = ReadyVideo::new(*detail, &link, view.restart_is_private(), cx);
                             if view.play_on_load
                                 && !video.detail.interactive
                                 && let Ok(start) = video.start
@@ -1290,7 +1293,7 @@ impl DetailView {
                     })
                     .await?;
                     Ok((
-                        ResolvedPlayback::Online(catalog, profile),
+                        ResolvedPlayback::Online(Box::new(catalog), profile),
                         request.bvid,
                         request.cid,
                         last_part,
@@ -1534,8 +1537,8 @@ impl DetailView {
                 let track_id = media_track.id();
                 Playback::Active {
                     player,
-                    media_track,
-                    status: Status::default(),
+                    media_track: Box::new(media_track),
+                    status: Box::default(),
                     progress: Progress::Following,
                     checkpoint,
                     initial: start,
@@ -2005,7 +2008,7 @@ impl DetailView {
             let position = (confirmed && !previewing && !trial)
                 .then(|| checkpoint.update(status, &current))
                 .flatten();
-            *status = current;
+            **status = current;
             if matches!(*progress, Progress::Seeking { revision, .. } if status.seek_revision >= revision)
             {
                 *progress = Progress::Following;

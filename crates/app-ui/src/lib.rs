@@ -152,7 +152,7 @@ pub(crate) struct PageState {
 
 enum PageContent {
     HomeFeed(RefCell<content::HomeFeed>),
-    Pgc(RefCell<PgcBrowse>),
+    Pgc(Box<RefCell<PgcBrowse>>),
     Live(RefCell<live_browse::LiveBrowse>),
     Search {
         view: Entity<SearchView>,
@@ -815,9 +815,7 @@ impl MainView {
             Page::Home(_) => {
                 PageContent::HomeFeed(RefCell::new(content::HomeFeed::new(recommendation_source)))
             }
-            Page::Section(Destination::Anime | Destination::Film) => {
-                PageContent::Pgc(RefCell::default())
-            }
+            Page::Section(Destination::Anime | Destination::Film) => PageContent::Pgc(Box::default()),
             Page::Section(Destination::Live) => {
                 PageContent::Live(RefCell::new(live_browse::LiveBrowse::new(cx)))
             }
@@ -2207,12 +2205,12 @@ impl Render for MainView {
                     unreachable!()
                 };
                 let scroll = search.read(cx).results_scroll().cloned();
-                let pane = scroll.as_ref().map(|_| self.grid_pane(width, window, cx));
+                let pane = scroll.as_ref().map(|scroll| self.grid_pane(width, scroll, window, cx));
                 let grid = search.update(cx, |search, cx| {
                     search.set_layout(width, pane.map(|pane| pane.width()), palette, &self.settings, cx)
                 });
-                if let (Some(pane), Some(scroll)) = (pane, scroll) {
-                    self.grid_surface(pane, grid, &scroll, search.clone(), palette, window, cx)
+                if let Some(pane) = pane {
+                    self.grid_surface(pane, grid, search.clone(), palette, window, cx)
                         .into_any_element()
                 } else {
                     self.cancel_browse_resize();

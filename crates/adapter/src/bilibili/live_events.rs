@@ -362,7 +362,7 @@ struct WireNotification<'a> {
 fn notification(body: &[u8]) -> Option<LiveEvent> {
     let wire: WireNotification<'_> = serde_json::from_slice(body).ok()?;
     match wire.cmd.split(':').next()? {
-        "DANMU_MSG" => danmaku(&wire.info?).map(LiveEvent::Danmaku),
+        "DANMU_MSG" => danmaku(&wire.info?).map(Box::new).map(LiveEvent::Danmaku),
         "SUPER_CHAT_MESSAGE" => super_chat(wire.data?).map(LiveEvent::SuperChat),
         _ => None,
     }

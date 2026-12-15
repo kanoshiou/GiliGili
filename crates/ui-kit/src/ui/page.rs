@@ -357,7 +357,10 @@ impl RenderOnce for PageHeader {
             .gap_2()
             .child(first)
             .when(self.show_divider && !secondary && !has_batch, |header| {
-                header.pb_3().border_b_1().border_color(rgb(self.palette.ink).opacity(0.18))
+                header
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(rgb(self.palette.ink).opacity(0.18))
             })
             .when(secondary, |header| {
                 header.child(
@@ -686,7 +689,11 @@ pub fn profile_metric(
         .small()
         .compact()
         .when_some(count, |button, count| {
-            button.child(div().font_weight(FontWeight::SEMIBOLD).child(super::abbreviated_count(count)))
+            button.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(super::abbreviated_count(count)),
+            )
         })
         .child(div().text_color(rgb(palette.muted)).child(label))
 }
@@ -698,18 +705,17 @@ pub fn banner_button_colors(cx: &App) -> ButtonCustomVariant {
         .active(white().opacity(0.2))
 }
 
-pub fn banner_metric(
-    id: &'static str,
-    label: &'static str,
-    count: Option<u64>,
-    cx: &App,
-) -> Button {
+pub fn banner_metric(id: &'static str, label: &'static str, count: Option<u64>, cx: &App) -> Button {
     metric_button(id, label, count)
         .custom(banner_button_colors(cx))
         .small()
         .compact()
         .when_some(count, |button, count| {
-            button.child(div().font_weight(FontWeight::SEMIBOLD).child(super::abbreviated_count(count)))
+            button.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(super::abbreviated_count(count)),
+            )
         })
         .child(div().text_xs().child(label))
 }

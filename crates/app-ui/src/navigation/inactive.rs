@@ -37,9 +37,7 @@ impl InactiveRoute {
             Route::List(page, state) => match &state.content {
                 PageContent::Media(_) => return None,
                 PageContent::Search { view, .. } => Self::Search(Box::new(view.read(cx).visit(cx))),
-                PageContent::Settings(visit) => {
-                    Self::Settings(*page, visit.search_text(cx))
-                }
+                PageContent::Settings(visit) => Self::Settings(*page, visit.search_text(cx)),
                 PageContent::Library { view, .. } => {
                     Self::Library(route.mine_tab()?, Box::new(view.read(cx).visit(cx)))
                 }

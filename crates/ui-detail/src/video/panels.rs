@@ -1285,7 +1285,11 @@ impl DetailView {
     fn folder_options(&self, picker: &FolderPicker, cx: &Context<Self>) -> Stateful<Div> {
         let busy = self.video_busy();
         let searchable = matches!(&picker.selection, Load::Ready(selection) if selection.searchable());
-        let query = searchable.then(|| picker.query.read(cx).value()).unwrap_or_default();
+        let query = if searchable {
+            picker.query.read(cx).value()
+        } else {
+            Default::default()
+        };
         let (rows, changes, ready) = match &picker.selection {
             Load::Loading => (self.video_caption("正在加载收藏夹…"), 0, false),
             Load::Failed(error) => (self.video_caption(&error.to_string()), 0, false),

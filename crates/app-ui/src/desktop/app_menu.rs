@@ -95,7 +95,11 @@ fn run_command(command: Command, cx: &mut App) {
         }),
         Command::ErrorLog => Desktop::present(cx, |view, window, cx| {
             view.open_settings(OpenSettings::Section(Section::General), window, cx);
-            view.open_subpage(crate::Subpage::Settings(ui_settings::SettingsDetail::ErrorLog), window, cx);
+            view.open_subpage(
+                crate::Subpage::Settings(ui_settings::SettingsDetail::ErrorLog),
+                window,
+                cx,
+            );
         }),
         Command::Repository => cx.open_url(platform::REPOSITORY_URL),
     }

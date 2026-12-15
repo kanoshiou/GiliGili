@@ -325,6 +325,11 @@ pub struct CommentsView {
 
 impl EventEmitter<CommentCountChanged> for CommentsView {}
 
+enum CommentOrigin<'a> {
+    Page(Source),
+    Inline(Content, Option<&'a HistoryComments>),
+}
+
 impl CommentsView {
     pub fn inline(
         content: Content,
@@ -334,7 +339,7 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(None, url, Load::Ready(content), anchor, scroll, None, window, cx)
+        Self::new(CommentOrigin::Inline(content, None), url, anchor, scroll, window, cx)
     }
 
     pub fn inline_in_list(
@@ -352,16 +357,7 @@ impl CommentsView {
 
     pub fn page(source: Source, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let anchor = CommentAnchor::parse(&url);
-        Self::new(
-            Some(source),
-            url,
-            Load::Loading,
-            anchor,
-            ScrollHandle::new(),
-            None,
-            window,
-            cx,
-        )
+        Self::new(CommentOrigin::Page(source), url, anchor, ScrollHandle::new(), window, cx)
     }
 
     pub fn inline_history(
@@ -373,7 +369,7 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(None, url, Load::Ready(content), anchor, scroll, Some(history), window, cx)
+        Self::new(CommentOrigin::Inline(content, Some(history)), url, anchor, scroll, window, cx)
     }
 
     pub fn history_snapshot(&self) -> Option<HistoryComments> {
@@ -410,15 +406,17 @@ impl CommentsView {
     }
 
     fn new(
-        source: Option<Source>,
+        origin: CommentOrigin<'_>,
         url: Url,
-        content: Load<Content>,
         anchor: Option<CommentAnchor>,
         scroll: ScrollHandle,
-        history: Option<&HistoryComments>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (source, content, history) = match origin {
+            CommentOrigin::Page(source) => (Some(source), Load::Loading, None),
+            CommentOrigin::Inline(content, history) => (None, Load::Ready(content), history),
+        };
         let keyboard_focus = cx.focus_handle().tab_stop(true);
         let mut view = Self {
             shortcut_hints: Default::default(),
@@ -1144,10 +1142,10 @@ impl CommentsView {
             }
             Action::Delete => {
                 let mut removed = 1;
-                if let Load::Ready(page) = &mut self.page {
-                    if let Some(index) = page.items.iter().position(|row| row.id == id) {
-                        removed = page.items.remove(index).reply_count.saturating_add(1);
-                    }
+                if let Load::Ready(page) = &mut self.page
+                    && let Some(index) = page.items.iter().position(|row| row.id == id)
+                {
+                    removed = page.items.remove(index).reply_count.saturating_add(1);
                 }
                 if let Filter::Ready(rows) = &mut self.sent.filter
                     && let Some(index) = rows.iter().position(|row| row.id == id)

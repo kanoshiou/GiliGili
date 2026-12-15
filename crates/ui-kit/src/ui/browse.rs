@@ -113,6 +113,12 @@ impl BrowseSections {
     }
 }
 
+impl Default for BrowseSections {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub fn sub_tab_row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
 }

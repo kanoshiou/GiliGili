@@ -125,9 +125,8 @@ impl DetailView {
             .tracks
             .iter()
             .enumerate()
-            .filter_map(|(index, track)| {
-                matches!(&track.source, TrackSource::Online(_)).then(|| (index, track.label.clone()))
-            })
+            .filter(|(_, track)| matches!(&track.source, TrackSource::Online(_)))
+            .map(|(index, track)| (index, track.label.clone()))
             .collect();
         if tracks.is_empty() {
             return None;

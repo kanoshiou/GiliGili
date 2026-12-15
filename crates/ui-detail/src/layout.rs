@@ -14,7 +14,7 @@ use ui_kit::ui::{
         shell::{ColumnWidths, ExpandedSurface, InlineSidebar, PlaybackShell, footer_section},
     },
     scroll_latch::ScrollFrame,
-    width::{WidthHost, WidthPane, WidthResize, HIT_WIDTH, MIN_READING_WIDTH},
+    width::{WidthHost, WidthPane, WidthRails, WidthResize, HIT_WIDTH, MIN_READING_WIDTH},
 };
 
 use super::{
@@ -542,9 +542,7 @@ impl DetailView {
             let scroll = self.scroll.clone();
             section = section.child(self.width_overlay(
                 pane,
-                width,
-                offset,
-                Some(&scroll),
+                WidthRails { width, offset, scroll: Some(&scroll) },
                 self.palette,
                 window,
                 cx,

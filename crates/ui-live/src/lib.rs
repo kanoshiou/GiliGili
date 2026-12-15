@@ -58,7 +58,7 @@ const RECONNECT_LIMIT: u8 = 2;
 enum State {
     Idle,
     Loading { paused: bool, retry: u8, _task: Task<()> },
-    Active(Active),
+    Active(Box<Active>),
     Offline,
     Failed(RequestError),
     Dismissed(RoomStatus),
@@ -450,10 +450,10 @@ impl LiveView {
             if let Some(room) = room {
                 self.start_chat(room, window, cx);
             }
-        } else if previous.history != next.history {
-            if let Some(room) = room {
-                self.refresh_history(room, window, cx);
-            }
+        } else if previous.history != next.history
+            && let Some(room) = room
+        {
+            self.refresh_history(room, window, cx);
         }
         if previous.playback != next.playback {
             self.messages.stop_events(room);
@@ -887,7 +887,7 @@ impl LiveView {
         )
         .with_online_playback(true, cx);
         let track_id = media_track.id();
-        self.state = State::Active(Active {
+        self.state = State::Active(Box::new(Active {
             player,
             media_track,
             status: Status::default(),
@@ -910,7 +910,7 @@ impl LiveView {
                     }
                 });
             }),
-        });
+        }));
         self.start_messages(id, account, window, cx);
         Ok(())
     }

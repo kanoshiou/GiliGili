@@ -1,6 +1,5 @@
 use gpui_kit::{
-    Context, CursorStyle, Div, MouseButton, MouseMoveEvent, SharedString, Window,
-    div, prelude::*, px,
+    Context, CursorStyle, Div, MouseButton, MouseMoveEvent, SharedString, Window, div, prelude::*, px,
 };
 use media_core::playback::SubtitleOptions;
 

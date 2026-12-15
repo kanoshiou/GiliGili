@@ -361,12 +361,14 @@ pub fn login_and_resume<T: 'static>(
     );
 }
 
+type LoginAction = Box<dyn Fn(&mut Window, &mut App) -> Result<(), String>>;
+
 #[derive(IntoElement)]
 pub struct LoginButton {
     id: &'static str,
     owner: EntityId,
     button: Button,
-    login: Box<dyn Fn(&mut Window, &mut App) -> Result<(), String>>,
+    login: LoginAction,
 }
 
 impl LoginButton {

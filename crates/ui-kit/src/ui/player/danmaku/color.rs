@@ -21,7 +21,13 @@ impl Asset for ColoredLine {
             let image = renderer
                 .render_single_frame(source.svg.as_bytes(), f32::from_bits(source.scale))
                 .ok()?;
-            image.as_bytes(0)?.chunks_exact(4).any(|p| p[3] != 0).then_some(image)
+            image
+                .as_bytes(0)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] != 0)
+                .then_some(image)
         }
     }
 }

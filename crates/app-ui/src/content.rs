@@ -135,7 +135,7 @@ impl MainView {
         }
 
         let inset = px(INSET * self.settings.scale());
-        let pane = self.grid_pane(width, window, cx);
+        let pane = self.grid_pane(width, &state.scroll, window, cx);
         let inner = pane.width();
         let grid = match (pgc, &state.content) {
             (Some(_), _) => CardGrid::pgc(inner, &self.settings),
@@ -215,7 +215,7 @@ impl MainView {
                 ))
             })
             .children(pgc.and_then(|kind| self.follow_feedback(kind, palette, cx)));
-        self.grid_surface(pane, grid, &state.scroll, content, palette, window, cx)
+        self.grid_surface(pane, grid, content, palette, window, cx)
             .into_any_element()
     }
 }

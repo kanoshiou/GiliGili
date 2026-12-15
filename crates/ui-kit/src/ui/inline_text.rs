@@ -231,11 +231,13 @@ struct TextElement {
     palette: Palette,
 }
 
+type LinkPress = (usize, Point<Pixels>);
+
 #[derive(Clone)]
 struct Selection {
     handle: TextSelectionHandle,
     text: Rc<RefCell<String>>,
-    press: Rc<Cell<Option<(usize, Point<Pixels>)>>>,
+    press: Rc<Cell<Option<LinkPress>>>,
     focus: Rc<RefCell<BTreeMap<usize, FocusHandle>>>,
     _refresh: Rc<Subscription>,
 }

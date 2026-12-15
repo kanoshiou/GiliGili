@@ -47,7 +47,12 @@ impl Api {
             .and_then(|data| data.wbi_img)
             .ok_or(WbiError::MissingKeys)?;
         let mut keys = [0; 64];
-        for (bytes, image) in keys.chunks_exact_mut(32).zip([images.img_url, images.sub_url]) {
+        for (bytes, image) in keys
+            .as_chunks_mut::<32>()
+            .0
+            .iter_mut()
+            .zip([images.img_url, images.sub_url])
+        {
             let url = Url::parse(&image).map_err(|_| WbiError::MissingKeys)?;
             let key = url
                 .path_segments()

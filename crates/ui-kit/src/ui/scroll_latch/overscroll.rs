@@ -149,8 +149,7 @@ mod tests {
     #[test]
     fn one_bounce_per_edge_until_motion_returns_to_the_list() {
         let start = Instant::now();
-        let mut state = State::default();
-        state.motion = Some(px(-25.));
+        let mut state = State { motion: Some(px(-25.)), ..Default::default() };
         assert!(state.update(start, |_| false).is_none());
         state.motion = Some(px(-20.));
         let hit = state.update(start, |_| true).unwrap();

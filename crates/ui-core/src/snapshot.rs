@@ -107,17 +107,15 @@ impl<T> From<Result<T, RequestError>> for Load<T> {
     }
 }
 
+#[derive(Default)]
 pub enum Read<T> {
+    #[default]
     Idle,
-    Loading { _task: Task<()> },
+    Loading {
+        _task: Task<()>,
+    },
     Ready(T),
     Failed(RequestError),
-}
-
-impl<T> Default for Read<T> {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 impl<T> From<Result<T, RequestError>> for Read<T> {

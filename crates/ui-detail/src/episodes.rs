@@ -429,200 +429,6 @@ struct GeneratedQueueOrder {
     collection: Order,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_independent_covers_enable_thumbnails_and_follow_reverse_order() {
-        let episode = |aid, cover: Option<&str>| Episode {
-            cover: cover.map(str::to_owned),
-            link: VideoLink {
-                id: VideoId::Av(NonZeroU64::new(aid).unwrap()),
-                part: None,
-                start: None,
-            },
-            cid: None,
-            title: aid.to_string(),
-            duration: None,
-        };
-        let mut entries = vec![episode(1, None), episode(2, Some("shared")), episode(3, Some("shared"))];
-        let queue = |entries| EpisodeQueue::new(Playlist::new(entries, 0, Order::Reverse), true);
-        assert!(!queue(entries.clone()).has_covers(EpisodeList::Playlist));
-        entries.push(episode(4, Some("other")));
-        let queue = queue(entries);
-        assert!(queue.has_covers(EpisodeList::Playlist));
-        assert!(!queue.has_covers(EpisodeList::Parts));
-        let (_, row) = queue.episode_row(EpisodeList::Playlist, 0).unwrap();
-        assert_eq!(row.title, "4");
-        assert_eq!(row.cover.as_deref(), Some("other"));
-    }
-
-    #[test]
-    fn virtual_rows_map_display_positions_to_the_original_episodes() {
-        let entries = (1..=940)
-            .map(|part| Episode {
-                cover: None,
-                link: VideoLink {
-                    id: VideoId::Av(NonZeroU64::MIN),
-                    part: NonZeroU32::new(part),
-                    start: None,
-                },
-                cid: None,
-                title: format!("第 {part} 集"),
-                duration: None,
-            })
-            .collect();
-        let mut queue = EpisodeQueue::new(Playlist::new(entries, 0, Order::Forward), false);
-        let source = EpisodeList::Playlist;
-        assert_eq!(queue.next_row(source).unwrap().title, "第 2 集");
-        let (index, row) = queue.episode_row(source, 939).unwrap();
-        assert_eq!((index, row.number.as_str(), row.title.as_str()), (939, "940", "第 940 集"));
-
-        queue.list_mut(source).unwrap().set_order(Order::Reverse);
-        assert!(queue.next_row(source).is_none());
-        queue.list_mut(source).unwrap().select(939);
-        let next = queue.next_row(source).unwrap();
-        assert_eq!((next.number.as_str(), next.title.as_str()), ("02", "第 939 集"));
-        for position in [0, 1, 521, 939] {
-            let (index, row) = queue.episode_row(source, position).unwrap();
-            assert_eq!(index, 939 - position);
-            assert_eq!(row.number, format!("{:02}", position + 1));
-            assert_eq!(row.title, format!("第 {} 集", index + 1));
-            assert_eq!(playback_position(index, 940, Order::Reverse), position);
-        }
-        assert!(queue.episode_row(source, 940).is_none());
-
-        queue.parts = queue.playlist.take();
-        assert!(queue.episode_row(source, 0).is_none());
-        assert_eq!(queue.next_row(EpisodeList::Parts).unwrap().number, "P939");
-        let (index, row) = queue.episode_row(EpisodeList::Parts, 1).unwrap();
-        assert_eq!((index, row.number.as_str()), (938, "P939"));
-    }
-
-    #[test]
-    fn pending_metadata_keeps_the_playlist_without_a_temporary_recommendations_tab() {
-        let tabs = SidebarTabs::new(Vec::new(), None, None, true, false);
-        assert!(tabs.items.is_empty());
-        let playlist = SidebarTab::Episodes(EpisodeList::Playlist);
-        let tabs = SidebarTabs::new(
-            vec![(playlist, "播放列表".into())],
-            Some(SidebarTab::Recommendations),
-            None,
-            true,
-            false,
-        );
-        assert!(tabs.selected == Some(playlist));
-    }
-
-    #[test]
-    fn single_episode_danmaku_starts_closed_and_toggles_only_below_the_player() {
-        let danmaku = SidebarTab::Danmaku;
-        let recommended = SidebarTab::Recommendations;
-        let tabs = |in_column, requested| {
-            SidebarTabs::new(vec![(danmaku, "弹幕列表".into())], requested, None, in_column, true)
-        };
-        let narrow = tabs(false, Some(recommended));
-        assert!(narrow.items.iter().map(|(tab, _)| *tab).eq([danmaku]));
-        assert!(narrow.selected.is_none());
-
-        let opened = tabs(false, narrow.selection_after_click(danmaku));
-        assert!(opened.selected == Some(danmaku));
-        assert!(opened.selection_after_click(danmaku).is_none());
-
-        let wide = tabs(true, None);
-        assert!(wide.items.iter().map(|(tab, _)| *tab).eq([recommended, danmaku]));
-        assert!(wide.selected == Some(recommended));
-        assert!(tabs(true, Some(danmaku)).selection_after_click(danmaku) == Some(danmaku));
-    }
-
-    #[test]
-    fn episode_lists_remain_selected_and_danmaku_is_not_a_toggle() {
-        let parts = SidebarTab::Episodes(EpisodeList::Parts);
-        let collection = SidebarTab::Episodes(EpisodeList::Collection);
-        let danmaku = SidebarTab::Danmaku;
-        let tabs = |requested| {
-            SidebarTabs::new(
-                vec![
-                    (parts, "分 P".into()),
-                    (collection, "合集".into()),
-                    (danmaku, "弹幕列表".into()),
-                ],
-                requested,
-                Some(collection),
-                false,
-                true,
-            )
-        };
-        assert!(tabs(None).selected == Some(collection));
-        assert!(tabs(Some(danmaku)).selection_after_click(danmaku) == Some(danmaku));
-    }
-
-    #[test]
-    fn narrow_sidebar_navigation_ignores_related_cards_and_a_stale_related_cursor() {
-        let first = SidebarRow::Episode(EpisodeList::Parts, 0);
-        let playing = SidebarRow::Episode(EpisodeList::Parts, 1);
-        let bvid = Bvid::parse("BV1xx411c7mD").unwrap();
-        let related = SidebarRow::Related(bvid.clone());
-        let rows = |in_column| {
-            SidebarRows::new(
-                vec![first.clone(), playing.clone()],
-                std::iter::once(bvid.clone()),
-                in_column,
-                Some(&playing),
-                Some(&related),
-            )
-        };
-        let narrow = rows(false);
-        assert!(narrow.items.as_slice() == [first.clone(), playing.clone()]);
-        assert_eq!(narrow.current, 1);
-        assert!(narrow.jump_target(SidebarSection::Recommendations).is_none());
-
-        let wide = rows(true);
-        assert_eq!(wide.current, 2);
-        assert!(wide.jump_target(SidebarSection::Recommendations) == Some(related));
-    }
-
-    #[test]
-    fn session_restores_the_current_video_and_playlist_order_without_a_history_snapshot() {
-        let entries = (1..=3)
-            .map(|index| Episode {
-                cover: None,
-                link: VideoLink {
-                    id: VideoId::Av(NonZeroU64::new(index).unwrap()),
-                    part: None,
-                    start: None,
-                },
-                cid: None,
-                title: index.to_string(),
-                duration: None,
-            })
-            .collect();
-        let queue = EpisodeQueue::new(Playlist::new(entries, 1, Order::Reverse), true);
-        let mut visit = queue.visit();
-        queue.save_playlist(&mut visit);
-        let restored = EpisodeQueue::restore(&visit, None).playlist.unwrap();
-        assert_eq!(restored.current().title, "2");
-        assert_eq!(restored.order(), Order::Reverse);
-        assert_eq!(restored.entries().len(), 3);
-    }
-
-    #[test]
-    fn reopening_then_leaving_before_metadata_keeps_queue_orientation() {
-        let mut visit = EpisodeQueue::new(None, false).visit();
-        visit.source = Some(EpisodeList::Collection);
-        visit.autoplay = true;
-        visit.order.collection = Order::Reverse;
-
-        let archived_again = EpisodeQueue::restore(&visit, None).visit();
-
-        assert!(archived_again.source == Some(EpisodeList::Collection));
-        assert!(archived_again.autoplay);
-        assert_eq!(archived_again.order.collection, Order::Reverse);
-        assert_eq!(archived_again.order.parts, Order::Forward);
-    }
-}
-
 impl EpisodeQueue {
     pub(super) fn visit(&self) -> EpisodeQueueVisit {
         EpisodeQueueVisit {
@@ -2603,4 +2409,198 @@ fn episode_index(episodes: &[Episode], detail: &VideoDetail, number: NonZeroU32)
             same_video(episode) && episode.link.part.unwrap_or(NonZeroU32::MIN) == number
         })
         .or_else(|| episodes.iter().position(same_video))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_independent_covers_enable_thumbnails_and_follow_reverse_order() {
+        let episode = |aid, cover: Option<&str>| Episode {
+            cover: cover.map(str::to_owned),
+            link: VideoLink {
+                id: VideoId::Av(NonZeroU64::new(aid).unwrap()),
+                part: None,
+                start: None,
+            },
+            cid: None,
+            title: aid.to_string(),
+            duration: None,
+        };
+        let mut entries = vec![episode(1, None), episode(2, Some("shared")), episode(3, Some("shared"))];
+        let queue = |entries| EpisodeQueue::new(Playlist::new(entries, 0, Order::Reverse), true);
+        assert!(!queue(entries.clone()).has_covers(EpisodeList::Playlist));
+        entries.push(episode(4, Some("other")));
+        let queue = queue(entries);
+        assert!(queue.has_covers(EpisodeList::Playlist));
+        assert!(!queue.has_covers(EpisodeList::Parts));
+        let (_, row) = queue.episode_row(EpisodeList::Playlist, 0).unwrap();
+        assert_eq!(row.title, "4");
+        assert_eq!(row.cover.as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn virtual_rows_map_display_positions_to_the_original_episodes() {
+        let entries = (1..=940)
+            .map(|part| Episode {
+                cover: None,
+                link: VideoLink {
+                    id: VideoId::Av(NonZeroU64::MIN),
+                    part: NonZeroU32::new(part),
+                    start: None,
+                },
+                cid: None,
+                title: format!("第 {part} 集"),
+                duration: None,
+            })
+            .collect();
+        let mut queue = EpisodeQueue::new(Playlist::new(entries, 0, Order::Forward), false);
+        let source = EpisodeList::Playlist;
+        assert_eq!(queue.next_row(source).unwrap().title, "第 2 集");
+        let (index, row) = queue.episode_row(source, 939).unwrap();
+        assert_eq!((index, row.number.as_str(), row.title.as_str()), (939, "940", "第 940 集"));
+
+        queue.list_mut(source).unwrap().set_order(Order::Reverse);
+        assert!(queue.next_row(source).is_none());
+        queue.list_mut(source).unwrap().select(939);
+        let next = queue.next_row(source).unwrap();
+        assert_eq!((next.number.as_str(), next.title.as_str()), ("02", "第 939 集"));
+        for position in [0, 1, 521, 939] {
+            let (index, row) = queue.episode_row(source, position).unwrap();
+            assert_eq!(index, 939 - position);
+            assert_eq!(row.number, format!("{:02}", position + 1));
+            assert_eq!(row.title, format!("第 {} 集", index + 1));
+            assert_eq!(playback_position(index, 940, Order::Reverse), position);
+        }
+        assert!(queue.episode_row(source, 940).is_none());
+
+        queue.parts = queue.playlist.take();
+        assert!(queue.episode_row(source, 0).is_none());
+        assert_eq!(queue.next_row(EpisodeList::Parts).unwrap().number, "P939");
+        let (index, row) = queue.episode_row(EpisodeList::Parts, 1).unwrap();
+        assert_eq!((index, row.number.as_str()), (938, "P939"));
+    }
+
+    #[test]
+    fn pending_metadata_keeps_the_playlist_without_a_temporary_recommendations_tab() {
+        let tabs = SidebarTabs::new(Vec::new(), None, None, true, false);
+        assert!(tabs.items.is_empty());
+        let playlist = SidebarTab::Episodes(EpisodeList::Playlist);
+        let tabs = SidebarTabs::new(
+            vec![(playlist, "播放列表".into())],
+            Some(SidebarTab::Recommendations),
+            None,
+            true,
+            false,
+        );
+        assert!(tabs.selected == Some(playlist));
+    }
+
+    #[test]
+    fn single_episode_danmaku_starts_closed_and_toggles_only_below_the_player() {
+        let danmaku = SidebarTab::Danmaku;
+        let recommended = SidebarTab::Recommendations;
+        let tabs = |in_column, requested| {
+            SidebarTabs::new(vec![(danmaku, "弹幕列表".into())], requested, None, in_column, true)
+        };
+        let narrow = tabs(false, Some(recommended));
+        assert!(narrow.items.iter().map(|(tab, _)| *tab).eq([danmaku]));
+        assert!(narrow.selected.is_none());
+
+        let opened = tabs(false, narrow.selection_after_click(danmaku));
+        assert!(opened.selected == Some(danmaku));
+        assert!(opened.selection_after_click(danmaku).is_none());
+
+        let wide = tabs(true, None);
+        assert!(wide.items.iter().map(|(tab, _)| *tab).eq([recommended, danmaku]));
+        assert!(wide.selected == Some(recommended));
+        assert!(tabs(true, Some(danmaku)).selection_after_click(danmaku) == Some(danmaku));
+    }
+
+    #[test]
+    fn episode_lists_remain_selected_and_danmaku_is_not_a_toggle() {
+        let parts = SidebarTab::Episodes(EpisodeList::Parts);
+        let collection = SidebarTab::Episodes(EpisodeList::Collection);
+        let danmaku = SidebarTab::Danmaku;
+        let tabs = |requested| {
+            SidebarTabs::new(
+                vec![
+                    (parts, "分 P".into()),
+                    (collection, "合集".into()),
+                    (danmaku, "弹幕列表".into()),
+                ],
+                requested,
+                Some(collection),
+                false,
+                true,
+            )
+        };
+        assert!(tabs(None).selected == Some(collection));
+        assert!(tabs(Some(danmaku)).selection_after_click(danmaku) == Some(danmaku));
+    }
+
+    #[test]
+    fn narrow_sidebar_navigation_ignores_related_cards_and_a_stale_related_cursor() {
+        let first = SidebarRow::Episode(EpisodeList::Parts, 0);
+        let playing = SidebarRow::Episode(EpisodeList::Parts, 1);
+        let bvid = Bvid::parse("BV1xx411c7mD").unwrap();
+        let related = SidebarRow::Related(bvid.clone());
+        let rows = |in_column| {
+            SidebarRows::new(
+                vec![first.clone(), playing.clone()],
+                std::iter::once(bvid.clone()),
+                in_column,
+                Some(&playing),
+                Some(&related),
+            )
+        };
+        let narrow = rows(false);
+        assert!(narrow.items.as_slice() == [first.clone(), playing.clone()]);
+        assert_eq!(narrow.current, 1);
+        assert!(narrow.jump_target(SidebarSection::Recommendations).is_none());
+
+        let wide = rows(true);
+        assert_eq!(wide.current, 2);
+        assert!(wide.jump_target(SidebarSection::Recommendations) == Some(related));
+    }
+
+    #[test]
+    fn session_restores_the_current_video_and_playlist_order_without_a_history_snapshot() {
+        let entries = (1..=3)
+            .map(|index| Episode {
+                cover: None,
+                link: VideoLink {
+                    id: VideoId::Av(NonZeroU64::new(index).unwrap()),
+                    part: None,
+                    start: None,
+                },
+                cid: None,
+                title: index.to_string(),
+                duration: None,
+            })
+            .collect();
+        let queue = EpisodeQueue::new(Playlist::new(entries, 1, Order::Reverse), true);
+        let mut visit = queue.visit();
+        queue.save_playlist(&mut visit);
+        let restored = EpisodeQueue::restore(&visit, None).playlist.unwrap();
+        assert_eq!(restored.current().title, "2");
+        assert_eq!(restored.order(), Order::Reverse);
+        assert_eq!(restored.entries().len(), 3);
+    }
+
+    #[test]
+    fn reopening_then_leaving_before_metadata_keeps_queue_orientation() {
+        let mut visit = EpisodeQueue::new(None, false).visit();
+        visit.source = Some(EpisodeList::Collection);
+        visit.autoplay = true;
+        visit.order.collection = Order::Reverse;
+
+        let archived_again = EpisodeQueue::restore(&visit, None).visit();
+
+        assert!(archived_again.source == Some(EpisodeList::Collection));
+        assert!(archived_again.autoplay);
+        assert_eq!(archived_again.order.collection, Order::Reverse);
+        assert_eq!(archived_again.order.parts, Order::Forward);
+    }
 }

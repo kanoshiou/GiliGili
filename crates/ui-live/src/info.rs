@@ -72,10 +72,10 @@ impl LiveView {
             .track_focus(&self.interaction_focus)
             .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .min_w_0()
-            .children(
-                (self.title_placement == PlaybackTitlePlacement::Page)
-                    .then(|| self.room_title_row().child(player::title(self.title(), self.palette).line_clamp(2))),
-            )
+            .children((self.title_placement == PlaybackTitlePlacement::Page).then(|| {
+                self.room_title_row()
+                    .child(player::title(self.title(), self.palette).line_clamp(2))
+            }))
             .child(
                 footer_action_row(inline)
                     .when(inline, |row| row.justify_between())

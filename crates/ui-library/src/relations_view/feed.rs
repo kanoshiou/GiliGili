@@ -83,61 +83,6 @@ impl RelationFeed {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn user(offset_from_first: u64) -> RelationUser {
-        let uid = NonZeroU64::MIN.saturating_add(offset_from_first);
-        RelationUser {
-            uid,
-            name: format!("UID {uid}"),
-            avatar: None,
-            signature: None,
-            relationship: Default::default(),
-            live: false,
-        }
-    }
-
-    #[test]
-    fn append_preserves_order_and_deduplicates_across_pages() {
-        let first = NonZeroU64::MIN;
-        let second = first.saturating_add(1);
-        let mut feed = RelationFeed::new(RelationList::Blacklist);
-        feed.accept(
-            FeedRequest::Refresh(first),
-            first,
-            RelationPage { users: vec![user(1), user(2)], has_more: true },
-        );
-        assert_eq!(feed.next_request(), Some(FeedRequest::Append(second)));
-
-        feed.accept(
-            FeedRequest::Append(second),
-            second,
-            RelationPage { users: vec![user(2), user(3)], has_more: false },
-        );
-        assert_eq!(feed.users.iter().map(|user| user.uid.get()).collect::<Vec<_>>(), [2, 3, 4]);
-        assert_eq!(feed.next_request(), None);
-    }
-
-    #[test]
-    fn refreshing_keeps_the_unfollowed_card_in_place_even_if_the_server_still_returns_it() {
-        let first = NonZeroU64::MIN;
-        let mut feed = RelationFeed::new(RelationList::Fans(first));
-        feed.unfollowed.push(UnfollowedCard { position: 1, user: user(2) });
-        feed.accept(
-            FeedRequest::Refresh(first),
-            first,
-            RelationPage {
-                users: vec![user(1), user(2), user(3)],
-                has_more: false,
-            },
-        );
-        assert_eq!(feed.users.len(), 2);
-        assert_eq!(feed.cards().iter().map(|user| user.uid.get()).collect::<Vec<_>>(), [2, 3, 4]);
-    }
-}
-
 impl RelationsView {
     pub(super) fn refresh_relation_feed(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self.relation_list() else { return };
@@ -228,5 +173,60 @@ impl RelationsView {
             feed.load = FeedLoad::Loading { request, _task: task };
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(offset_from_first: u64) -> RelationUser {
+        let uid = NonZeroU64::MIN.saturating_add(offset_from_first);
+        RelationUser {
+            uid,
+            name: format!("UID {uid}"),
+            avatar: None,
+            signature: None,
+            relationship: Default::default(),
+            live: false,
+        }
+    }
+
+    #[test]
+    fn append_preserves_order_and_deduplicates_across_pages() {
+        let first = NonZeroU64::MIN;
+        let second = first.saturating_add(1);
+        let mut feed = RelationFeed::new(RelationList::Blacklist);
+        feed.accept(
+            FeedRequest::Refresh(first),
+            first,
+            RelationPage { users: vec![user(1), user(2)], has_more: true },
+        );
+        assert_eq!(feed.next_request(), Some(FeedRequest::Append(second)));
+
+        feed.accept(
+            FeedRequest::Append(second),
+            second,
+            RelationPage { users: vec![user(2), user(3)], has_more: false },
+        );
+        assert_eq!(feed.users.iter().map(|user| user.uid.get()).collect::<Vec<_>>(), [2, 3, 4]);
+        assert_eq!(feed.next_request(), None);
+    }
+
+    #[test]
+    fn refreshing_keeps_the_unfollowed_card_in_place_even_if_the_server_still_returns_it() {
+        let first = NonZeroU64::MIN;
+        let mut feed = RelationFeed::new(RelationList::Fans(first));
+        feed.unfollowed.push(UnfollowedCard { position: 1, user: user(2) });
+        feed.accept(
+            FeedRequest::Refresh(first),
+            first,
+            RelationPage {
+                users: vec![user(1), user(2), user(3)],
+                has_more: false,
+            },
+        );
+        assert_eq!(feed.users.len(), 2);
+        assert_eq!(feed.cards().iter().map(|user| user.uid.get()).collect::<Vec<_>>(), [2, 3, 4]);
     }
 }

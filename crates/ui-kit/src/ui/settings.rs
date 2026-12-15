@@ -169,11 +169,14 @@ pub fn section(
     rows: impl IntoIterator<Item = impl IntoElement>,
     cx: &App,
 ) -> Div {
-    let heading = hint(title, cx)
-        .font_weight(FontWeight::MEDIUM)
-        .when(Palette::wallpaper(cx).is_some(), |heading| {
-            heading.text_color(cx.theme().foreground).font_weight(FontWeight::SEMIBOLD)
-        });
+    let heading = hint(title, cx).font_weight(FontWeight::MEDIUM).when(
+        Palette::wallpaper(cx).is_some(),
+        |heading| {
+            heading
+                .text_color(cx.theme().foreground)
+                .font_weight(FontWeight::SEMIBOLD)
+        },
+    );
     section_with_heading(heading, aside, Some(rows), cx)
 }
 
@@ -357,7 +360,9 @@ pub fn setting_label(
     let text = div()
         .debug_selector(|| title.to_string())
         .text_size(LABEL_SIZE)
-        .when(Palette::wallpaper(cx).is_some(), |label| label.font_weight(FontWeight::MEDIUM))
+        .when(Palette::wallpaper(cx).is_some(), |label| {
+            label.font_weight(FontWeight::MEDIUM)
+        })
         .line_height(rems(18. / 14.))
         .child(title.clone());
     if let Some(help) = help {

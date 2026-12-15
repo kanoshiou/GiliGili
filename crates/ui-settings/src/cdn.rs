@@ -42,7 +42,11 @@ enum CdnTarget {
 }
 
 impl CdnTarget {
-    fn endpoints(self, app: &Application, prefs: &StreamPrefs) -> Result<Vec<CdnEndpoint>, RequestError> {
+    fn endpoints(
+        self,
+        app: &Application,
+        prefs: &StreamPrefs,
+    ) -> Result<Vec<CdnEndpoint>, RequestError> {
         let account = app.playback_account()?;
         let (bvid, cid, episode, track) = match self {
             Self::Recent(sample) => {
@@ -69,8 +73,7 @@ impl CdnTarget {
                 translation: None,
             },
         )?;
-        let mut selection =
-            catalog.default_selection(prefs.video_quality, prefs.audio, &prefs.codecs);
+        let mut selection = catalog.default_selection(prefs.video_quality, prefs.audio, &prefs.codecs);
         if let Some((quality, codec)) = track
             && let Some(video) = catalog.video_for_quality(quality, codec, &prefs.codecs)
         {

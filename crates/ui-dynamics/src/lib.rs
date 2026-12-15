@@ -264,7 +264,7 @@ impl FeedRows {
         self.items.len()
     }
 
-    fn from_position(&self, position: usize) -> impl Iterator<Item = (usize, &FeedRow)> {
+    fn iter_from(&self, position: usize) -> impl Iterator<Item = (usize, &FeedRow)> {
         (position..).zip(&self.items[position..])
     }
 
@@ -444,7 +444,7 @@ impl Discussion {
 }
 
 enum Body {
-    Feed(Feed),
+    Feed(Box<Feed>),
     User(Person, Listing),
     Topic {
         topic: Topic,
@@ -618,7 +618,7 @@ impl DynamicsView {
         let reader = Reader::selected(&api);
         let body = match screen {
             Screen::Feed => {
-                Body::Feed(Feed::new(FeedTab::All, reader.as_ref().ok().and_then(Reader::uid)))
+                Body::Feed(Box::new(Feed::new(FeedTab::All, reader.as_ref().ok().and_then(Reader::uid))))
             }
             Screen::User(person) => {
                 let id = person.id;
@@ -1381,8 +1381,7 @@ impl DynamicsView {
             ComposerView::new(
                 mode,
                 self.api.clone(),
-                writer.session,
-                writer.cookie,
+                writer,
                 Some(self.interactions.check_visibility),
                 self.composer_chrome,
                 window,

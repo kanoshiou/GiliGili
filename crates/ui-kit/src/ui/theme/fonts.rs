@@ -87,7 +87,10 @@ impl InterfaceFonts {
     }
 
     pub fn selected<'a>(&'a self, settings: &'a Settings) -> Option<&'a str> {
-        settings.font_family.as_deref().filter(|name| has_family(&self.installed, name))
+        settings
+            .font_family
+            .as_deref()
+            .filter(|name| has_family(&self.installed, name))
     }
 
     pub fn resolve<'a>(&'a self, settings: &'a Settings) -> &'a str {

@@ -95,6 +95,22 @@ impl RouteSuccess {
     }
 }
 
+impl RouteOrder<'_> {
+    pub(super) fn key(&self, url: &str) -> (bool, bool, bool) {
+        if self.preferred.is_none() && self.recent.is_none() && self.affinity.is_none() {
+            return (false, false, false);
+        }
+        let url = Url::parse(url).ok();
+        let host = url.as_ref().and_then(Url::host_str);
+        (
+            self.preferred.is_some_and(|preferred| host != Some(preferred)),
+            self.recent
+                .is_some_and(|recent| url.as_ref().is_none_or(|url| &url.origin() != recent)),
+            self.affinity.is_some_and(|affinity| host != Some(affinity)),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,21 +174,5 @@ mod tests {
             catalog.media_with_routes(selection, None, false, history.recent(now + ROUTE_MEMORY));
         assert_eq!(expired.candidates[0].url, video);
         assert_eq!(expired.candidates[0].audio.as_ref().unwrap().primary, audio);
-    }
-}
-
-impl RouteOrder<'_> {
-    pub(super) fn key(&self, url: &str) -> (bool, bool, bool) {
-        if self.preferred.is_none() && self.recent.is_none() && self.affinity.is_none() {
-            return (false, false, false);
-        }
-        let url = Url::parse(url).ok();
-        let host = url.as_ref().and_then(Url::host_str);
-        (
-            self.preferred.is_some_and(|preferred| host != Some(preferred)),
-            self.recent
-                .is_some_and(|recent| url.as_ref().is_none_or(|url| &url.origin() != recent)),
-            self.affinity.is_some_and(|affinity| host != Some(affinity)),
-        )
     }
 }

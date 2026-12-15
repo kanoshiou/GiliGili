@@ -6,7 +6,9 @@ use crate::{
     ui::{
         Palette,
         theme::SCROLLBAR_TRACK_WIDTH,
-        width::{WidthHost, WidthPane, WidthResize, WidthTarget, HIT_WIDTH, MIN_READING_WIDTH},
+        width::{
+            WidthHost, WidthPane, WidthRails, WidthResize, WidthTarget, HIT_WIDTH, MIN_READING_WIDTH,
+        },
     },
 };
 use ui_dynamics::ReadingPage;
@@ -62,13 +64,14 @@ fn saved_width(pane: BrowsePane, settings: &Settings) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct GridPane {
+pub(crate) struct GridPane<'a> {
+    scroll: &'a ScrollHandle,
     geometry: BrowsePane,
     width: f32,
     interactive: bool,
 }
 
-impl GridPane {
+impl GridPane<'_> {
     pub(crate) fn width(self) -> f32 {
         self.width
     }
@@ -89,15 +92,17 @@ impl MainView {
             .map_or_else(|| saved_width(pane, &self.settings), |(width, _)| width)
     }
 
-    pub(crate) fn grid_pane(
+    pub(crate) fn grid_pane<'a>(
         &mut self,
         viewport: f32,
+        scroll: &'a ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> GridPane {
+    ) -> GridPane<'a> {
         let geometry = grid_pane(viewport, &self.settings);
         let interactive = self.prepare_resize(geometry, window, cx);
         GridPane {
+            scroll,
             geometry,
             width: self.pane_width(geometry),
             interactive,
@@ -106,9 +111,8 @@ impl MainView {
 
     pub(crate) fn grid_surface(
         &mut self,
-        pane: GridPane,
+        pane: GridPane<'_>,
         grid: CardGrid,
-        scroll: &ScrollHandle,
         body: impl IntoElement,
         palette: Palette,
         window: &mut Window,
@@ -123,16 +127,15 @@ impl MainView {
             .min_h_0()
             .child(body);
         if pane.interactive {
-            surface = surface.child(self.grid_resize_overlay(pane, grid, scroll, palette, window, cx));
+            surface = surface.child(self.grid_resize_overlay(pane, grid, palette, window, cx));
         }
         surface
     }
 
     fn grid_resize_overlay(
         &mut self,
-        GridPane { geometry: pane, width, .. }: GridPane,
+        GridPane { geometry: pane, width, scroll, .. }: GridPane<'_>,
         grid: CardGrid,
-        scroll: &ScrollHandle,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -150,8 +153,14 @@ impl MainView {
             window,
             cx,
         );
-        self.width_overlay(pane, width, rail_offset, Some(scroll), palette, window, cx)
-            .children(hud)
+        self.width_overlay(
+            pane,
+            WidthRails { width, offset: rail_offset, scroll: Some(scroll) },
+            palette,
+            window,
+            cx,
+        )
+        .children(hud)
     }
 
     pub(crate) fn reading_width_and_rails(
@@ -170,9 +179,11 @@ impl MainView {
         let overlay = if available {
             self.width_overlay(
                 pane,
-                width,
-                pane.gutter(width) - HIT_WIDTH / 2.,
-                scroll,
+                WidthRails {
+                    width,
+                    offset: pane.gutter(width) - HIT_WIDTH / 2.,
+                    scroll,
+                },
                 palette,
                 window,
                 cx,

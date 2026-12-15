@@ -107,7 +107,7 @@ impl RelationsView {
         let timer = cx.background_executor().timer(UNFOLLOW_GRACE);
         cx.spawn(async move |_, cx| {
             timer.await;
-            let _ = view.update(cx, |view, cx| {
+            view.update(cx, |view, cx| {
                 if view.connections.staged_unfollows.get(&uid) == Some(&deadline) {
                     view.submit_due_unfollows(cx);
                     cx.notify();

@@ -59,7 +59,7 @@ impl DetailView {
         let replay = Button::new("playback-replay")
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .foreground(white().into())
+                    .foreground(white())
                     .hover(white().opacity(0.21))
                     .active(white().opacity(0.26)),
             )

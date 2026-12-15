@@ -595,9 +595,9 @@ mod tests {
         }))
         .unwrap();
 
-        let episode = Some(PlaybackEpisode::Bangumi(NonZeroU64::MIN));
+        let episode = PlaybackEpisode::Bangumi(NonZeroU64::MIN);
         assert_eq!(
-            playback.online_access(episode).expect("authorized PGC trial"),
+            playback.online_access(Some(episode)).expect("authorized PGC trial"),
             PlaybackAccess::Preview {
                 restriction: PlaybackRestriction::Unspecified,
                 limit: Some(Duration::from_millis(180179)),
@@ -613,7 +613,7 @@ mod tests {
             account_uid: None,
             pgc_segments: Vec::new(),
             resume_position: None,
-            referer: episode.unwrap().referer(),
+            referer: episode.referer(),
         };
         add_playback(&mut catalog, playback, u32::MAX);
         let media = catalog.media(Selection { video: 0, audio: None }, None, false);

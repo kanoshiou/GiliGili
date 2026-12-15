@@ -32,7 +32,7 @@ impl Sample {
         let (position, duration) = match playback {
             Playback::Active { status, progress, initial, .. } => {
                 if status.phase != Phase::Loading || initial.position.is_none() {
-                    return Self::from((status, progress));
+                    return Self::from((status.as_ref(), progress));
                 }
                 (initial.position, status.duration)
             }

@@ -1030,8 +1030,7 @@ impl MainView {
         );
         cx.spawn(async move |_, cx| {
             if answer.recv().await == Ok(true) {
-                let _ =
-                    cx.update(|cx| downloads::global(cx).update(cx, |queue, cx| queue.remove(keys, cx)));
+                cx.update(|cx| downloads::global(cx).update(cx, |queue, cx| queue.remove(keys, cx)));
             }
         })
         .detach();

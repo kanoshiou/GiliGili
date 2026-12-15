@@ -59,9 +59,8 @@ impl BadgeSource {
 pub fn shown_count(counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64 {
     BadgeSource::ALL
         .into_iter()
-        .filter_map(|source| {
-            (source.visible(&prefs) && *source.flag(&mut prefs)).then(|| source.count(counts))
-        })
+        .filter(|&source| source.visible(&prefs) && *source.flag(&mut prefs))
+        .map(|source| source.count(counts))
         .fold(0, u64::saturating_add)
 }
 

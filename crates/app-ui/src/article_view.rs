@@ -384,8 +384,7 @@ impl ArticleView {
             ComposerView::new(
                 ComposeMode::Repost(target),
                 self.api.clone(),
-                writer.session,
-                writer.cookie,
+                writer,
                 None,
                 crate::composer_chrome,
                 window,

@@ -48,7 +48,8 @@ impl ReleaseResponse {
                     .find(|asset| asset.name == kind.asset_name() && asset.state == "uploaded")
             })
             .map(|asset| asset.package(tag))
-            .transpose()?;
+            .transpose()?
+            .map(Box::new);
         Ok(Release { version, notes_url, package })
     }
 }
