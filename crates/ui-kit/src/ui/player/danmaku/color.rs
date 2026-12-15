@@ -1,51 +1,41 @@
-use std::sync::Arc;
+use std::{cell::OnceCell, rc::Rc, sync::Arc};
 
-use gpui_kit::{App, Asset, Bounds, Font, Pixels, RenderImage, Window, px};
+use gpui_kit::{App, AppContext, Bounds, Entity, Global, Pixels, RenderImage, Window};
 
-use super::{Cue, Text};
-use crate::ui::image_cache::{ImageCache, ImageKey, PageImage};
+const MAX_IMAGES: usize = 32;
+const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ColoredLine {
-    svg: Arc<str>,
-    scale: u32,
+#[derive(Default)]
+struct Budget {
+    entries: usize,
+    bytes: usize,
 }
 
-impl Asset for ColoredLine {
-    type Source = Self;
-    type Output = Option<Arc<RenderImage>>;
+impl Global for Budget {}
 
-    fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let renderer = cx.svg_renderer();
-        async move {
-            let image = renderer
-                .render_single_frame(source.svg.as_bytes(), f32::from_bits(source.scale))
-                .ok()?;
-            image
-                .as_bytes(0)?
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[3] != 0)
-                .then_some(image)
+impl Budget {
+    fn reserve(&mut self, bytes: usize) -> bool {
+        if self.entries >= MAX_IMAGES || bytes > MAX_BYTES - self.bytes {
+            return false;
         }
-    }
-}
-
-impl PageImage for ColoredLine {
-    fn key(source: &Self) -> ImageKey {
-        ImageKey::Danmaku(source.clone())
+        self.entries += 1;
+        self.bytes += bytes;
+        true
     }
 
-    fn image(output: &Self::Output) -> Option<&Arc<RenderImage>> {
-        output.as_ref()
+    fn release(&mut self, bytes: usize) {
+        self.entries -= 1;
+        self.bytes -= bytes;
     }
 }
 
 pub(super) struct Artwork {
-    source: ColoredLine,
-    bounds: Bounds<Pixels>,
-    image: Option<Arc<RenderImage>>,
+    pub(super) source: String,
+    #[cfg(target_os = "macos")]
+    family: String,
+    pub(super) bounds: Bounds<Pixels>,
+    image: Rc<OnceCell<Option<Arc<RenderImage>>>>,
+    lease: Option<Entity<gpui::Task<()>>>,
 }
 
 pub(super) fn escape(value: &str) -> String {
@@ -121,101 +111,122 @@ impl Edge {
     }
 }
 
-impl Text {
-    pub(super) fn warm_color(&mut self, window: &Window, cx: &mut App) {
-        for part in &mut self.parts {
-            if let Some(artwork) = &mut part.artwork
-                && let Some(source) = artwork.source(window)
-            {
-                ImageCache::warm::<ColoredLine>(source, cx);
-            }
-        }
-    }
+#[cfg(target_os = "macos")]
+pub(super) fn rasterize(
+    source: &str,
+    family: &str,
+    width: u32,
+    height: u32,
+) -> Option<Arc<RenderImage>> {
+    use resvg::{tiny_skia, usvg};
 
-    pub(super) fn update_color(&mut self, window: &mut Window, cx: &mut App) {
-        for part in &mut self.parts {
-            if let Some(artwork) = &mut part.artwork {
-                artwork.update(window, cx);
+    let mut options = usvg::Options::default();
+    let db = options.fontdb_mut();
+    const FALLBACK: &str = "Hiragino Sans GB";
+    for name in [family, FALLBACK] {
+        if let Ok(font) = core_text::font::new_from_name(name, 16.)
+            && let Some(path) = font.url().and_then(|url| url.to_path())
+            && path.file_name().is_none_or(|file| file != "PingFangUI.ttc")
+        {
+            let _ = db.load_font_file(path);
+            if font.family_name() == FALLBACK {
+                break;
             }
         }
     }
-
-    pub(super) fn prepare_color<'a>(
-        &mut self,
-        cue: &Cue,
-        font: &Font,
-        labels: impl Iterator<Item = &'a str>,
-    ) {
-        for (part, label) in self.parts.iter_mut().zip(labels) {
-            if label.trim().is_empty() {
-                continue;
-            }
-            let line = &part.line;
-            if line.width <= px(0.) || part.has_emoji() {
-                continue;
-            }
-            let size = f32::from(line.font_size);
-            let padding = px((size * 0.2 + part.edge.padding()).ceil());
-            let bounds = Bounds::new(
-                gpui_kit::point(-padding, -line.ascent - padding),
-                gpui_kit::size(
-                    (line.width + padding * 2.).ceil(),
-                    (line.ascent + line.descent + padding * 2.).ceil(),
-                ),
-            );
-            let width = bounds.size.width;
-            let height = bounds.size.height;
-            let x = padding;
-            let y = -bounds.top();
-            let start = padding - part.offset.x;
-            let end = start + part.gradient_width.unwrap_or(line.width);
-            let [pink, violet, blue] = VIP;
-            let fill = if cue.colorful {
-                "url(#vip)".to_owned()
-            } else {
-                format!("#{:06x}", cue.color)
-            };
-            let weight = font.weight.0;
-            let family = escape(&font.family);
-            let text = escape(&label.replace(char::is_control, " "));
-            let length = line.width;
-            let edge = part.edge.svg(Bounds::new(Default::default(), bounds.size));
-            let svg = format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}">
-                <defs><linearGradient id="vip" gradientUnits="userSpaceOnUse" x1="{start}" x2="{end}" y1="0" y2="0">
-                <stop stop-color="#{pink:06x}"/><stop offset=".5" stop-color="#{violet:06x}"/><stop offset="1" stop-color="#{blue:06x}"/>
-                </linearGradient>
-                <text id="label" x="{x}" y="{y}" font-family="{family}, sans-serif" font-size="{size}" font-weight="{weight}" xml:space="preserve" textLength="{length}" lengthAdjust="spacingAndGlyphs">{text}</text></defs>
-                {edge}<use xlink:href="#label" fill="{fill}"/></svg>"##
-            );
-            part.artwork = Some(Box::new(Artwork {
-                source: ColoredLine { svg: svg.into(), scale: 0 },
-                bounds,
-                image: None,
-            }));
-        }
+    db.set_sans_serif_family(FALLBACK);
+    let tree = usvg::Tree::from_str(source, &options).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+    let transform = tiny_skia::Transform::from_scale(
+        width as f32 / tree.size().width(),
+        height as f32 / tree.size().height(),
+    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let mut buffer = image::RgbaImage::from_raw(width, height, pixmap.take())?;
+    if !buffer.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0) {
+        return None;
     }
+    for pixel in buffer.as_chunks_mut::<4>().0 {
+        gpui::swap_rgba_pa_to_bgra(pixel);
+    }
+    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
 impl Artwork {
-    fn source(&mut self, window: &Window) -> Option<&ColoredLine> {
-        let scale = window.scale_factor();
-        let raster_scale = scale * gpui::SMOOTH_SVG_SCALE_FACTOR;
-        let width = f32::from(self.bounds.size.width) * raster_scale;
-        let height = f32::from(self.bounds.size.height) * raster_scale;
-        self.source.scale = scale.to_bits();
-        (width.max(height) <= MAX_RASTER_SIDE && width * height <= MAX_RASTER_PIXELS)
-            .then_some(&self.source)
+    pub(super) fn new(source: String, bounds: Bounds<Pixels>, _family: &str) -> Self {
+        Self {
+            source,
+            bounds,
+            #[cfg(target_os = "macos")]
+            family: _family.to_owned(),
+            image: Rc::default(),
+            lease: None,
+        }
     }
 
-    fn update(&mut self, window: &mut Window, cx: &mut App) {
-        self.image = self
-            .source(window)
-            .and_then(|source| ImageCache::use_image::<ColoredLine>(source, window, cx).flatten());
+    pub(super) fn start(&mut self, window: &Window, cx: &mut App) -> bool {
+        let scale = window.scale_factor() * gpui::SMOOTH_SVG_SCALE_FACTOR;
+        let width = f32::from(self.bounds.size.width) * scale;
+        let height = f32::from(self.bounds.size.height) * scale;
+        let ratio = (MAX_RASTER_SIDE / width.max(height))
+            .min((MAX_RASTER_PIXELS / (width * height)).sqrt())
+            .min(1.);
+        let width = (width * ratio).floor().max(1.) as i32;
+        let height = (height * ratio).floor().max(1.) as i32;
+        let bytes = width as usize * height as usize * 4;
+        let source = std::mem::take(&mut self.source);
+        if !cx.default_global::<Budget>().reserve(bytes) {
+            return false;
+        }
+        let renderer = cx.svg_renderer();
+        #[cfg(target_os = "macos")]
+        let family = std::mem::take(&mut self.family);
+        let image = self.image.clone();
+        let view = window.current_view();
+        self.lease = Some(cx.new(|cx| {
+            let released = image.clone();
+            cx.on_release(move |_, cx| {
+                cx.global_mut::<Budget>().release(bytes);
+                if let Some(image) = released.get().and_then(Clone::clone) {
+                    cx.defer(move |cx| cx.drop_image(image, None));
+                }
+            })
+            .detach();
+            let raster = cx.background_spawn(async move {
+                #[cfg(target_os = "macos")]
+                if let Some(bitmap) = rasterize(&source, &family, width as u32, height as u32) {
+                    return Some(bitmap);
+                }
+                let size = gpui::size(gpui::DevicePixels(width), gpui::DevicePixels(height));
+                let svg = renderer.parse_svg(source.as_bytes()).ok()?;
+                let image = renderer.render_parsed(&svg, gpui::SvgSize::ExactSize(size)).ok()?;
+                image
+                    .as_bytes(0)?
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[3] != 0)
+                    .then_some(image)
+            });
+            cx.spawn(async move |lease, cx| {
+                let bitmap = raster.await;
+                let _ = lease.update(cx, |_, cx| {
+                    let _ = image.set(bitmap);
+                    gpui::App::notify(cx, view);
+                });
+            })
+        }));
+        true
+    }
+
+    pub(super) fn failed(&self) -> bool {
+        matches!(self.image.get(), Some(None))
     }
 
     pub(super) fn paint(&self, origin: gpui_kit::Point<Pixels>, window: &mut Window) -> bool {
-        let Some(image) = &self.image else { return false };
+        let Some(Some(image)) = self.image.get() else {
+            return false;
+        };
         let bounds = Bounds::new(origin + self.bounds.origin, self.bounds.size);
         !bounds.intersects(&window.content_mask().bounds)
             || window
@@ -227,8 +238,84 @@ impl Artwork {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::player::danmaku::{TextPart, vip_color};
-    use gpui_kit::{LineLayout, point, rgb};
+    use crate::ui::player::danmaku::vip_color;
+    use gpui_kit::{point, px, rgb};
+
+    #[test]
+    fn artwork_budget_reuses_only_released_capacity() {
+        let mut budget = Budget::default();
+        assert!(budget.reserve(MAX_BYTES));
+        assert!(!budget.reserve(1));
+        budget.release(MAX_BYTES);
+        for _ in 0..MAX_IMAGES {
+            assert!(budget.reserve(4));
+        }
+        assert!(!budget.reserve(4));
+        budget.release(4);
+        assert!(budget.reserve(4));
+        assert_eq!(budget.bytes, MAX_IMAGES * 4);
+    }
+
+    #[test]
+    fn dropping_an_effect_releases_its_pixels_and_atlas_entry() {
+        use gpui_kit::{Context, IntoElement, Render, Styled, TestAppContext, TestDispatcher, canvas};
+
+        struct Effect(Option<Rc<std::cell::RefCell<Artwork>>>);
+        impl Render for Effect {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let artwork = self.0.clone();
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, cx| {
+                        if let Some(artwork) = artwork {
+                            let mut artwork = artwork.borrow_mut();
+                            if artwork.lease.is_none() {
+                                assert!(artwork.start(window, cx));
+                            }
+                            artwork.paint(Default::default(), window);
+                        }
+                    },
+                )
+                .size_full()
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (effect, cx) = app.add_window_view(|_, _| {
+            Effect(Some(Rc::new(std::cell::RefCell::new(Artwork::new(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#.into(),
+                Bounds::new(Default::default(), gpui::size(px(8.), px(8.))), "PingFang SC",
+            )))))
+        });
+        cx.run_until_parked();
+        let image = cx.update(|window, cx| {
+            assert_eq!(cx.global::<Budget>().entries, 1);
+            effect.update(cx, |effect, cx| {
+                let artwork = effect.0.take().unwrap();
+                let image = artwork.borrow().image.get().unwrap().clone().unwrap();
+                assert!(window.has_image_atlas_entry(&image));
+                cx.notify();
+                image
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(cx.global::<Budget>().bytes, 0);
+            assert!(!window.has_image_atlas_entry(&image));
+            effect.update(cx, |effect, cx| {
+                effect.0 = Some(Rc::new(std::cell::RefCell::new(Artwork::new(
+                    "<svg".into(),
+                    Bounds::new(Default::default(), gpui::size(px(8.), px(8.))),
+                    "PingFang SC",
+                ))));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(effect.read(cx).0.as_ref().unwrap().borrow().failed());
+        });
+    }
 
     #[test]
     fn outlines_contrast_with_saturated_primaries() {
@@ -295,61 +382,24 @@ mod tests {
     }
 
     #[test]
-    fn fallback_matches_gradient_stops() {
+    fn native_color_matches_gradient_stops() {
         for (position, color) in [0., 0.5, 1.].into_iter().zip(VIP) {
             assert_eq!(vip_color(position), rgb(color).into());
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn escapes_svg_content_and_preserves_the_gradient_across_parts() {
-        let mut text = Text {
-            jump: None,
-            counter: None,
-            width: px(120.),
-            height: px(20.),
-            padding_x: px(0.),
-            outline: 1.,
-            own: false,
-            parts: [0., 80.]
-                .map(|x| TextPart {
-                    line: Arc::new(LineLayout {
-                        font_size: px(20.),
-                        width: px(40.),
-                        ascent: px(16.),
-                        descent: px(4.),
-                        runs: Vec::new(),
-                        len: 2,
-                    }),
-                    offset: point(px(x), px(16.)),
-                    color: rgb(0xffffff).into(),
-                    gradient_width: Some(px(120.)),
-                    edge: Edge::new(20., 1., 0xffffff, true),
-                    artwork: None,
-                    emote: None,
-                })
-                .into(),
-        };
-        let cue = Cue {
-            occurrences: Default::default(),
-            position: 0.,
-            mode: app_core::danmaku::Mode::Top,
-            font_size: None,
-            color: 0xffffff,
-            colorful: true,
-            parts: Default::default(),
-            advanced: None,
-            own: false,
-        };
-        text.prepare_color(&cue, &Font::default(), ["<&", "好"].into_iter());
-        let svg = |i: usize| &text.parts[i].artwork.as_ref().unwrap().source.svg;
-        assert!(svg(0).contains("&lt;&amp;"));
-        assert!(svg(0).contains(r#"x1="8px" x2="128px""#));
-        assert!(svg(1).contains(r#"x1="-72px" x2="48px""#));
-        for i in 0..2 {
-            gpui::SvgRenderer::new(Arc::new(()))
-                .parse_svg(svg(i).as_bytes())
-                .unwrap();
-        }
+    fn rotated_text_uses_the_selected_font_and_preserves_color() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><text x="12" y="42" font-size="28" font-family="PingFang SC, sans-serif" transform="rotate(-15 32 32)" fill="#ff0000">字</text></svg>"##;
+        let image = rasterize(svg, "PingFang SC", 128, 128).unwrap();
+        let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+        assert!(pixels.contains(&[0, 0, 255, 255]));
+        assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
+    }
+
+    #[test]
+    fn vector_labels_escape_markup() {
+        assert_eq!(escape("<&\">"), "&lt;&amp;&quot;&gt;");
     }
 }

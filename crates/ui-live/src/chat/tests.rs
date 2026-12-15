@@ -165,7 +165,7 @@ fn cached_live_chat_tracks_new_messages_and_clear() {
             assert!(list.bounds_for_item(100).is_some());
             assert!(list.bounds_for_item(200).is_none());
             assert!(!list.is_following_tail());
-            view.clear_chat();
+            view.clear_chat(cx);
             cx.notify();
         });
     });

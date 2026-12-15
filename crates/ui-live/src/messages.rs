@@ -82,7 +82,8 @@ impl LiveView {
         }
     }
 
-    pub(super) fn clear_chat(&mut self) {
+    pub(super) fn clear_chat(&mut self, cx: &gpui_kit::App) {
+        self.messages.clear_overlay(cx);
         self.messages.rows.clear();
         self.messages.cleared_at = Some(Instant::now());
     }
@@ -206,7 +207,7 @@ impl LiveView {
         let super_chat = prefs.super_chat;
         edit(prefs);
         if !prefs.danmaku {
-            self.messages.cues = Arc::default();
+            self.messages.clear_overlay(cx);
             for row in &mut self.messages.rows {
                 row.position = None;
             }
@@ -409,6 +410,13 @@ impl LiveView {
 }
 
 impl Messages {
+    fn clear_overlay(&mut self, cx: &gpui_kit::App) {
+        self.cues = Arc::default();
+        if let Some(overlay) = &self.overlay {
+            overlay.read(cx).clear();
+        }
+    }
+
     fn set_room(&mut self, room: NonZeroU64) {
         if self.room != Some(room) {
             *self = Self { room: Some(room), ..Self::default() };
@@ -486,6 +494,9 @@ impl Messages {
         shields: Option<&Shields>,
         show_row: bool,
     ) {
+        if !show_row {
+            return;
+        }
         let position = overlay.then(|| received_at.duration_since(self.origin).as_secs_f64());
         if let Some(position) = position.filter(|_| !blocked(&message, shields)) {
             let cues = Arc::make_mut(&mut self.cues);
@@ -493,9 +504,6 @@ impl Messages {
             let drop_count = keep.max(cues.len().saturating_sub(255));
             cues.drain(..drop_count);
             cues.push(cue(&message, position));
-        }
-        if !show_row {
-            return;
         }
         if self.rows.len() == CHAT_ROWS {
             self.rows.pop_front();
@@ -653,6 +661,17 @@ mod tests {
         let expected = (10..50).map(|index| index.to_string()).collect::<Vec<_>>();
         assert!(snapshot.iter().map(|message| &message.text).eq(&expected));
         assert!(snapshot.iter().all(|message| message.report.is_none()));
+    }
+
+    #[test]
+    fn clearing_chat_discards_in_flight_messages_from_both_views() {
+        let mut messages = Messages::default();
+        messages.push_chat(danmaku("old".into()), Instant::now(), true, None, false);
+        assert!(messages.cues.is_empty());
+        assert!(messages.rows.is_empty());
+        messages.push_chat(danmaku("new".into()), Instant::now(), true, None, true);
+        assert_eq!(messages.cues.len(), 1);
+        assert_eq!(messages.rows.len(), 1);
     }
 
     #[test]

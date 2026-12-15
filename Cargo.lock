@@ -8685,6 +8685,8 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
+ "core-graphics",
+ "core-text",
  "cosmic-text",
  "dirs 5.0.1",
  "fast_image_resize",
@@ -8697,10 +8699,12 @@ dependencies = [
  "media-core",
  "memory-allocator",
  "platform",
+ "resvg",
  "smallvec",
  "tempfile",
  "ui-core",
  "url",
+ "zed-font-kit 0.14.1-zed (git+https://github.com/zed-industries/font-kit?rev=94b0f28166665e8fd2f53ff6d268a14955c82269)",
 ]
 
 [[package]]

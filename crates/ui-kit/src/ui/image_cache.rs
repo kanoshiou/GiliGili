@@ -12,7 +12,6 @@ use gpui_kit::{
 
 use super::image_policy::{Budget, Motion, Uploads, Visibility, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
 use ui_core::services::CachePolicy;
-use super::player::danmaku::ColoredLine;
 use super::{CoverImage, CoverSource, CoverVariant};
 use crate::gallery::pictures::{ThumbnailAsset, ThumbnailSource};
 use ui_core::navigation::VisitKey;
@@ -23,7 +22,6 @@ const RETRY_DELAY: Duration = Duration::from_secs(30);
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ImageKey {
     Cover(CoverSource),
-    Danmaku(ColoredLine),
     Thumbnail(ThumbnailSource),
 }
 
@@ -42,7 +40,6 @@ impl ImageKey {
 
     fn pixels(&self, cx: &App) -> Option<Arc<RenderImage>> {
         match self {
-            Self::Danmaku(source) => cx.peek_asset::<ColoredLine>(source).flatten(),
             Self::Cover(source) => cx.peek_asset::<CoverImage>(source).flatten(),
             Self::Thumbnail(source) => cx
                 .peek_asset::<ThumbnailAsset>(source)
@@ -53,7 +50,6 @@ impl ImageKey {
 
     fn warm(&self, cx: &mut App) {
         match self {
-            Self::Danmaku(source) => ImageCache::warm::<ColoredLine>(source, cx),
             Self::Cover(source) => ImageCache::warm::<CoverImage>(source, cx),
             Self::Thumbnail(source) => ImageCache::warm::<ThumbnailAsset>(source, cx),
         }
@@ -62,7 +58,6 @@ impl ImageKey {
     fn dispose(self, cx: &mut App, window: Option<&mut Window>) {
         let image = self.pixels(cx);
         match self {
-            Self::Danmaku(source) => cx.remove_asset::<ColoredLine>(&source),
             Self::Cover(source) => cx.remove_asset::<CoverImage>(&source),
             Self::Thumbnail(source) => cx.remove_asset::<ThumbnailAsset>(&source),
         }
@@ -478,7 +473,7 @@ impl ImageCache {
         let scene_read = entry.scene_read.clone();
         let claims = cache.windows.entry(id).or_default();
         entry.last_visit = claims.visit.map(|visit| VisitKey { window: id, id: visit });
-        if !matches!(key, ImageKey::Danmaku(_)) && !claims.images.contains(key) {
+        if !claims.images.contains(key) {
             claims.images.insert(key.clone());
         }
         scene_read.read(cx);

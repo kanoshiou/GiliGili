@@ -2,6 +2,8 @@ mod advanced;
 mod color;
 mod counter;
 mod hover;
+#[cfg(target_os = "macos")]
+mod raster;
 
 use std::{
     cell::RefCell,
@@ -25,11 +27,11 @@ use media_core::danmaku::Clock;
 use smallvec::SmallVec;
 
 use advanced::AdvancedText;
-pub(crate) use color::ColoredLine;
 use counter::Counter;
 use hover::Interaction;
 use crate::ui::{Palette, emote};
 
+const POSITION_TOLERANCE: f64 = 0.15;
 const PRELOAD_LEAD: f64 = 2.;
 const MAX_PREPARED_ADVANCED: usize = 64;
 
@@ -200,6 +202,14 @@ impl Overlay {
         }
     }
 
+    pub fn clear(&self) {
+        let mut state = self.state.borrow_mut();
+        state.layout = None;
+        state.next_paint = None;
+        state.interaction.clear();
+        state.paints = Default::default();
+    }
+
     pub fn clear_hover(&self) {
         self.state.borrow_mut().interaction.clear();
     }
@@ -235,9 +245,15 @@ impl Overlay {
             },
             move |bounds, hitbox, window, cx| {
                 if !window.is_visible() || bounds.intersect(&window.content_mask().bounds).is_empty() {
-                    state.borrow_mut().interaction.clear();
+                    let mut state = state.borrow_mut();
+                    state.layout = None;
+                    state.interaction.clear();
                     return;
                 }
+                let font = Font {
+                    weight: FontWeight(f32::from(style.font_weight)),
+                    ..window.text_style().font()
+                };
                 let painting = state.clone();
                 window.paint_region(bounds, cx, move |window, cx| {
                     let mut frame = painting.borrow_mut();
@@ -254,6 +270,7 @@ impl Overlay {
                         || bounds.size.width <= px(0.)
                         || bounds.size.height <= px(0.)
                     {
+                        *layout = None;
                         interaction.clear();
                         return false;
                     }
@@ -287,20 +304,21 @@ impl Overlay {
                     };
 
                     let scale = window.scale_factor();
-                    let font = Font {
-                        weight: FontWeight(f32::from(style.font_weight)),
-                        ..window.text_style().font()
-                    };
                     if layout.as_ref().is_none_or(|layout| {
                         layout.size != regular_size
                             || layout.scale != scale
-                            || (layout.style.opacity < 1.) != (style.opacity < 1.)
                             || Style { opacity: style.opacity, ..layout.style } != style
                             || layout.font != font
                             || layout.duration != duration
                     }) {
-                        *layout =
-                            Some(Layout::new(cues.clone(), style, regular_size, font, duration, scale));
+                        *layout = Some(Layout::new(
+                            cues.clone(),
+                            style,
+                            regular_size,
+                            font.clone(),
+                            duration,
+                            scale,
+                        ));
                         interaction.clear();
                     }
                     let Some(layout) = layout.as_mut() else {
@@ -311,6 +329,8 @@ impl Overlay {
                     }
                     let hover = interaction.hover.filter(|_| interactive);
                     layout.update(position, hover.map(|hover| hover.id), window, cx);
+                    let has_animation = layout.has_animation();
+                    let animate = moving && has_animation;
                     let mut held = None;
                     if interactive {
                         interaction.begin_frame();
@@ -322,11 +342,16 @@ impl Overlay {
                             item.paint(
                                 bounds,
                                 mask.as_ref(),
-                                interactive.then_some(&mut *interaction),
+                                (interactive && (!animate || item.near_pointer(window)))
+                                    .then_some(&mut *interaction),
                                 window,
                                 cx,
                             );
                         }
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(Some(face)) = layout.raster.get() {
+                        face.paint_upcoming(&layout.cues, window);
                     }
                     if let Some(item) = &held {
                         item.paint(
@@ -337,8 +362,7 @@ impl Overlay {
                             cx,
                         );
                     }
-                    let has_animation = layout.has_animation();
-                    let animate = moving && has_animation;
+
                     if animate {
                         paints.record(frame_time);
                     }
@@ -369,6 +393,8 @@ impl Overlay {
 }
 
 struct Layout {
+    #[cfg(target_os = "macos")]
+    raster: std::cell::OnceCell<Option<raster::Face>>,
     cues: Arc<Vec<Cue>>,
     size: Size<Pixels>,
     style: Style,
@@ -379,7 +405,6 @@ struct Layout {
     warmed: usize,
     prepared: VecDeque<(usize, Option<AdvancedText>)>,
     scale: f32,
-    fonts_ready: bool,
     animating_content: bool,
     active: Vec<Item>,
     advanced: Vec<AdvancedEntry>,
@@ -400,12 +425,13 @@ impl Layout {
             style,
             font,
             duration,
+            #[cfg(target_os = "macos")]
+            raster: Default::default(),
             position: f64::NEG_INFINITY,
             next: 0,
             warmed: 0,
             prepared: VecDeque::new(),
             scale,
-            fonts_ready: false,
             animating_content: false,
             active: Vec::new(),
             advanced: Vec::new(),
@@ -435,6 +461,10 @@ impl Layout {
         }
         self.warmed = 0;
         self.prepared.clear();
+        #[cfg(target_os = "macos")]
+        if let Some(Some(face)) = self.raster.get_mut() {
+            face.reset();
+        }
         self.cues = cues;
     }
 
@@ -442,9 +472,13 @@ impl Layout {
         let distance = position - self.position;
         let mut start = self.next;
         if !self.position.is_finite()
-            || distance < -0.15
+            || distance < -POSITION_TOLERANCE
             || (distance > self.history() && hovered.is_none() && !self.has_paused_cue())
         {
+            #[cfg(target_os = "macos")]
+            if let Some(Some(face)) = self.raster.get_mut() {
+                face.reset();
+            }
             self.active.clear();
             self.advanced.clear();
             self.warmed = 0;
@@ -462,7 +496,12 @@ impl Layout {
             entry.time.position(position) < entry.start + entry.motion.duration
         });
         self.position = position;
-        start..self.cues.partition_point(|cue| cue.position <= position)
+        let upcoming = &self.cues[self.next..];
+        let mut end = self.next;
+        if upcoming.first().is_some_and(|cue| cue.position <= position) {
+            end += upcoming.partition_point(|cue| cue.position <= position);
+        }
+        start..end
     }
 
     fn has_paused_cue(&self) -> bool {
@@ -474,14 +513,22 @@ impl Layout {
         let pending = self.advance(position, hovered);
         let end = pending.end;
         let previous_count = self.advanced.len();
+        #[cfg(target_os = "macos")]
+        let keep_since = self
+            .raster
+            .get()
+            .and_then(Option::as_ref)
+            .map_or(position, |face| face.keep_since(position) - POSITION_TOLERANCE);
+        #[cfg(not(target_os = "macos"))]
+        let keep_since = position;
         for index in pending {
             let cue = &self.cues[index];
             if let Some(motion) = &cue.advanced {
                 let prepared = self.prepared.pop_front_if(|(at, _)| *at == index);
                 if position < cue.position + motion.duration {
-                    let text = prepared.and_then(|(_, text)| text).unwrap_or_else(|| {
-                        AdvancedText::new(cue, motion, &self.font, self.style.opacity < 1., window, cx)
-                    });
+                    let text = prepared
+                        .and_then(|(_, text)| text)
+                        .unwrap_or_else(|| AdvancedText::new(cue, motion, &self.font, window, cx));
                     self.advanced.push(AdvancedEntry {
                         id: cue.occurrences.first().map(|entry| entry.id),
                         start: cue.position,
@@ -495,67 +542,42 @@ impl Layout {
             if index < self.next {
                 continue;
             }
-            let mode = match cue.mode {
-                Mode::Top | Mode::Bottom if self.style.fixed_to_scroll => Mode::Scroll,
-                Mode::Top | Mode::Bottom | Mode::Scroll | Mode::Reverse => cue.mode,
-                Mode::Advanced | Mode::Other(_) => continue,
+            let Some(mut item) = self.regular(index, window) else {
+                continue;
             };
-            self.active.retain(|item| item.motion.expires() > cue.position);
-            let font_size = cue_size(cue, self.style);
-            let mut text =
-                Text::regular(cue, font_size, self.style.outline, self.duration, |text, size| {
-                    shape(text, size, &self.font, window)
-                });
-            if cue.occurrences.len() > 1 {
-                let font = Font {
-                    features: crate::ui::tabular_numbers(),
-                    weight: FontWeight::MEDIUM,
-                    ..self.font.clone()
-                };
-                text.add_counter(cue, font_size, |label, size| shape(label, size, &font, window));
-            }
-            let mut motion = Motion::new(cue.position, mode, &text, self.size.width, self.style);
-            if let Some(counter) = &mut text.counter {
-                counter.fit_duration(motion.start, motion.end);
-            }
-            if choose_lane(&mut motion, &self.active, self.size.height, self.style, cue.own) {
+            let cue = &self.cues[index];
+            self.active
+                .retain(|item| item.motion.expires() > cue.position.min(keep_since));
+            if choose_lane(&mut item.motion, self.active.iter(), self.size.height, self.style, cue.own) {
                 if cue.own && !self.style.massive {
-                    self.active
-                        .retain(|item| item.motion.time.paused() || !motion.overlaps(&item.motion));
+                    self.active.retain(|other| {
+                        other.motion.time.paused() || !item.motion.overlaps(&other.motion)
+                    });
                 }
-                if cue.colorful || text.outline > 0. {
-                    text.prepare_color(
-                        cue,
-                        &self.font,
-                        cue.parts.iter().map(|part| match part {
-                            Part::Text(label) => label.as_str(),
-                            Part::Emote { .. } => "",
-                        }),
-                    );
+                #[cfg(target_os = "macos")]
+                if matches!(item.text.bitmap, raster::Bitmap::Native)
+                    && item.motion.expires() > position
+                    && let Some(Some(face)) = self.raster.get()
+                    && face.matches(&item.text, &cue.parts)
+                {
+                    item.text.bitmap = raster::Bitmap::Pending;
                 }
-                self.active.push(Item {
-                    id: cue.occurrences.first().map(|entry| entry.id),
-                    text,
-                    motion,
-                });
+                self.active.push(item);
             }
         }
         if previous_count != self.advanced.len() {
             self.advanced.sort_by_key(|entry| entry.motion.layer);
         }
         self.next = self.next.max(end);
-        self.active.retain(|item| item.motion.expires() > position - 0.15);
+        self.active
+            .retain(|item| item.motion.expires() > (position - POSITION_TOLERANCE).min(keep_since));
 
+        #[cfg(target_os = "macos")]
+        self.prepare_bitmaps(window);
         self.animating_content = false;
         let mut counter_accent = None;
-        for entry in &mut self.advanced {
-            if let AdvancedText::Plain(text) = &mut entry.text {
-                text.update_color(window, cx);
-            }
-        }
         for item in &mut self.active {
-            item.text.update_color(window, cx);
-            if item.motion.time.paused() {
+            if item.motion.time.paused() || position >= item.motion.expires() {
                 continue;
             }
             let position = item.motion.time.position(position);
@@ -574,6 +596,26 @@ impl Layout {
         self.preload(window, cx);
     }
 
+    fn regular(&mut self, index: usize, window: &Window) -> Option<Item> {
+        #[cfg(target_os = "macos")]
+        {
+            self.raster.get_or_init(|| raster::Face::new(&self.font));
+            if let Some(Some(face)) = self.raster.get_mut()
+                && let Some(item) = face.take(index)
+            {
+                return Some(item);
+            }
+        }
+        Item::new(
+            &self.cues[index],
+            self.style,
+            self.duration,
+            &self.font,
+            self.size.width,
+            window,
+        )
+    }
+
     fn preload(&mut self, window: &mut Window, cx: &mut App) {
         let until = self.position + PRELOAD_LEAD;
         self.warmed = self.warmed.max(self.next);
@@ -588,19 +630,14 @@ impl Layout {
             }
             self.warmed += 1;
         }
-        if !self.fonts_ready && (!self.advanced.is_empty() || !self.prepared.is_empty()) {
-            self.fonts_ready = window.use_asset::<advanced::SvgFonts>(&(), cx).is_some();
-        }
-        if !self.fonts_ready || self.prepared.back().is_none_or(|(_, text)| text.is_some()) {
+        if self.prepared.back().is_none_or(|(_, text)| text.is_some()) {
             return;
         }
         let pending = self.prepared.partition_point(|(_, text)| text.is_some());
         let (index, slot) = &mut self.prepared[pending];
         let cue = &self.cues[*index];
         if let Some(motion) = &cue.advanced {
-            let mut text =
-                AdvancedText::new(cue, motion, &self.font, self.style.opacity < 1., window, cx);
-            text.warm(window, cx);
+            let text = AdvancedText::new(cue, motion, &self.font, window, cx);
             *slot = Some(text);
         }
         self.animating_content |= pending + 1 < self.prepared.len();
@@ -615,14 +652,15 @@ impl Layout {
         let regular_viewport = Bounds::centered_at(viewport.center(), self.size);
         let regular = self.active.iter().filter_map(move |item| {
             let motion = &item.motion;
-            if position < motion.start || position >= motion.expires() {
+            let visible = position >= motion.start && position < motion.expires();
+            if !visible && !item.text.has_bitmap() {
                 return None;
             }
             Some(DrawCue {
-                id: item.id,
+                id: item.id.filter(|_| visible),
                 placement: Placement {
                     origin: regular_viewport.origin + point(px(motion.x(position) as f32), px(motion.y)),
-                    opacity: 1.,
+                    opacity: if visible { 1. } else { 0. },
                 },
                 text: DrawText::Regular {
                     viewport: regular_viewport,
@@ -633,7 +671,7 @@ impl Layout {
         });
         let advanced = self.advanced.iter().filter_map(move |item| {
             let elapsed = item.time.position(position) - item.start;
-            if elapsed < 0. || (!self.fonts_ready && matches!(item.text, AdvancedText::Vector(_))) {
+            if elapsed < 0. {
                 return None;
             }
             let ([x, y], opacity) = item.motion.sample(
@@ -700,6 +738,44 @@ struct Item {
     motion: Motion,
 }
 
+impl Item {
+    fn new(
+        cue: &Cue,
+        style: Style,
+        duration: f64,
+        font: &Font,
+        width: Pixels,
+        window: &Window,
+    ) -> Option<Self> {
+        let mode = match cue.mode {
+            Mode::Top | Mode::Bottom if style.fixed_to_scroll => Mode::Scroll,
+            Mode::Top | Mode::Bottom | Mode::Scroll | Mode::Reverse => cue.mode,
+            Mode::Advanced | Mode::Other(_) => return None,
+        };
+        let font_size = cue_size(cue, style);
+        let mut text = Text::regular(cue, font_size, style.outline, duration, |text, size| {
+            shape(text, size, font, window)
+        });
+        if cue.occurrences.len() > 1 {
+            let counter_font = Font {
+                features: crate::ui::tabular_numbers(),
+                weight: FontWeight::MEDIUM,
+                ..font.clone()
+            };
+            text.add_counter(cue, font_size, |label, size| shape(label, size, &counter_font, window));
+        }
+        let motion = Motion::new(cue.position, mode, &text, width, style);
+        if let Some(counter) = &mut text.counter {
+            counter.fit_duration(motion.start, motion.end);
+        }
+        Some(Self {
+            id: cue.occurrences.first().map(|entry| entry.id),
+            text,
+            motion,
+        })
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Placement {
     origin: Point<Pixels>,
@@ -722,31 +798,53 @@ enum DrawText<'a> {
 }
 
 impl DrawCue<'_> {
+    fn near_pointer(&self, window: &Window) -> bool {
+        let DrawText::Regular { text, stable_glyphs: true, .. } = self.text else {
+            return true;
+        };
+        text.bounds(self.placement.origin)
+            .dilate(text.height)
+            .contains(&window.mouse_position())
+    }
+
     fn paint(
         &self,
         viewport: Bounds<Pixels>,
         mask: Option<&VisibleMask<'_>>,
         interaction: Option<&mut Interaction>,
         window: &mut Window,
-        cx: &App,
+        cx: &mut App,
     ) {
         let Placement { origin, opacity } = self.placement;
-        if opacity <= 0. {
-            return;
-        }
         let text_bounds = match self.text {
             DrawText::Regular { viewport, text, .. } => {
-                if origin.x >= viewport.right() || origin.x + text.width <= viewport.left() {
+                if opacity <= 0.
+                    || origin.x >= viewport.right()
+                    || origin.x + text.width <= viewport.left()
+                    || origin.y >= viewport.bottom()
+                    || origin.y + text.height <= viewport.top()
+                {
+                    #[cfg(target_os = "macos")]
+                    if let raster::Bitmap::Visible(line) = &text.bitmap {
+                        line.park(window);
+                    }
                     return;
                 }
                 text.bounds(origin)
             }
+            DrawText::Advanced(_) if opacity <= 0. => return,
             DrawText::Advanced(text) => text.bounds(origin),
         };
         if mask.is_some_and(|mask| mask.overlaps(text_bounds)) {
+            #[cfg(target_os = "macos")]
+            if let DrawText::Regular { text, .. } = self.text
+                && let raster::Bitmap::Visible(line) = &text.bitmap
+            {
+                line.park(window);
+            }
             return;
         }
-        let paint = |window: &mut Window| match self.text {
+        let mut paint = |window: &mut Window| match self.text {
             DrawText::Regular { viewport: bounds, text, stable_glyphs } => {
                 window.with_content_mask(
                     (bounds != viewport).then_some(ContentMask { bounds }),
@@ -861,7 +959,13 @@ impl Motion {
     }
 }
 
-fn choose_lane(motion: &mut Motion, active: &[Item], height: Pixels, style: Style, own: bool) -> bool {
+fn choose_lane<'a>(
+    motion: &mut Motion,
+    active: impl Iterator<Item = &'a Item> + Clone,
+    height: Pixels,
+    style: Style,
+    own: bool,
+) -> bool {
     let area = f32::from(height) * style.area;
     let step = (style.font_size * style.line_height).max(motion.height);
     if motion.height > area {
@@ -875,7 +979,15 @@ fn choose_lane(motion: &mut Motion, active: &[Item], height: Pixels, style: Styl
         } else {
             offset
         };
-        let conflicts = active.iter().filter(|other| motion.overlaps(&other.motion)).count();
+        let conflicts = active
+            .clone()
+            .filter(|other| motion.overlaps(&other.motion))
+            .take(if own || (style.massive && motion.velocity != 0.) {
+                best.0
+            } else {
+                1
+            })
+            .count();
         if conflicts == 0 {
             return true;
         }
@@ -902,6 +1014,8 @@ fn jump_time(text: &str, duration: f64) -> Option<(std::ops::Range<usize>, u64)>
 }
 
 struct Text {
+    #[cfg(target_os = "macos")]
+    bitmap: raster::Bitmap,
     jump: Option<Jump>,
     counter: Option<Box<Counter>>,
     parts: Vec<TextPart>,
@@ -918,7 +1032,6 @@ struct TextPart {
     color: Hsla,
     gradient_width: Option<Pixels>,
     edge: color::Edge,
-    artwork: Option<Box<color::Artwork>>,
     emote: Option<Box<Emote>>,
 }
 
@@ -940,7 +1053,9 @@ impl TextPart {
 
 impl Emote {
     fn update(&mut self, elapsed: Duration, window: &mut Window, cx: &mut App) -> bool {
-        self.image = emote::load(&self.url, window, cx);
+        if self.image.is_none() {
+            self.image = emote::load(&self.url, window, cx);
+        }
         self.frame = 0;
         let Some(image) = &self.image else { return false };
         if image.frame_count() <= 1 || cx.reduce_motion() {
@@ -964,6 +1079,17 @@ impl Emote {
 }
 
 impl Text {
+    fn has_bitmap(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            matches!(self.bitmap, raster::Bitmap::Visible(_))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
     fn regular(
         cue: &Cue,
         font_size: f32,
@@ -1021,7 +1147,6 @@ impl Text {
                 offset,
                 color,
                 gradient_width: None,
-                artwork: None,
                 emote,
             });
         }
@@ -1037,6 +1162,8 @@ impl Text {
             jump.underline.origin.y = center + px(font_size * 0.45);
         }
         Self {
+            #[cfg(target_os = "macos")]
+            bitmap: Default::default(),
             jump,
             counter: None,
             parts,
@@ -1086,6 +1213,12 @@ impl Text {
         if let Some(counter) = &self.counter {
             counter.paint(origin, offset_x, opacity, window);
         }
+        #[cfg(target_os = "macos")]
+        if let raster::Bitmap::Visible(line) = &self.bitmap
+            && line.paint(origin + point(offset_x, px(0.)), window)
+        {
+            return;
+        }
         for part in &self.parts {
             if let Some(emote) = &part.emote
                 && emote.paint(origin + point(self.padding_x + offset_x, px(0.)), window)
@@ -1097,18 +1230,13 @@ impl Text {
             if origin.y < mask.top() - line.font_size || origin.y > mask.bottom() + line.font_size {
                 continue;
             }
-            if let Some(artwork) = &part.artwork
-                && artwork.paint(origin + point(offset_x, px(0.)), window)
-            {
-                continue;
-            }
+            let left = mask.left() - line.font_size - offset_x;
+            let right = mask.right() + line.font_size - offset_x;
             let glyphs = || {
                 line.runs.iter().flat_map(|run| {
                     run.glyphs.iter().filter_map(move |glyph| {
                         let at = origin + glyph.position;
-                        let x = at.x + offset_x;
-                        (x >= mask.left() - line.font_size && x <= mask.right() + line.font_size)
-                            .then_some((run.font_id, glyph, at))
+                        (at.x >= left && at.x <= right).then_some((run.font_id, glyph, at))
                     })
                 })
             };
@@ -1121,52 +1249,44 @@ impl Text {
                 color.opacity(opacity)
             };
             if self.outline > 0. {
-                for (font, glyph, at) in glyphs().filter(|(_, glyph, _)| !glyph.is_emoji) {
-                    let edge = part.edge;
-                    if !edge.halo {
-                        let _ = window.paint_glyph_outline(
-                            at,
-                            font,
-                            glyph.id,
-                            line.font_size,
-                            px(edge.width),
-                            glyph_color(glyph.position.x).opacity(edge.stroke_alpha),
-                        );
-                    }
-                    let (ink, dy) = if edge.halo { (0xffffff, 0.) } else { (0, 1.) };
-                    let shadow: Hsla = rgb(ink).into();
-                    let radius = px(edge.blur * 0.5);
-                    let sample_alpha = if edge.halo { 0.14 } else { 0.24 };
-                    for (x, y) in [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)] {
+                let edge = part.edge;
+                window.paint_layer(|window| {
+                    for (font, glyph, at) in glyphs().filter(|(_, glyph, _)| !glyph.is_emoji) {
                         if edge.halo {
-                            let offset = point(px(edge.width * x), px(edge.width * y));
-                            let _ = window.paint_glyph(
-                                at + offset,
+                            let halo = Hsla::from(rgb(0xffffff)).opacity(edge.stroke_alpha * opacity);
+                            for (x, y) in [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)] {
+                                let offset = point(px(edge.width * x), px(edge.width * y));
+                                let _ = window.paint_glyph(
+                                    at + offset,
+                                    font,
+                                    glyph.id,
+                                    line.font_size,
+                                    halo,
+                                );
+                            }
+                        } else {
+                            let _ = window.paint_glyph_outline(
+                                at,
                                 font,
                                 glyph.id,
                                 line.font_size,
-                                shadow.opacity(edge.stroke_alpha * 0.5 * opacity),
+                                px(edge.width),
+                                glyph_color(glyph.position.x).opacity(edge.stroke_alpha),
                             );
                         }
-                        let offset = point(radius * x, px(dy) + radius * y);
-                        let _ = window.paint_glyph(
-                            at + offset,
-                            font,
-                            glyph.id,
-                            line.font_size,
-                            shadow.opacity(sample_alpha * opacity),
-                        );
                     }
-                }
+                });
             }
-            for (font, glyph, at) in glyphs() {
-                if glyph.is_emoji {
-                    let _ = window.paint_emoji(at, font, glyph.id, line.font_size);
-                    continue;
+            window.paint_layer(|window| {
+                for (font, glyph, at) in glyphs() {
+                    if glyph.is_emoji {
+                        let _ = window.paint_emoji(at, font, glyph.id, line.font_size);
+                        continue;
+                    }
+                    let color = glyph_color(glyph.position.x);
+                    let _ = window.paint_glyph(at, font, glyph.id, line.font_size, color);
                 }
-                let color = glyph_color(glyph.position.x);
-                let _ = window.paint_glyph(at, font, glyph.id, line.font_size, color);
-            }
+            });
         }
     }
 }
@@ -1244,7 +1364,7 @@ mod tests {
         assert_eq!(jump_time("0:00", 0.), None);
     }
 
-    fn layout() -> Layout {
+    pub(super) fn layout() -> Layout {
         let style = Style {
             font_size: 20.,
             font_weight: 400,
@@ -1283,7 +1403,7 @@ mod tests {
                     .child(ViewElement::new(VideoOverlay {
                         overlay: self.overlay.clone(),
                         cues: self.cues.clone(),
-                        style: layout().style,
+                        style: Style { outline: color::STANDARD_OUTLINE, ..layout().style },
                         timeline: Timeline::Video {
                             picture: size(px(500.), px(200.)),
                             seek_revision: 0,
@@ -1308,7 +1428,7 @@ mod tests {
                 mode: Mode::Scroll,
                 font_size: None,
                 color: 0xffffff,
-                colorful: false,
+                colorful: true,
                 parts: smallvec::smallvec![Part::Text("moving".into())],
                 advanced: None,
                 own: false,
@@ -1319,6 +1439,12 @@ mod tests {
         let (overlay, initial) = cx.update(|_, cx| {
             let player = player.read(cx);
             (player.overlay.clone(), player.renders)
+        });
+        let line = cx.update(|_, cx| {
+            let state = overlay.read(cx).state.borrow();
+            let part = &state.layout.as_ref().unwrap().active[0].text.parts[0];
+            assert_eq!(part.gradient_width, Some(part.line.width));
+            part.line.clone()
         });
         for tick in 1..=60 {
             cx.update(|window, cx| {
@@ -1332,13 +1458,17 @@ mod tests {
         cx.update(|window, cx| {
             assert_eq!(window.simulate_next_frame(cx), 0);
             let state = overlay.read(cx).state.borrow();
-            assert_eq!(state.layout.as_ref().unwrap().position, 2.);
+            let layout = state.layout.as_ref().unwrap();
+            assert_eq!(layout.position, 2.);
+            assert!(Arc::ptr_eq(&line, &layout.active[0].text.parts[0].line));
             assert_eq!(player.read(cx).renders - initial, 0);
         });
     }
 
     fn sample_text() -> Text {
         Text {
+            #[cfg(target_os = "macos")]
+            bitmap: Default::default(),
             jump: None,
             counter: None,
             parts: Vec::new(),
@@ -1420,7 +1550,6 @@ mod tests {
                 |_, _, _| (),
                 |_, _, window, cx| {
                     let mut layout = layout();
-                    layout.fonts_ready = true;
                     let mut motion = advanced_entry(None).motion;
                     Arc::make_mut(&mut motion).alpha = (1., 1.);
                     let cue = Cue {

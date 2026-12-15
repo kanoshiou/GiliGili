@@ -83,7 +83,7 @@ impl LiveView {
                                     ui::page::icon_button("live-chat-clear", IconName::Trash, "清屏")
                                         .on_click(cx.listener(|view, event, window, cx| {
                                             focus_after_pointer(event, &view.focus, window, cx);
-                                            view.clear_chat();
+                                            view.clear_chat(cx);
                                             view.chat.session.selected = None;
                                             cx.notify();
                                         })),

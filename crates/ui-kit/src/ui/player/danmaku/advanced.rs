@@ -1,12 +1,12 @@
-use std::{fmt::Write as _, num::NonZeroU32};
+use std::{cell::RefCell, fmt::Write as _, num::NonZeroU32};
 
 use app_core::danmaku::Advanced;
 use gpui::{Radians, Size, TransformationMatrix};
-use gpui_kit::{App, Asset, Bounds, Font, Hsla, Pixels, Point, Window, point, px, rgb, size};
+use gpui_kit::{App, Bounds, Font, Pixels, Point, Window, point, px, rgb, size};
 
 use super::{
     Cue, Text, TextPart,
-    color::{Edge, MAX_RASTER_SIDE, MAX_RASTER_PIXELS, STANDARD_OUTLINE, escape},
+    color::{Artwork, Edge, STANDARD_OUTLINE, VIP, escape},
     shape,
 };
 use crate::ui::theme::InterfaceFonts;
@@ -37,30 +37,16 @@ fn advanced_font(requested: Option<&str>, installed: &[String], fallback: &Font)
     }
 }
 
-pub(super) struct SvgFonts;
-
-impl Asset for SvgFonts {
-    type Source = ();
-    type Output = ();
-
-    fn load(_: (), cx: &mut App) -> impl Future<Output = ()> + Send + 'static {
-        let renderer = cx.svg_renderer();
-        async move {
-            let _ = renderer.parse_svg(r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><text font-family="sans-serif" font-weight="600" y="24">弹</text></svg>"#.as_bytes());
-        }
-    }
-}
-
 pub(super) enum AdvancedText {
     Plain(Text),
-    Vector(VectorText),
+    Vector(Box<VectorText>),
 }
 
 impl AdvancedText {
     pub(super) fn extent(&self) -> [f32; 2] {
         match self {
             Self::Plain(text) => [text.width.into(), text.height.into()],
-            Self::Vector(text) => text.extent,
+            Self::Vector(text) => [text.fallback.width.into(), text.fallback.height.into()],
         }
     }
 
@@ -68,9 +54,8 @@ impl AdvancedText {
         cue: &Cue,
         motion: &Advanced,
         fallback: &Font,
-        translucent: bool,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
     ) -> Self {
         let installed = cx
             .try_global::<InterfaceFonts>()
@@ -95,11 +80,12 @@ impl AdvancedText {
                 line,
                 offset: point(px(0.), baseline),
                 color,
-                artwork: None,
                 emote: None,
             });
         }
-        let mut text = Text {
+        let text = Text {
+            #[cfg(target_os = "macos")]
+            bitmap: Default::default(),
             jump: None,
             counter: None,
             parts,
@@ -115,170 +101,114 @@ impl AdvancedText {
             && (transformed
                 || (!opaque && motion.outline && !text.parts.iter().any(TextPart::has_emoji)))
         {
-            Self::Vector(VectorText::new(
-                &text,
-                motion,
-                &font,
-                translucent || !opaque,
-                window.scale_factor(),
-            ))
-        } else {
-            if opaque && (motion.outline || cue.colorful) {
-                text.prepare_color(cue, &font, motion.text.lines());
-            }
-            Self::Plain(text)
-        }
-    }
-
-    pub(super) fn warm(&mut self, window: &mut Window, cx: &mut App) {
-        match self {
-            Self::Plain(text) => text.warm_color(window, cx),
-            Self::Vector(text) => {
-                let tile = text.tile;
-                let transform = TransformationMatrix::unit();
-                let clear = gpui_kit::transparent_black();
-                text.fill.paint(tile, transform, clear, window, cx);
-                if let Some(outline) = &text.outline {
-                    outline.paint(tile, transform, clear, window, cx);
-                }
+            let mut artwork = vector_artwork(&text, motion, &font, cue.color);
+            if artwork.start(window, cx) {
+                return Self::Vector(Box::new(VectorText {
+                    fallback: text,
+                    artwork,
+                    fade: Default::default(),
+                }));
             }
         }
+        Self::Plain(text)
     }
 
     pub(super) fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
         match self {
             Self::Plain(text) => text.bounds(origin),
-            Self::Vector(text) => Bounds::new(origin + text.bounds.origin, text.bounds.size),
+            Self::Vector(text) if text.artwork.failed() => text.fallback.bounds(origin),
+            Self::Vector(text) => {
+                Bounds::new(origin + text.artwork.bounds.origin, text.artwork.bounds.size)
+            }
         }
     }
 
-    pub(super) fn paint(
-        &self,
-        origin: Point<Pixels>,
-        opacity: f32,
-        window: &mut Window,
-        cx: &gpui_kit::App,
-    ) {
+    pub(super) fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &mut App) {
         match self {
             Self::Plain(text) => text.paint(origin, opacity, false, window),
+            Self::Vector(text) if text.artwork.failed() => {
+                text.fallback.paint(origin, opacity, false, window)
+            }
             Self::Vector(text) => text.paint(origin, opacity, window, cx),
         }
     }
 }
 
 pub(super) struct VectorText {
-    extent: [f32; 2],
-    bounds: Bounds<Pixels>,
-    transform: TransformationMatrix,
-    tile: Bounds<Pixels>,
-    color: Hsla,
-    edge: Edge,
-    fill: SvgMask,
-    outline: Option<SvgMask>,
+    fallback: Text,
+    artwork: Artwork,
+    fade: RefCell<gpui::Interactivity>,
+}
+
+fn vector_artwork(text: &Text, motion: &Advanced, font: &Font, color: u32) -> Artwork {
+    let part = &text.parts[0];
+    let edge = part.edge;
+    let font_size = f32::from(part.line.font_size);
+    let extent = [f32::from(text.width), f32::from(text.height)];
+    let padding = (font_size * 0.2).ceil();
+    let width = (extent[0] + padding * 2.).ceil();
+    let height = (extent[1] + padding * 2.).ceil();
+    let canvas = size(px(width), px(height));
+    let transform = TransformationMatrix::unit()
+        .rotate(Radians(motion.rotation.to_radians()))
+        .scale(size(motion.horizontal_scale, 1.));
+    let offset = transform.apply(point(px(-padding), px(-padding)));
+    let transform = TransformationMatrix {
+        translation: [offset.x.into(), offset.y.into()],
+        ..transform
+    };
+    let bounds = transformed_bounds(canvas, transform).dilate(px(edge.padding()));
+    let mut lines = String::new();
+    for (line, part) in motion.text.lines().zip(&text.parts) {
+        let baseline = f32::from(part.offset.y) + padding;
+        let length = part.line.width;
+        let label = escape(&line.replace(char::is_control, " "));
+        let _ = write!(
+            lines,
+            r#"<text x="{padding}" y="{baseline}" textLength="{length}" lengthAdjust="spacingAndGlyphs">{label}</text>"#
+        );
+    }
+    let family = escape(&font.family);
+    let weight = font.weight.0;
+    let [[a, c], [b, d]] = transform.rotation_scale;
+    let [x, y] = transform.translation;
+    let x = x - f32::from(bounds.left());
+    let y = y - f32::from(bounds.top());
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    let effects = edge.svg(Bounds::new(Point::default(), bounds.size));
+    let (gradient, fill) = if part.gradient_width.is_some() {
+        let [pink, violet, blue] = VIP;
+        (
+            format!(
+                r##"<linearGradient id="vip"><stop stop-color="#{pink:06x}"/><stop offset=".5" stop-color="#{violet:06x}"/><stop offset="1" stop-color="#{blue:06x}"/></linearGradient>"##
+            ),
+            "url(#vip)".to_owned(),
+        )
+    } else {
+        (String::new(), format!("#{color:06x}"))
+    };
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}"><defs>{gradient}<g id="label" transform="matrix({a} {b} {c} {d} {x} {y})" font-family="{family}, sans-serif" font-size="{font_size}" font-weight="{weight}" xml:space="preserve">{lines}</g></defs>{effects}<use xlink:href="#label" fill="{fill}"/></svg>"##
+    );
+    Artwork::new(svg, bounds, &font.family)
 }
 
 impl VectorText {
-    fn new(text: &Text, motion: &Advanced, font: &Font, translucent: bool, scale: f32) -> Self {
-        let part = &text.parts[0];
-        let edge = part.edge;
-        let color = part.color;
-        let font_size = f32::from(part.line.font_size);
-        let extent = [f32::from(text.width), f32::from(text.height)];
-        let padding = (font_size * 0.2).ceil();
-        let width = (extent[0] + padding * 2.).ceil();
-        let height = (extent[1] + padding * 2.).ceil();
-        let canvas = size(px(width), px(height));
-        let (tile, stretch) = raster_size(canvas, scale);
-        let raster_width = (f32::from(tile.size.width) * scale).round();
-        let raster_height = (f32::from(tile.size.height) * scale).round();
-        let transform = TransformationMatrix::unit()
-            .rotate(Radians(motion.rotation.to_radians()))
-            .scale(size(motion.horizontal_scale, 1.));
-        let offset = transform.apply(point(px(-padding), px(-padding)));
-        let transform = TransformationMatrix {
-            translation: [offset.x.into(), offset.y.into()],
-            ..transform
-        };
-        let bounds = transformed_bounds(canvas, transform).dilate(px(edge.padding()));
-        let mut lines = String::new();
-        for (line, part) in motion.text.lines().zip(&text.parts) {
-            let baseline = f32::from(part.offset.y) + padding;
-            let length = part.line.width;
-            let label = escape(&line.replace(char::is_control, " "));
-            let _ = write!(
-                lines,
-                r#"<text x="{padding}" y="{baseline}" textLength="{length}" lengthAdjust="spacingAndGlyphs">{label}</text>"#
-            );
-        }
-        let family = escape(&font.family);
-        let weight = font.weight.0;
-        let mask = |body: &str| {
-            SvgMask::new(format!(
-                r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{raster_width}" height="{raster_height}" viewBox="0 0 {width} {height}" preserveAspectRatio="none"><defs><g id="label" font-family="{family}, sans-serif" font-size="{font_size}" font-weight="{weight}" xml:space="preserve">{lines}</g></defs>{body}</svg>"##
-            ))
-        };
-        let fill = mask(r##"<use xlink:href="#label"/>"##);
-        let outline = (translucent && edge.width > 0.).then(|| {
-            let thickness = edge.width * 2.;
-            mask(&format!(r##"<mask id="edge"><rect width="{width}" height="{height}" fill="white"/><use xlink:href="#label" fill="black"/></mask><use xlink:href="#label" mask="url(#edge)" fill="none" stroke="white" stroke-width="{thickness}" stroke-linejoin="round"/>"##))
-        });
-        let transform = transform.scale(stretch);
-        Self {
-            extent,
-            bounds,
-            transform,
-            tile,
-            color,
-            edge,
-            fill,
-            outline,
-        }
-    }
-
-    fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &App) {
-        let bounds = Bounds::new(origin + self.bounds.origin, self.bounds.size);
+    fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &mut App) {
+        let bounds = self.artwork.bounds + origin;
         if opacity <= 0. || !bounds.intersects(&window.content_mask().bounds) {
             return;
         }
-        let scale = window.scale_factor();
-        let tile = self.tile;
-        let [x, y] = self.transform.translation;
-        let transform = TransformationMatrix {
-            translation: [(f32::from(origin.x) + x) * scale, (f32::from(origin.y) + y) * scale],
-            ..self.transform
-        };
-        let edge = self.edge;
-        if edge.width > 0. {
-            let shadow: Hsla = rgb(if edge.halo { 0xffffff } else { 0 }).into();
-            if let Some(outline) = &self.outline {
-                outline.paint(tile, transform, shadow.opacity(opacity * edge.stroke_alpha), window, cx);
-            } else {
-                for (dx, dy) in [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)] {
-                    let mut at = transform;
-                    at.translation[0] += dx * edge.width * scale;
-                    at.translation[1] += dy * edge.width * scale;
-                    self.fill.paint(
-                        tile,
-                        at,
-                        shadow.opacity(edge.stroke_alpha * opacity * 0.65),
-                        window,
-                        cx,
-                    );
-                    let mut at = transform;
-                    at.translation[0] += dx * edge.blur * scale;
-                    at.translation[1] += (dy * edge.blur + if edge.halo { 0. } else { 1. }) * scale;
-                    self.fill.paint(
-                        tile,
-                        at,
-                        shadow.opacity(opacity * if edge.halo { 0.12 } else { 0.2 }),
-                        window,
-                        cx,
-                    );
-                }
-            }
+        if opacity >= 1. {
+            self.artwork.paint(origin, window);
+        } else {
+            let mut fade = self.fade.borrow_mut();
+            fade.base_style.opacity = Some(opacity);
+            fade.paint(None, None, bounds, None, window, cx, |_, window, _| {
+                self.artwork.paint(origin, window);
+            });
         }
-        self.fill
-            .paint(tile, transform, self.color.opacity(opacity), window, cx);
     }
 }
 
@@ -293,46 +223,6 @@ fn transformed_bounds(canvas: Size<Pixels>, transform: TransformationMatrix) -> 
         max = max.max(&at);
     }
     Bounds::from_corners(min, max)
-}
-
-fn raster_size(canvas: Size<Pixels>, scale: f32) -> (Bounds<Pixels>, Size<f32>) {
-    let width = f32::from(canvas.width) * scale;
-    let height = f32::from(canvas.height) * scale;
-    let ratio = (MAX_RASTER_SIDE / width.max(height))
-        .min((MAX_RASTER_PIXELS / (width * height)).sqrt())
-        .min(1.);
-    let factor = gpui::SMOOTH_SVG_SCALE_FACTOR;
-    let w = (width * ratio / factor).floor().max(1.);
-    let h = (height * ratio / factor).floor().max(1.);
-    let tile = Bounds::new(Point::default(), size(px(w / scale), px(h / scale)));
-    (tile, size(width / w, height / h))
-}
-
-struct SvgMask {
-    key: gpui_kit::SharedString,
-    data: String,
-}
-
-impl SvgMask {
-    fn new(data: String) -> Self {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        data.hash(&mut hash);
-        let key = format!("advanced-danmaku-{:016x}", hash.finish()).into();
-        Self { key, data }
-    }
-
-    fn paint(
-        &self,
-        bounds: Bounds<Pixels>,
-        transform: TransformationMatrix,
-        color: Hsla,
-        window: &mut Window,
-        cx: &gpui_kit::App,
-    ) {
-        let _ =
-            window.paint_svg(bounds, self.key.clone(), Some(self.data.as_bytes()), transform, color, cx);
-    }
 }
 
 #[cfg(test)]
@@ -361,39 +251,50 @@ mod tests {
     }
 
     #[test]
-    fn rotation_tint_and_fade_share_the_untransformed_fill() {
+    fn transformed_text_preserves_tint_and_mirrored_bounds() {
         let mut app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
-        app.add_empty_window().update(|window, cx| {
-            let build = |motion: &Advanced, color| {
-                let cue = Cue {
-                    occurrences: Default::default(),
-                    position: 96.,
-                    mode: app_core::danmaku::Mode::Advanced,
-                    font_size: NonZeroU32::new(44),
-                    color,
-                    colorful: false,
-                    parts: Default::default(),
-                    advanced: Some(std::sync::Arc::new(motion.clone())),
-                    own: false,
-                };
-                match AdvancedText::new(&cue, motion, &Font::default(), false, window, cx) {
-                    AdvancedText::Vector(text) => Some(text),
-                    AdvancedText::Plain(_) => None,
-                }
-            };
+        app.add_empty_window().update(|window, _| {
             let mut motion = sample_motion();
-            let first = build(&motion, 0xffffff).unwrap();
+            let font = Font { family: "Helvetica".into(), ..Font::default() };
+            let mut text = Text {
+                #[cfg(target_os = "macos")]
+                bitmap: Default::default(),
+                jump: None,
+                counter: None,
+                width: px(500.),
+                height: px(44.),
+                padding_x: px(0.),
+                outline: STANDARD_OUTLINE,
+                own: false,
+                parts: vec![TextPart {
+                    edge: Edge::new(44., STANDARD_OUTLINE, 0xffffff, false),
+                    gradient_width: None,
+                    line: shape(motion.text.clone(), 44., &font, window),
+                    offset: point(px(0.), px(35.)),
+                    color: rgb(0xffffff).into(),
+                    emote: None,
+                }],
+            };
+            let first = vector_artwork(&text, &motion, &font, 0xffffff);
             motion.rotation = 270.;
             motion.horizontal_scale = -0.5;
             motion.alpha = (1., 0.);
-            let second = build(&motion, 0x222222).unwrap();
-            assert_eq!(first.fill.key, second.fill.key);
-            assert_eq!(first.tile, second.tile);
+            let second = vector_artwork(&text, &motion, &font, 0x222222);
             assert_ne!(first.bounds, second.bounds);
-            assert!(first.outline.is_none());
-            assert!(second.outline.is_some());
-            assert!(!first.fill.data.contains("feGaussianBlur"));
-            assert!(!second.outline.unwrap().data.contains("feGaussianBlur"));
+            assert!(second.source.contains("#222222"));
+            assert!(second.source.contains("matrix("));
+            motion.text = "MWMWMW".into();
+            text.parts[0].gradient_width = Some(text.width);
+            let gradient = vector_artwork(&text, &motion, &font, 0xffffff);
+            assert!(gradient.source.contains("url(#vip)"));
+            #[cfg(target_os = "macos")]
+            {
+                let image =
+                    super::super::color::rasterize(&gradient.source, "Helvetica", 128, 640).unwrap();
+                let pixels = image.as_bytes(0).unwrap().as_chunks::<4>().0;
+                assert!(pixels.iter().any(|p| p[3] > 245 && p[0] > p[2]));
+                assert!(pixels.iter().any(|p| p[3] > 245 && p[0] < p[2]));
+            }
         });
     }
 
@@ -407,22 +308,6 @@ mod tests {
         assert!(f32::from(bounds.right()).abs() < 0.001);
         assert!((f32::from(bounds.top()) + 100.).abs() < 0.001);
         assert!(f32::from(bounds.bottom()).abs() < 0.001);
-    }
-
-    #[test]
-    fn raster_budget_includes_supersampling_and_preserves_display_size() {
-        for scale in [1., 1.25, 2., 3.] {
-            for (w, h) in [(1520., 80.), (50000., 20.), (256., 50000.), (8000., 8000.)] {
-                let (tile, stretch) = raster_size(size(px(w), px(h)), scale);
-                let width = (f32::from(tile.size.width) * scale).round();
-                let height = (f32::from(tile.size.height) * scale).round();
-                let factor = gpui::SMOOTH_SVG_SCALE_FACTOR;
-                assert!(width.max(height) * factor <= MAX_RASTER_SIDE);
-                assert!(width * height * factor * factor <= MAX_RASTER_PIXELS);
-                assert!((width * stretch.width / scale - w).abs() < 0.01);
-                assert!((height * stretch.height / scale - h).abs() < 0.01);
-            }
-        }
     }
 
     #[test]

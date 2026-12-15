@@ -44,6 +44,7 @@ impl DetailView {
         self.media.reset_quality_monitor();
         self.watched.break_continuity();
         self.detach_player_surface(Some(window), cx);
+        self.danmaku.clear_overlay(cx);
         self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
         self.return_playback = Some(restart);
         if let Some(watch) = &mut self.watch {

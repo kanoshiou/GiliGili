@@ -303,6 +303,10 @@ impl DanmakuState {
         }
     }
 
+    pub(super) fn clear_overlay(&self, cx: &App) {
+        self.overlay.read(cx).clear();
+    }
+
     pub(super) fn release_overlay(&mut self, cx: &mut Context<DetailView>) {
         self.mask = Mask::default();
         self.timeline_page = None;
@@ -491,6 +495,9 @@ impl DetailView {
         let previous_enabled = self.danmaku.prefs.enabled;
         let previous_avoid_subjects = self.danmaku.avoid_subjects();
         self.danmaku.set_prefs(prefs, error);
+        if previous_enabled && !self.danmaku.prefs.enabled {
+            self.danmaku.clear_overlay(cx);
+        }
         if self.danmaku.prefs.enabled
             && (!previous_enabled || (self.danmaku.avoid_subjects() && !previous_avoid_subjects))
         {
@@ -815,7 +822,9 @@ impl DetailView {
             && !matches!(progress, Progress::Seeking { .. })
             && status.phase != Phase::Ended;
         let interaction = interaction.filter(|_| state.prefs.hover_actions);
-        if !visible || interaction.is_none() {
+        if !visible {
+            overlay.clear();
+        } else if interaction.is_none() {
             overlay.clear_hover();
         }
         visible.then(|| {

@@ -32,5 +32,11 @@ tempfile.workspace = true
 ui-core.workspace = true
 url.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "21.0.0"
+core-graphics = "0.24"
+font-kit = { package = "zed-font-kit", git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", default-features = false, features = ["source"] }
+resvg = { workspace = true, features = ["text", "memmap-fonts"] }
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
