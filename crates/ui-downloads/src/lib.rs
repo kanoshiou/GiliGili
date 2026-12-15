@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gpui_kit::{Div, ObjectFit, div, img, prelude::*};
 
 pub use download_panel::{DownloadPanel, Origin};
-pub use downloads::{Downloads, ProgressChanged, RefreshRequest, Refreshed, cache_path, global, init};
+pub use downloads::{Downloads, ProgressChanged, RefreshRequest, Refreshed, cache_path, global, init, start};
 
 pub fn cache_cover(path: Option<PathBuf>, fit: ObjectFit) -> Div {
     div()

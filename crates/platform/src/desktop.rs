@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::{APP_ID, APP_NAME};
 #[cfg(target_os = "linux")]
 use entry::{desktop_entry_path, write_desktop_entry};
-pub use geometry::PipZoom;
-use geometry::{Placement, Screen};
+pub use geometry::{PipZoom, Placement};
+use geometry::Screen;
 #[cfg(target_os = "linux")]
 pub use geometry::{place_x11, x11_has_compositor};
 #[cfg(target_os = "macos")]
@@ -166,6 +166,7 @@ pub trait DesktopView: Render {
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>);
+    fn all_windows_hidden(cx: &mut App);
     fn open_target(&mut self, target: links::Target, window: &mut Window, cx: &mut Context<Self>);
 }
 
@@ -173,13 +174,14 @@ impl<T: DesktopView> Desktop<T> {
     pub fn open(
         cx: &mut App,
         prefs: WindowPrefs,
+        placement: Option<Placement>,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
         #[cfg(target_os = "linux")]
         WaylandCapabilities::init(cx);
         cx.set_global(Self {
             prefs,
-            placement: Placement::load(),
+            placement,
             screens: Screen::all(cx),
             view: None,
             main: MainWindow::Closed,
@@ -222,10 +224,16 @@ impl<T: DesktopView> Desktop<T> {
             cfg!(target_os = "linux") && cx.compositor_name() == "X11" && desktop.placement.is_some();
         let (mut options, bounds) = Self::window_options(desktop, desktop.placement.as_ref(), cx);
         options.inactive_frame_interval = None;
+        #[cfg(target_os = "macos")]
+        {
+            options.show = false;
+        }
         if place_x11 {
             options.window_bounds = Some(WindowBounds::Windowed(bounds.get_bounds()));
         }
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            native_window::present_after_draw(window, cx);
             let view = build(window, cx);
             let observers = view.update(cx, |view, cx| {
                 view.attach_window(window, cx);
@@ -574,9 +582,12 @@ impl<T: DesktopView> Desktop<T> {
             let _ = view.update(cx, |view, cx| view.prepare_window_close(window, cx));
             window.remove_window();
             let desktop = cx.global::<Self>();
-            if desktop.main.shown().is_none() && desktop.browsers.is_empty() && !desktop.keeps_running()
-            {
-                cx.defer(|cx| cx.quit());
+            if desktop.main.shown().is_none() && desktop.browsers.is_empty() {
+                if desktop.keeps_running() {
+                    T::all_windows_hidden(cx);
+                } else {
+                    cx.defer(|cx| cx.quit());
+                }
             }
         }
     }
@@ -599,6 +610,9 @@ impl<T: DesktopView> Desktop<T> {
             window.remove_window();
         }
         cx.global_mut::<Self>()._capture = None;
+        if cx.global::<Self>().browsers.is_empty() {
+            T::all_windows_hidden(cx);
+        }
         Self::refresh_tray(cx);
     }
 

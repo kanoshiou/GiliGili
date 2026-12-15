@@ -1,14 +1,74 @@
-use gpui_kit::{Context, Entity, Window};
+use gpui_kit::{App, AppContext, Context, Entity, Subscription, Window};
 use ui_core::{actions::OpenSettings, navigation::SettingsSection};
-use ui_settings::{SettingsEvent, SettingsView, SettingsVisit};
+use ui_settings::{SettingsEvent, SettingsPersistence, SettingsView, SettingsVisit};
 
 use super::{Destination, MineTab, Subpage, Page, Route};
 use crate::{MainView, PageContent};
 
+pub(crate) enum SettingsPanel {
+    Deferred {
+        error: Option<String>,
+        sample: Option<ui_core::playback::CdnSample>,
+        wallpaper: Option<crate::startup::WallpaperJob>,
+    },
+    Ready {
+        view: Entity<SettingsView>,
+        _events: Subscription,
+    },
+}
+
+impl SettingsPanel {
+    pub(crate) fn view(&self) -> Option<&Entity<SettingsView>> {
+        match self {
+            Self::Ready { view, .. } => Some(view),
+            Self::Deferred { .. } => None,
+        }
+    }
+
+    pub(crate) fn error<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        match self {
+            Self::Ready { view, .. } => view.read(cx).error(),
+            Self::Deferred { error, .. } => error.as_deref(),
+        }
+    }
+}
+
 impl MainView {
+    pub(crate) fn settings_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SettingsView> {
+        let (error, sample, wallpaper) = match &mut self.settings_panel {
+            SettingsPanel::Ready { view, .. } => return view.clone(),
+            SettingsPanel::Deferred { error, sample, wallpaper } => {
+                (error.take(), sample.take(), wallpaper.take())
+            }
+        };
+        let main = cx.weak_entity();
+        let persistence = SettingsPersistence::new(
+            move |next, window, cx| {
+                main.update(cx, |view, cx| view.save_settings(next, window, cx))
+                    .map_err(|_| "设置窗口已关闭。".to_owned())?
+            },
+            Self::publish_settings,
+        );
+        let view = cx.new(|cx| {
+            let mut view =
+                SettingsView::new(error, wallpaper, self.account_view.clone(), persistence, window, cx);
+            if let Some(sample) = sample {
+                view.set_cdn_sample(sample);
+            }
+            view
+        });
+        let events = cx.subscribe_in(&view, window, Self::handle_settings_event);
+        self.settings_panel = SettingsPanel::Ready { view: view.clone(), _events: events };
+        view
+    }
+
     pub(crate) fn handle_settings_event(
         &mut self,
-        _: &Entity<SettingsView>,
+        settings: &Entity<SettingsView>,
         event: &SettingsEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -17,8 +77,7 @@ impl MainView {
             SettingsEvent::SelectSection(section) => self.select_settings_section(section, window, cx),
             SettingsEvent::OpenShortcutSearch => {
                 self.select_settings_section(SettingsSection::Shortcuts, window, cx);
-                self.settings_view
-                    .update(cx, |view, cx| view.focus_shortcut_search(window, cx));
+                settings.update(cx, |view, cx| view.focus_shortcut_search(window, cx));
             }
             SettingsEvent::SetIncognito(mode) => self.set_incognito(mode, window, cx),
             SettingsEvent::ChooseRecommendationSource(source) => {

@@ -118,6 +118,18 @@ fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> 
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn present_after_draw(window: &Window, cx: &mut App) {
+    window.defer(cx, |window, _| {
+        if let Some(native) = ns_window(window) {
+            native.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            native.makeKeyAndOrderFront(None);
+        } else {
+            window.activate_window();
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn hide(window: &Window, cx: &App) -> bool {
     let Some(window) = ns_window(window) else {
         return false;

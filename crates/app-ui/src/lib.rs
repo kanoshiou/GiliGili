@@ -101,7 +101,7 @@ use ui_dynamics as dynamics_view;
 use ui_library::{favorites_view, library_view, pgc_reviews, relations_view};
 use ui_messages as messages_view;
 use ui_search as search_view;
-use ui_settings::{SettingsPersistence, SettingsView, SettingsVisit};
+use ui_settings::SettingsVisit;
 use ui_account as account_view;
 use ui_comments::{self as comments, CommentsView};
 use ui_detail as detail;
@@ -207,7 +207,8 @@ struct WindowStartup {
     home_tab: HomeTab,
     home_feeds: HomeFeeds,
     route: StartupRoute,
-    wallpaper: Option<ui::wallpaper::PreparedWallpaper>,
+    accounts: Result<account_view::SavedAccounts, String>,
+    wallpaper: Option<startup::WallpaperJob>,
 }
 
 struct MainView {
@@ -232,7 +233,7 @@ struct MainView {
     pgc_library: pgc_browse::PgcLibrary,
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
-    settings_view: Entity<SettingsView>,
+    settings_panel: navigation::SettingsPanel,
     live_input: Entity<InputState>,
     live_input_invalid: bool,
     link_request: Option<Task<()>>,
@@ -247,7 +248,6 @@ struct MainView {
     _follow_snapshot_changes: Subscription,
     _incognito: Subscription,
     _message_events: Subscription,
-    _settings_events: Subscription,
     _account_view_events: Subscription,
     _account_events: Subscription,
     _live_input_events: Subscription,
@@ -256,10 +256,14 @@ struct MainView {
 }
 
 impl MainView {
-    fn prepare(mut session: Option<navigation::Session>, cx: &gpui_kit::App) -> WindowStartup {
+    fn prepare(
+        mut session: Option<navigation::Session>,
+        accounts: Result<account_view::SavedAccounts, String>,
+        cx: &gpui_kit::App,
+    ) -> WindowStartup {
         let settings = &cx.global::<CurrentSettings>().0;
         let home_tab = settings.navigation.first_home_tab();
-        let home_feeds = HomeFeeds::new(cx);
+        let home_feeds = HomeFeeds::new(accounts.as_ref().ok(), cx);
         let page = session
             .as_ref()
             .map(navigation::Session::page)
@@ -275,7 +279,7 @@ impl MainView {
                         scroll.set_offset(gpui_kit::point(px(0.), px(offset)));
                         content::HomeFeed::resume(tab, source, region, cards)
                     }
-                    _ => content::HomeFeed::prepare(tab, source, cx),
+                    _ => content::HomeFeed::new(source),
                 };
                 StartupRoute::Prepared(PageState::list(
                     page,
@@ -290,6 +294,7 @@ impl MainView {
             home_feeds,
             route,
             session,
+            accounts,
             wallpaper: None,
         }
     }
@@ -305,6 +310,9 @@ impl MainView {
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
             view.settings = settings.clone();
+            if view.settings.wallpaper.path.is_some() {
+                view.settings_view(window, cx);
+            }
             if !view.settings.media.home_mini_player {
                 view.close_embedded_player(window, cx);
             }
@@ -335,33 +343,14 @@ impl MainView {
             view.on_shutdown(timer, event, cx);
         });
         let blacklist = mine::Blacklist::new(window, cx);
-        let account_view = cx.new(|cx| account_view::AccountView::new(window, cx));
+        let account_view = cx.new(|cx| account_view::AccountView::new(startup.accounts, window, cx));
         let messages =
-            cx.new(|cx| MessagesView::new(settings.messages, primary, account_view.clone(), cx));
+            cx.new(|cx| MessagesView::monitor(settings.messages, primary, account_view.clone(), cx));
         let message_events = cx.subscribe(&messages, |_, _, event: &MessageEvent, cx| {
             if matches!(event, MessageEvent::UnreadChanged) {
                 cx.notify();
             }
         });
-        let main = cx.weak_entity();
-        let persistence = SettingsPersistence::new(
-            move |next, window, cx| {
-                main.update(cx, |view, cx| view.save_settings(next, window, cx))
-                    .map_err(|_| "设置窗口已关闭。".to_owned())?
-            },
-            Self::publish_settings,
-        );
-        let settings_view = cx.new(|cx| {
-            SettingsView::new(
-                settings_error,
-                startup.wallpaper,
-                account_view.clone(),
-                persistence,
-                window,
-                cx,
-            )
-        });
-        let settings_events = cx.subscribe_in(&settings_view, window, Self::handle_settings_event);
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
             SuspendedPlayback::release_for_account_change(cx);
@@ -470,7 +459,6 @@ impl MainView {
                 &settings,
                 startup.home_feeds.recommendation_source(&settings.feed),
                 &account_view,
-                &settings_view,
                 window,
                 cx,
             ),
@@ -497,7 +485,11 @@ impl MainView {
             pgc_library: pgc_browse::PgcLibrary::default(),
             browse_resize: content::BrowseResize::default(),
             messages,
-            settings_view,
+            settings_panel: navigation::SettingsPanel::Deferred {
+                error: settings_error,
+                sample: None,
+                wallpaper: startup.wallpaper,
+            },
             live_input,
             live_input_invalid: false,
             link_request: None,
@@ -521,7 +513,6 @@ impl MainView {
                 cx.notify();
             }),
             _message_events: message_events,
-            _settings_events: settings_events,
             _account_view_events: account_view_events,
             _account_events: account_events,
             _live_input_events: live_input_events,
@@ -533,10 +524,15 @@ impl MainView {
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
             .detach();
         view.apply_theme(window, cx);
+        if view.settings.wallpaper.path.is_some() {
+            view.settings_view(window, cx);
+        }
         if let Some(session) = startup.session {
             view.resume(session, window, cx);
+            view.show_current_on_entry(true, window, cx);
+        } else {
+            view.show_current(window, cx);
         }
-        view.show_current(window, cx);
         view
     }
 
@@ -577,8 +573,12 @@ impl MainView {
         let mut next = cx.global::<CurrentSettings>().0.clone();
         edit(&mut next);
         let error = self.save_settings(next, window, cx).err();
-        self.settings_view
-            .update(cx, |settings, cx| settings.set_error(error, cx));
+        match &mut self.settings_panel {
+            navigation::SettingsPanel::Deferred { error: pending, .. } => *pending = error,
+            navigation::SettingsPanel::Ready { view, .. } => {
+                view.update(cx, |settings, cx| settings.set_error(error, cx));
+            }
+        }
         cx.notify();
     }
 
@@ -775,8 +775,11 @@ impl MainView {
                 .history
                 .retained_page(page)
                 .cloned()
-                .or_else(|| self.history.recent_library(page)),
+                .or_else(|| self.history.recent_page(page)),
         };
+        if cached.is_some() {
+            self.page_fade = Default::default();
+        }
         let departure = if matches!((self.history.current(), &cached),
             (Route::List(_, active), Some(state)) if Rc::ptr_eq(active, state))
         {
@@ -792,7 +795,6 @@ impl MainView {
                     &view.settings,
                     view.home_feeds.recommendation_source(&view.settings.feed),
                     &view.account_view,
-                    &view.settings_view,
                     window,
                     cx,
                 ),
@@ -806,7 +808,6 @@ impl MainView {
         settings: &Settings,
         recommendation_source: app_core::feed::Source,
         account_view: &Entity<account_view::AccountView>,
-        settings_view: &Entity<SettingsView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Route {
@@ -872,10 +873,9 @@ impl MainView {
                 );
                 PageContent::Messages { view: messages, _events: events }
             }
-            Page::Settings(section) => PageContent::Settings(
-                settings_view
-                    .update(cx, |_, cx| SettingsVisit::new(section, scroll.clone(), window, cx)),
-            ),
+            Page::Settings(section) => {
+                PageContent::Settings(SettingsVisit::new(section, scroll.clone(), window, cx))
+            }
             Page::Mine(tab) => Self::mine_content(tab, window, cx),
             _ => PageContent::Plain,
         };
@@ -989,6 +989,9 @@ impl MainView {
         let retained = matches!(screen, DynamicsScreen::Feed)
             .then(|| self.history.recent_feed(cx))
             .flatten();
+        if retained.is_some() {
+            self.page_fade = Default::default();
+        }
         self.push_route(Departure::Other, window, cx, |view, window, cx| {
             let subpage = if matches!(screen, DynamicsScreen::Feed) {
                 view.history.dynamics_tab()
@@ -1210,7 +1213,7 @@ impl MainView {
             {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
                 if matches!(change, MediaChange::PreferredCdn(..)) {
-                    let error = view.settings_view.read(cx).error().map(str::to_owned);
+                    let error = view.settings_panel.error(cx).map(str::to_owned);
                     live.update(cx, |live, cx| match error {
                         Some(error) => live.player_hint(error, window, cx),
                         None => cx.notify(),
@@ -1333,7 +1336,7 @@ impl MainView {
                         | MediaChange::PlayerSidebarWidth(_)
                         | MediaChange::PlaylistCovers(_)
                 ) {
-                    let error = view.settings_view.read(cx).error().map(str::to_owned);
+                    let error = view.settings_panel.error(cx).map(str::to_owned);
                     detail.update(cx, |detail, cx| match error {
                         Some(error) => detail.player_hint(error, window, cx),
                         None => cx.notify(),
@@ -1376,7 +1379,7 @@ impl MainView {
                         false
                     };
                     view.edit_settings(window, cx, |settings| event.apply(&mut settings.danmaku));
-                    let error = view.settings_view.read(cx).error().map(str::to_owned);
+                    let error = view.settings_panel.error(cx).map(str::to_owned);
                     detail.update(cx, |detail, cx| {
                         detail.set_danmaku_preferences(view.settings.danmaku.clone(), error.clone(), cx);
                         if matches!(event, DanmakuPreferences::ToggleWithHint)
@@ -1565,7 +1568,9 @@ impl MainView {
         self.set_theater_view(None, window, cx);
         self.playback_return.cancel();
         self.remember_current_subpage(cx);
-        self.settings_view.update(cx, |settings, _| settings.deactivate());
+        if let Some(view) = self.settings_panel.view() {
+            view.update(cx, |settings, _| settings.deactivate());
+        }
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
         self.cancel_browse_resize();
         self.cancel_mini_player_resize();
@@ -1588,8 +1593,14 @@ impl MainView {
         let background = match &route {
             Route::Detail { view, _subscriptions } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
-                    self.settings_view
-                        .update(cx, |settings, _| settings.set_cdn_sample(sample));
+                    match &mut self.settings_panel {
+                        navigation::SettingsPanel::Deferred { sample: pending, .. } => {
+                            *pending = Some(sample);
+                        }
+                        navigation::SettingsPanel::Ready { view, .. } => {
+                            view.update(cx, |settings, _| settings.set_cdn_sample(sample));
+                        }
+                    }
                 }
                 self.archive_detail(visit_id, view, window, cx);
                 let can_suspend = departure.allows_suspend() && SuspendedPlayback::can_retain(cx);
@@ -1832,6 +1843,7 @@ impl MainView {
             return;
         };
         self.transition_route(transition, window, cx, |view, _, _| {
+            view.page_fade = Default::default();
             view.history.travel(direction);
         });
     }
@@ -2021,14 +2033,10 @@ impl MainView {
                     if let Some(PageContent::Settings(visit)) =
                         self.current_page().map(|page| &page.content)
                     {
-                        self.settings_view.update(cx, |settings, cx| {
-                            settings.activate(
-                                section,
-                                visit.clone(),
-                                self.settings_detail(),
-                                window,
-                                cx,
-                            );
+                        let visit = visit.clone();
+                        let detail = self.settings_detail();
+                        self.settings_view(window, cx).update(cx, |settings, cx| {
+                            settings.activate(section, visit, detail, window, cx);
                         });
                     }
                     self.refresh_local_blocks(cx);
@@ -2163,9 +2171,9 @@ impl Render for MainView {
         let mini_player = self.mini_player([width, height], window, cx);
         let preview = self
             .current_settings_visit()
-            .and_then(|_| self.settings_view.read(cx).theme_preview(window, cx));
+            .and_then(|_| self.settings_panel.view()?.read(cx).theme_preview(window, cx));
         let wallpaper = if !player_fullscreen && self.settings.wallpaper.path.is_some() {
-            self.settings_view.read(cx).wallpaper(cx)
+            self.settings_panel.view().and_then(|view| view.read(cx).wallpaper(cx))
         } else {
             None
         };
@@ -2658,6 +2666,8 @@ fn run_with(
             std::process::exit(1);
         });
         let startup::Data {
+            accounts,
+            placement,
             session,
             settings,
             mut settings_error,
@@ -2704,33 +2714,21 @@ fn run_with(
             },
         });
         ui_settings::init_updates(cx);
-        desktop::shell::init(cx);
+        desktop::shell::init(accounts.as_ref().ok(), cx);
         #[cfg(target_os = "macos")]
         desktop::app_menu::init(cx);
         bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_keys(cx);
-        let startup = MainView::prepare(session.filter(|_| activations.is_empty()), cx);
-        let opening = startup::open_with_wallpaper(cx, wallpaper, move |wallpaper, cx| {
-            let startup = WindowStartup { wallpaper, ..startup };
-            desktop::Desktop::open(cx, window_prefs, move |window, cx| {
-                ui::after_next_draw(window, |_, cx| {
-                    #[cfg(target_os = "macos")]
-                    desktop::app_menu::install(cx);
-                    let backend = ui_core::services::playback_backend(cx);
-                    cx.background_executor()
-                        .spawn_with_priority(gpui::Priority::Low, async move {
-                            if let Err(error) = backend.warm_up() {
-                                eprintln!("无法预热播放器：{error}");
-                            }
-                        })
-                        .detach();
-                });
-                cx.new(|cx| {
-                    let view = MainView::new(startup, settings_error, true, window, cx);
-                    started(window, cx);
-                    view
-                })
+        let mut startup = MainView::prepare(session.filter(|_| activations.is_empty()), accounts, cx);
+        startup.wallpaper = wallpaper;
+        let opening = desktop::Desktop::open(cx, window_prefs, placement, move |window, cx| {
+            #[cfg(target_os = "macos")]
+            ui::after_next_draw(window, |_, cx| desktop::app_menu::install(cx));
+            cx.new(|cx| {
+                let view = MainView::new(startup, settings_error, true, window, cx);
+                started(window, cx);
+                view
             })
         });
         cx.spawn(async move |cx| {
@@ -2742,6 +2740,11 @@ fn run_with(
             cx.update(|cx| {
                 desktop::Desktop::listen(activations, cx);
                 cx.activate(true);
+                downloads::start(cx);
+                if watch_sync::scope(cx).is_some() {
+                    watch_sync::refresh(false, cx);
+                }
+                ui_settings::check_on_startup(cx);
             });
         })
         .detach();

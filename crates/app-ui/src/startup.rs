@@ -1,20 +1,17 @@
 use std::{
-    pin::pin,
     sync::{Arc, LazyLock},
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
-use app_core::{Application, NetworkPrefs, backup::LocalData};
-use futures_util::future::{Either, select};
-use gpui_kit::{App, Task};
+use app_core::{Application, NetworkPrefs, accounts::Purpose, backup::LocalData};
+use ui_account::SavedAccounts;
 use ui_core::{preferences::Settings, services::LocalHistory};
 use ui_kit::ui::{
     theme::{InterfaceFonts, PreparedInterfaceFonts},
     wallpaper::{PreparedWallpaper, WallpaperFrame},
 };
 
-type WallpaperJob = async_channel::Receiver<PreparedWallpaper>;
+pub(super) type WallpaperJob = async_channel::Receiver<PreparedWallpaper>;
 
 fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
     let path = settings.wallpaper.path.clone()?;
@@ -29,28 +26,10 @@ fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
     Some(rx)
 }
 
-pub(super) fn open_with_wallpaper(
-    cx: &mut App,
-    job: Option<WallpaperJob>,
-    create: impl FnOnce(Option<PreparedWallpaper>, &mut App) -> Task<gpui_kit::Result<()>> + 'static,
-) -> Task<gpui_kit::Result<()>> {
-    let Some(job) = job else { return create(None, cx) };
-    if let Ok(result) = job.try_recv() {
-        return create(Some(result), cx);
-    }
-    let deadline = cx.background_executor().timer(Duration::from_secs(3));
-    cx.spawn(async move |cx| {
-        let result = match select(pin!(job.recv()), deadline).await {
-            Either::Left((Ok(result), _)) => result,
-            Either::Left((Err(_), _)) => Err("背景图片加载失败，请重新选择"),
-            Either::Right(_) => Err("背景图片加载超时，请重新选择"),
-        };
-        cx.update(|cx| create(Some(result), cx)).await
-    })
-}
-
 pub(super) struct Data {
     pub settings: Settings,
+    pub accounts: Result<SavedAccounts, String>,
+    pub placement: Option<platform::desktop::Placement>,
     pub session: Option<crate::navigation::Session>,
     pub settings_error: Option<String>,
     pub wallpaper: Option<WallpaperJob>,
@@ -82,24 +61,35 @@ impl Data {
         };
         let wallpaper = prepare_wallpaper(&settings);
         let api = connect(&settings.network)?;
-        if settings.watch_sync_enabled.is_none() {
-            let accounts = api.accounts().and_then(|store| store.accounts());
-            if accounts.as_ref().map_or(true, |accounts| !accounts.is_empty()) {
-                settings.watch_sync_enabled = Some(false);
-                if settings_error.is_none()
-                    && accounts.is_ok()
-                    && let Err(error) = local.save_settings(&settings)
-                {
-                    local.record_error("无法保存观看同步设置", &error.kind().to_string());
-                }
+        let accounts = api.accounts().and_then(|store| SavedAccounts::read(store.as_ref()));
+        if settings.watch_sync_enabled.is_none()
+            && !accounts.as_ref().is_ok_and(|saved| saved.accounts.is_empty())
+        {
+            settings.watch_sync_enabled = Some(false);
+            if settings_error.is_none()
+                && accounts.is_ok()
+                && let Err(error) = local.save_settings(&settings)
+            {
+                local.record_error("无法保存观看同步设置", &error.kind().to_string());
             }
         }
-        let session = settings_error
-            .is_none()
-            .then(|| crate::navigation::Session::read(&api, &settings))
-            .flatten();
+        let session = accounts
+            .as_ref()
+            .ok()
+            .filter(|_| settings_error.is_none())
+            .and_then(|saved| {
+                let account = saved.selected_account(Purpose::Recommendations);
+                crate::navigation::Session::read(
+                    api.snapshots(),
+                    &settings,
+                    Purpose::ALL.map(|purpose| saved.selected(purpose)),
+                    crate::HomeFeeds::source_for(&settings.feed, account),
+                )
+            });
         Ok(Self {
             settings,
+            accounts,
+            placement: platform::desktop::Placement::load(),
             session,
             settings_error,
             wallpaper,
@@ -170,8 +160,9 @@ fn start_platform(
     }
     #[cfg(target_os = "macos")]
     {
+        let prepare = thread::spawn(prepare);
         let platform = gpui_platform_macos::MacPlatform::with_initial_window();
         let app = gpui_kit::Application::with_platform(std::rc::Rc::new(platform));
-        (app, thread::spawn(prepare))
+        (app, prepare)
     }
 }

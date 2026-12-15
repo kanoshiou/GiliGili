@@ -17,8 +17,12 @@ struct GlobalDownloads(Entity<Downloads>);
 impl Global for GlobalDownloads {}
 
 pub fn init(root: Result<PathBuf, String>, cx: &mut App) {
-    let entity = cx.new(|cx| Downloads::open(root, cx));
+    let entity = cx.new(|_| Downloads::new(root));
     cx.set_global(GlobalDownloads(entity));
+}
+
+pub fn start(cx: &mut App) {
+    global(cx).update(cx, Downloads::open);
 }
 
 pub fn global(cx: &App) -> Entity<Downloads> {
@@ -55,7 +59,7 @@ struct Refresh {
 }
 
 enum Queue {
-    Opening { _task: Task<()>, check_media: bool },
+    Opening { task: Option<Task<()>>, check_media: bool },
     Ready(Box<dyn QueueStore>),
     Failed(String),
 }
@@ -87,12 +91,28 @@ impl EventEmitter<Refreshed> for Downloads {}
 impl EventEmitter<ProgressChanged> for Downloads {}
 
 impl Downloads {
-    fn open(root: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
+    fn new(root: Result<PathBuf, String>) -> Self {
+        Self {
+            root,
+            queue: Queue::Opening { task: None, check_media: false },
+            scheduler: Scheduler::default(),
+            transfer: None,
+            refresh: None,
+            media: BTreeMap::new(),
+            media_check: None,
+            notice: None,
+        }
+    }
+
+    fn open(&mut self, cx: &mut Context<Self>) {
+        let Queue::Opening { task: task @ None, .. } = &mut self.queue else {
+            return;
+        };
         let api = application(cx);
         let open = cx
             .background_executor()
-            .spawn(async move { api.offline().open_queue() });
-        let task = cx.spawn(async move |this, cx| {
+            .spawn_with_priority(Priority::Low, async move { api.offline().open_queue() });
+        *task = Some(cx.spawn(async move |this, cx| {
             let result = open.await;
             let _ = this.update(cx, |downloads, cx| {
                 let check_media = matches!(downloads.queue, Queue::Opening { check_media: true, .. });
@@ -106,17 +126,7 @@ impl Downloads {
                 }
                 cx.notify();
             });
-        });
-        Self {
-            root,
-            queue: Queue::Opening { _task: task, check_media: false },
-            scheduler: Scheduler::default(),
-            transfer: None,
-            refresh: None,
-            media: BTreeMap::new(),
-            media_check: None,
-            notice: None,
-        }
+        }));
     }
 
     pub fn root(&self) -> Result<&PathBuf, &str> {

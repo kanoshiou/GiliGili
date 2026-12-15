@@ -211,6 +211,27 @@ pub struct MessagesView {
 impl EventEmitter<MessageEvent> for MessagesView {}
 
 impl MessagesView {
+    pub fn monitor(
+        prefs: MessagePrefs,
+        notifications_enabled: bool,
+        accounts: Entity<AccountView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::with_client(Ok(None), prefs, notifications_enabled, accounts, cx);
+        let api = ui_core::services::application(cx);
+        view.unread_request = Some(cx.spawn(async move |view, cx| {
+            let client = cx
+                .background_executor()
+                .spawn(async move { api.selected_messages_client() })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.client = client;
+                view.start_unread(cx);
+            });
+        }));
+        view
+    }
+
     pub fn new(
         prefs: MessagePrefs,
         notifications_enabled: bool,

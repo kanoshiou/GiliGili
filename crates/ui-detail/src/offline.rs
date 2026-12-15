@@ -49,6 +49,7 @@ pub(super) struct CachedPlayback {
     pub(super) completed: Vec<CachedEpisode>,
     pub(super) info: Metadata,
     pub(super) cover: Option<PathBuf>,
+    pub(super) waiting_for_queue: bool,
     _events: [Subscription; 2],
 }
 
@@ -153,10 +154,15 @@ impl DetailView {
             cx.notify();
         });
         let completed = completed_episodes(&playlist, queue.read(cx).entries().unwrap_or_default());
-        let observed = cx.observe(&queue, |view, queue, cx| {
+        let observed = cx.observe_in(&queue, window, |view, queue, window, cx| {
             if let Some(playback) = view.mode.cached_mut() {
+                let queue = queue.read(cx);
                 playback.completed =
-                    completed_episodes(&playback.playlist, queue.read(cx).entries().unwrap_or_default());
+                    completed_episodes(&playback.playlist, queue.entries().unwrap_or_default());
+                if playback.waiting_for_queue && !queue.opening() {
+                    playback.waiting_for_queue = false;
+                    view.activate(window, cx);
+                }
                 cx.notify();
             }
         });
@@ -168,6 +174,7 @@ impl DetailView {
                     completed,
                     info: Metadata::default(),
                     cover: None,
+                    waiting_for_queue: false,
                     _events: [refreshed, observed],
                 },
                 info: LocalInfo::new(cx),
@@ -207,7 +214,12 @@ impl DetailView {
             info.measure = None;
         }
         let Some(entry) = self.cached_entry(cx).cloned() else {
-            self.detail = Load::Failed(RequestError::Unavailable("本集缓存已删除。".into()));
+            let message = downloads::global(cx)
+                .read(cx)
+                .entries()
+                .err()
+                .unwrap_or("本集缓存已删除。");
+            self.detail = Load::Failed(RequestError::Unavailable(message.into()));
             cx.notify();
             return;
         };

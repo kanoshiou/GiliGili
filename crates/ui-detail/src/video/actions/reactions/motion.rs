@@ -25,7 +25,7 @@ const COIN_FLIP: Duration = Duration::from_millis(320);
 const COIN_LABEL: Duration = Duration::from_millis(400);
 const SHAKE: Duration = Duration::from_millis(220);
 const COIN_LIMIT_SHAKE: Duration = Duration::from_millis(200);
-const WAVE_STEP: Duration = ui::motion::PRESS;
+const WAVE_STEP: Duration = Duration::from_millis(56);
 pub(super) const NOTICE_HOLD: Duration = Duration::from_millis(1200);
 pub(super) const NOTICE_FADE: Duration = FADE;
 

@@ -3,6 +3,7 @@ use ui_core::playback::Departure;
 pub(crate) mod chrome;
 mod inactive;
 mod settings;
+pub(crate) use settings::SettingsPanel;
 mod privacy;
 pub(crate) mod links;
 mod returning;
@@ -330,8 +331,12 @@ impl History {
         }
     }
 
-    pub(crate) fn recent_library(&self, target: Page) -> Option<Rc<crate::PageState>> {
-        if !matches!(target, Page::Mine(MineTab::Library(_))) {
+    pub(crate) fn recent_page(&self, target: Page) -> Option<Rc<crate::PageState>> {
+        if !matches!(
+            target,
+            Page::Mine(MineTab::Library(_))
+                | Page::Section(Destination::Anime | Destination::Film | Destination::Live)
+        ) {
             return None;
         }
         self.recent.iter().rev().find_map(|route| match route {
@@ -732,6 +737,27 @@ mod tests {
     }
 
     #[test]
+    fn switching_browse_destinations_keeps_the_existing_view_until_reclamation() {
+        let app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
+        app.update(|cx| {
+            for destination in [Destination::Anime, Destination::Film, Destination::Live] {
+                let page = Page::Section(destination);
+                let route = PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+                let mut history = History::new(route.clone());
+                history.leave_browse(&route, cx);
+                history.push(PageState::list(
+                    Page::Home(HomeTab::Recommend),
+                    ScrollHandle::new(),
+                    PageContent::Plain,
+                ));
+                assert!(route.same_view(&Route::List(page, history.recent_page(page).unwrap())));
+                history.discard_recent(cx);
+                assert!(history.recent_page(page).is_none());
+            }
+        });
+    }
+
+    #[test]
     fn a_recent_library_keeps_its_exact_position_until_eviction_or_account_change() {
         let app = gpui_kit::TestAppContext::build(gpui_kit::TestDispatcher::new(0), None);
         app.update(|cx| {
@@ -745,7 +771,7 @@ mod tests {
             let favorites = Page::Mine(MineTab::Library(Library::Favorites));
             let folder = PageState::list(favorites, ScrollHandle::new(), PageContent::Plain);
             history.push(folder.clone());
-            assert_eq!(history.recent_library(page).unwrap().scroll.offset(), position);
+            assert_eq!(history.recent_page(page).unwrap().scroll.offset(), position);
             assert!(history.travel(-1));
             assert!(history.current().same_view(&route));
             assert!(history.travel(1));
@@ -758,10 +784,10 @@ mod tests {
                 history.leave_browse(&history.current().clone(), cx);
                 history.push(next);
             }
-            assert!(history.recent_library(page).is_none());
-            assert!(history.recent_library(favorites).is_some());
+            assert!(history.recent_page(page).is_none());
+            assert!(history.recent_page(favorites).is_some());
             history.discard_recent(cx);
-            assert!(history.recent_library(favorites).is_none());
+            assert!(history.recent_page(favorites).is_none());
             assert!(history.travel(-(RECENT_VIEWS as isize)));
             assert_eq!(history.current().list_page(), Some(favorites));
             assert!(!history.current().same_view(&folder));

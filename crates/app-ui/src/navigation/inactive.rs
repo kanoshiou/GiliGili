@@ -101,7 +101,6 @@ impl MainView {
                 &self.settings,
                 self.home_feeds.recommendation_source(&self.settings.feed),
                 &self.account_view,
-                &self.settings_view,
                 window,
                 cx,
             )

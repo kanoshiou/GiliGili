@@ -15,7 +15,7 @@ impl MainView {
         let persistent = mode == Incognito::Persistent;
         if persistent != self.settings.persistent_incognito {
             self.edit_settings(window, cx, |settings| settings.persistent_incognito = persistent);
-            if let Some(error) = self.settings_view.read(cx).error() {
+            if let Some(error) = self.settings_panel.error(cx) {
                 window.push_notification(error.to_owned(), cx);
                 return;
             }

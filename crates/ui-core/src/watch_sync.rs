@@ -97,9 +97,6 @@ pub fn init(cx: &mut App) {
         ],
     });
     cx.set_global(WatchSyncGlobal(sync));
-    if Policy::read(cx).allows_sync() {
-        refresh(false, cx);
-    }
 }
 
 pub fn global(cx: &App) -> &Entity<WatchSync> {

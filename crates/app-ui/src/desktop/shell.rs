@@ -40,7 +40,7 @@ struct Shell {
 
 impl Global for Shell {}
 
-pub(crate) fn init(cx: &mut App) {
+pub(crate) fn init(accounts: Option<&SavedAccounts>, cx: &mut App) {
     let changes = media_session::menu_changes(cx);
     let subscriptions = vec![
         cx.observe_global::<AccountChanges>(|cx| {
@@ -63,7 +63,7 @@ pub(crate) fn init(cx: &mut App) {
         }
     });
     cx.set_global(Shell {
-        accounts: read_accounts(cx),
+        accounts: accounts_menu(accounts),
         restore_recommendations: None,
         _subscriptions: subscriptions,
         _media: media,
@@ -80,14 +80,17 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 fn read_accounts(cx: &App) -> AccountsMenu {
-    crate::application(cx)
+    let saved = crate::application(cx)
         .accounts()
-        .ok()
-        .and_then(|store| SavedAccounts::read(store.as_ref()).ok())
-        .map_or_else(AccountsMenu::default, |accounts| AccountsMenu {
-            main: Some(accounts.label(accounts.selected(Purpose::Main))),
-            guest: Some(accounts.selected(Purpose::Recommendations) == Identity::Guest),
-        })
+        .and_then(|store| SavedAccounts::read(store.as_ref()));
+    accounts_menu(saved.as_ref().ok())
+}
+
+fn accounts_menu(saved: Option<&SavedAccounts>) -> AccountsMenu {
+    saved.map_or_else(AccountsMenu::default, |accounts| AccountsMenu {
+        main: Some(accounts.label(accounts.selected(Purpose::Main))),
+        guest: Some(accounts.selected(Purpose::Recommendations) == Identity::Guest),
+    })
 }
 
 #[cfg(target_os = "macos")]

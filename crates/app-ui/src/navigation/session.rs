@@ -62,16 +62,28 @@ fn snapshot(selected: &[Identity; Purpose::ALL.len()]) -> snapshots::Snapshot<St
 }
 
 impl Session {
-    pub(crate) fn read(api: &Application, settings: &Settings) -> Option<Self> {
-        if settings.persistent_incognito || !settings.navigation.resume_session {
+    pub(crate) fn read(
+        store: &dyn snapshots::SnapshotStore,
+        settings: &Settings,
+        selected: [Identity; Purpose::ALL.len()],
+        source: Source,
+    ) -> Option<Self> {
+        if settings.persistent_incognito {
             return None;
         }
-        let selected = accounts(api)?;
-        let stored = snapshot(&selected).read(api.snapshots()).into_value()?;
-        if stored.accounts != selected {
-            return None;
-        }
-        let mut session = stored.session;
+        let stored = settings
+            .navigation
+            .resume_session
+            .then(|| snapshot(&selected).read(store).into_value())
+            .flatten()
+            .filter(|stored| stored.accounts == selected);
+        let mut session = match stored {
+            Some(stored) => stored.session,
+            None if settings.navigation.startup == Destination::Home => {
+                Self::new(Page::Home(settings.navigation.first_home_tab()))
+            }
+            None => return None,
+        };
         if matches!(&session.route, Some(SavedRoute::Detail(detail)) if !detail.available()) {
             session.route = None;
         }
@@ -81,7 +93,33 @@ impl Session {
             session.page = Page::Home(settings.navigation.first_home_tab());
             session.home = None;
         }
+        if let Page::Home(tab) = session.page
+            && session.home.as_ref().is_none_or(|(saved, ..)| *saved != source)
+        {
+            let uid = match selected[Purpose::Recommendations.index()] {
+                Identity::Guest => None,
+                Identity::Saved(uid) => Some(uid),
+            };
+            session.offset = 0.;
+            session.home = crate::content::HomeFeed::cached(store, tab, source, uid)
+                .map(|cards| (source, RankCategory::All, cards));
+        }
         Some(session)
+    }
+
+    fn new(page: Page) -> Self {
+        Self {
+            page,
+            route: None,
+            home: None,
+            folder: None,
+            offset: 0.,
+            dynamics: None,
+            anchor: None,
+            search: None,
+            screen: None,
+            browse: None,
+        }
     }
 
     pub(crate) fn page(&self) -> Page {
@@ -125,18 +163,9 @@ impl MainView {
             Some(route) => route.list_page()?,
             None => Page::Home(self.last_home_tab),
         };
-        let mut saved = Session {
-            page,
-            route: detail,
-            home: None,
-            folder: None,
-            offset: 0.,
-            dynamics: None,
-            anchor: None,
-            search: None,
-            screen: None,
-            browse: route.and_then(Route::browse_subpage),
-        };
+        let mut saved = Session::new(page);
+        saved.route = detail;
+        saved.browse = route.and_then(Route::browse_subpage);
         match route {
             Some(Route::Dynamics { view, .. }) => {
                 saved.dynamics = view.read(cx).feed_tab();
@@ -202,5 +231,59 @@ impl MainView {
             };
             self.history.push(Route::Archived(archived));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::navigation::HomeTab;
+    use ui_core::snapshot::fixtures::Snapshots;
+
+    #[test]
+    fn startup_keeps_the_saved_position_only_for_the_same_session_and_reader() {
+        let store = Snapshots::stale();
+        let mut settings = Settings::default();
+        let mut accounts = [Identity::Guest; Purpose::ALL.len()];
+        let mut session = Session::new(Page::Home(HomeTab::Popular));
+        session.offset = -384.;
+        session.home = Some((Source::Web, RankCategory::All, CardPage { cards: vec![], next: Some(7) }));
+        snapshot(&accounts).write(&store, &Stored { accounts, session });
+        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        assert_eq!(restored.page(), Page::Home(HomeTab::Popular));
+        assert_eq!(restored.offset, -384.);
+        assert_eq!(restored.home.unwrap().2.next, Some(7));
+
+        let uid = NonZeroU64::MIN;
+        accounts[Purpose::Recommendations.index()] = Identity::Saved(uid);
+        let head = snapshots::home_feed(Some(Source::Web));
+        head.for_reader(None)
+            .write(&store, &CardPage { cards: vec![], next: Some(2) });
+        head.for_reader(Some(uid))
+            .write(&store, &CardPage { cards: vec![], next: Some(3) });
+        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        assert_eq!(restored.page(), Page::Home(HomeTab::Recommend));
+        assert_eq!(restored.offset, 0.);
+        assert_eq!(restored.home.unwrap().2.next, Some(3));
+        settings.persistent_incognito = true;
+        assert!(Session::read(&store, &settings, accounts, Source::Web).is_none());
+    }
+
+    #[test]
+    fn fixed_startup_and_changed_source_never_restore_an_old_feed() {
+        let store = Snapshots::default();
+        let mut settings = Settings::default();
+        let accounts = [Identity::Guest; Purpose::ALL.len()];
+        let mut session = Session::new(Page::Home(HomeTab::Recommend));
+        session.offset = -100.;
+        session.home = Some((Source::App, RankCategory::All, CardPage { cards: vec![], next: Some(8) }));
+        snapshot(&accounts).write(&store, &Stored { accounts, session });
+        let restored = Session::read(&store, &settings, accounts, Source::Web).unwrap();
+        assert_eq!(restored.offset, 0.);
+        assert!(restored.home.is_none());
+
+        settings.navigation.resume_session = false;
+        settings.navigation.startup = Destination::Dynamics;
+        assert!(Session::read(&store, &settings, accounts, Source::App).is_none());
     }
 }

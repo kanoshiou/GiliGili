@@ -233,7 +233,7 @@ impl Render for SettingsView {
 impl SettingsView {
     pub fn new(
         settings_error: Option<String>,
-        wallpaper: Option<PreparedWallpaper>,
+        wallpaper: Option<async_channel::Receiver<PreparedWallpaper>>,
         account_view: Entity<AccountView>,
         persistence: SettingsPersistence,
         window: &mut Window,

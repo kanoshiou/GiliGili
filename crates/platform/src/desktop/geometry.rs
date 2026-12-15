@@ -15,7 +15,7 @@ const DEFAULT_SIZE: Size<Pixels> = Size { width: px(1120.), height: px(820.) };
 const MIN_SIZE: Size<Pixels> = Size { width: px(560.), height: px(620.) };
 
 #[derive(Deserialize, PartialEq, Serialize)]
-pub(super) struct Placement {
+pub struct Placement {
     display: Option<String>,
     bounds: Bounds<Pixels>,
     maximized: bool,
@@ -96,7 +96,7 @@ impl PipZoom {
 }
 
 impl Placement {
-    pub(super) fn load() -> Option<Self> {
+    pub fn load() -> Option<Self> {
         read_state(&state_path(MAIN_WINDOW_STATE)?)
     }
 

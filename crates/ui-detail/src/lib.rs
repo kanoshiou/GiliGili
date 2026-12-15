@@ -1672,6 +1672,13 @@ impl DetailView {
         if let Playback::Active { media_track, .. } = &self.playback {
             media_track.set_on_playback_page(true);
         }
+        if self.history_pending
+            && let Some(playback) = self.mode.cached_mut()
+            && ui_downloads::global(cx).read(cx).opening()
+        {
+            playback.waiting_for_queue = true;
+            return;
+        }
         let history = std::mem::take(&mut self.history_pending);
         self.refresh_settings(cx);
         self.refresh_options(cx);
@@ -1713,6 +1720,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Deactivation {
+        if let Some(playback) = self.mode.cached_mut() {
+            playback.waiting_for_queue = false;
+        }
         self.comment_resize.cancel();
         let embeddable = match &self.playback {
             Playback::Resolving(_) => true,

@@ -11,7 +11,7 @@ use std::{
     fmt,
     io::{self, Read},
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     thread,
@@ -142,16 +142,31 @@ impl From<serde_json::Error> for HttpError {
 pub(super) struct Transport {
     #[cfg(feature = "memory-soak")]
     pub(super) replay: bool,
-    reads: reads::Reads,
+    clients: Arc<Clients>,
     revision: Arc<AtomicU64>,
-    redirect: Client,
-    direct: Client,
-    grpc: Client,
+    api_proxy: Option<Proxy>,
     manual_proxy: Option<Proxy>,
     http2: bool,
     retry_count: u8,
     retry_delay: Duration,
     cooldowns: Arc<Mutex<Cooldowns>>,
+}
+
+#[derive(Default)]
+struct Clients {
+    direct: OnceLock<Result<Client, String>>,
+    redirect: OnceLock<Result<Client, String>>,
+    grpc: OnceLock<Result<Client, String>>,
+    reads: OnceLock<Result<reads::Reads, String>>,
+}
+
+fn initialized<T>(
+    slot: &OnceLock<Result<T, String>>,
+    build: impl FnOnce() -> Result<T, String>,
+) -> Result<&T, HttpError> {
+    slot.get_or_init(|| build().inspect_err(|error| eprintln!("初始化网络服务失败：{error}")))
+        .as_ref()
+        .map_err(|_| HttpError::Transport)
 }
 
 type Cooldowns = HashMap<String, HashMap<String, Cooldown>>;
@@ -275,40 +290,42 @@ impl Transport {
             .transpose()
             .map_err(|_| "无法设置 HTTP 代理。".to_owned())?;
         let api_proxy = manual_proxy.clone().or_else(https_environment_proxy);
-        let build = |redirect, http2| {
-            let builder = client_builder(redirect, http2)
-                .no_proxy()
-                .dns_resolver(Arc::new(dns::BilibiliDns::new(prefs.proxy.is_none())));
-            build_client(builder, api_proxy.clone())
-        };
-        let direct = build(Policy::none(), prefs.http2)?;
-        let grpc = if prefs.http2 {
-            build(Policy::none(), false)?
-        } else {
-            direct.clone()
-        };
-        let cooldowns = Arc::default();
         let retry_delay =
             Duration::from_millis(prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS));
         Ok(Self {
-            reads: reads::Reads::new(
-                api_proxy.clone(),
-                prefs.http2,
-                prefs.proxy.is_none(),
-                Arc::clone(&cooldowns),
-                retry_delay,
-            )?,
+            clients: Arc::default(),
+            api_proxy,
             revision: Arc::default(),
             #[cfg(feature = "memory-soak")]
             replay: false,
-            redirect: build(Policy::limited(10), prefs.http2)?,
-            direct,
-            grpc,
             manual_proxy,
             http2: prefs.http2,
             retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
             retry_delay,
-            cooldowns,
+            cooldowns: Arc::default(),
+        })
+    }
+
+    fn build(&self, redirect: Policy, http2: bool) -> Result<Client, String> {
+        let builder = client_builder(redirect, http2)
+            .no_proxy()
+            .dns_resolver(Arc::new(dns::BilibiliDns::new(self.manual_proxy.is_none())));
+        build_client(builder, self.api_proxy.clone())
+    }
+
+    fn direct(&self) -> Result<&Client, HttpError> {
+        initialized(&self.clients.direct, || self.build(Policy::none(), self.http2))
+    }
+
+    fn reads(&self) -> Result<&reads::Reads, HttpError> {
+        initialized(&self.clients.reads, || {
+            reads::Reads::new(
+                self.api_proxy.clone(),
+                self.http2,
+                self.manual_proxy.is_none(),
+                Arc::clone(&self.cooldowns),
+                self.retry_delay,
+            )
         })
     }
 
@@ -353,23 +370,20 @@ impl Transport {
     }
 
     pub(super) fn post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Fixed(Cow::Borrowed(&self.direct)))
+        self.request(Method::POST, url, Route::Direct)
     }
 
     pub(super) fn grpc_post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Fixed(Cow::Borrowed(&self.grpc)))
+        self.request(Method::POST, url, Route::Grpc)
             .header(header::CONTENT_TYPE, "application/grpc")
     }
 
     fn request<'a>(&'a self, method: Method, url: impl IntoUrl, route: Route<'a>) -> Request<'a> {
         let retry = matches!(method, Method::GET | Method::HEAD);
-        let client = match &route {
-            Route::FollowRedirects => &self.direct,
-            Route::Fixed(client) => client.as_ref(),
-        };
+        let client = route.client(self, false);
         Request {
             transport: self,
-            builder: client.request(method, url).timeout(REQUEST_TIMEOUT),
+            builder: client.map(|client| client.request(method, url).timeout(REQUEST_TIMEOUT)),
             buffered: matches!(route, Route::FollowRedirects),
             route,
             retry,
@@ -461,12 +475,29 @@ fn carries_credentials(request: &reqwest::blocking::Request) -> bool {
 
 enum Route<'a> {
     FollowRedirects,
+    Direct,
+    Grpc,
     Fixed(Cow<'a, Client>),
+}
+
+impl Route<'_> {
+    fn client<'a>(&'a self, transport: &'a Transport, follow: bool) -> Result<&'a Client, HttpError> {
+        match self {
+            Self::FollowRedirects if follow => initialized(&transport.clients.redirect, || {
+                transport.build(Policy::limited(10), transport.http2)
+            }),
+            Self::Grpc if transport.http2 => {
+                initialized(&transport.clients.grpc, || transport.build(Policy::none(), false))
+            }
+            Self::Fixed(client) => Ok(client.as_ref()),
+            _ => transport.direct(),
+        }
+    }
 }
 
 pub(super) struct Request<'a> {
     transport: &'a Transport,
-    builder: RequestBuilder,
+    builder: Result<RequestBuilder, HttpError>,
     route: Route<'a>,
     retry: bool,
     buffered: bool,
@@ -476,13 +507,13 @@ pub(super) struct Request<'a> {
 impl Request<'_> {
     #[cfg(test)]
     pub(super) fn build_without_redirects(self) -> reqwest::blocking::Request {
-        assert!(matches!(self.route, Route::Fixed(_)));
-        self.builder.build().unwrap()
+        assert!(!matches!(self.route, Route::FollowRedirects));
+        self.builder.unwrap().build().unwrap()
     }
 
     pub(super) fn no_redirect(mut self) -> Self {
         if matches!(self.route, Route::FollowRedirects) {
-            self.route = Route::Fixed(Cow::Borrowed(&self.transport.direct));
+            self.route = Route::Direct;
         }
         self
     }
@@ -503,7 +534,7 @@ impl Request<'_> {
     }
 
     pub(super) fn timeout(mut self, timeout: Duration) -> Self {
-        self.builder = self.builder.timeout(timeout);
+        self.builder = self.builder.map(|builder| builder.timeout(timeout));
         self
     }
 
@@ -514,7 +545,7 @@ impl Request<'_> {
         HeaderValue: TryFrom<V>,
         <HeaderValue as TryFrom<V>>::Error: Into<http::Error>,
     {
-        self.builder = self.builder.header(name, value);
+        self.builder = self.builder.map(|builder| builder.header(name, value));
         self
     }
 
@@ -531,22 +562,22 @@ impl Request<'_> {
             .iter()
             .map(|(key, value)| (key.as_ref(), value.as_ref()))
             .collect();
-        self.builder = self.builder.query(&pairs);
+        self.builder = self.builder.map(|builder| builder.query(&pairs));
         self
     }
 
     pub(super) fn send(mut self, body: impl Into<Body>) -> Result<Response, HttpError> {
-        self.builder = self.builder.body(body);
+        self.builder = self.builder.map(|builder| builder.body(body));
         self.call()
     }
 
     pub(super) fn send_multipart(mut self, form: Form) -> Result<Response, HttpError> {
-        self.builder = self.builder.multipart(form);
+        self.builder = self.builder.map(|builder| builder.multipart(form));
         self.call()
     }
 
     pub(super) fn send_json(mut self, value: impl Serialize) -> Result<Response, HttpError> {
-        self.builder = self.builder.json(&value);
+        self.builder = self.builder.map(|builder| builder.json(&value));
         self.call()
     }
 
@@ -582,7 +613,7 @@ impl Request<'_> {
         allow_not_found: bool,
         asset: Option<u64>,
     ) -> Result<(Response, Arc<[u8]>), HttpError> {
-        let request = self.builder.build()?;
+        let request = self.builder?.build()?;
         #[cfg(feature = "memory-soak")]
         if self.transport.replay {
             return super::soak::response(request.url());
@@ -603,7 +634,7 @@ impl Request<'_> {
             ),
             allow_not_found,
         };
-        let reply = self.transport.reads.get(query, context)?;
+        let reply = self.transport.reads()?.get(query, context)?;
         let bytes = reply.body().clone();
         let response = Response::from(reply.map(hyper::body::Bytes::from_owner));
         Ok((response, bytes))
@@ -617,13 +648,8 @@ impl Request<'_> {
         if self.buffered {
             return self.read(allow_not_found, None).map(|(response, _)| response);
         }
-        let request = self.builder.build()?;
-        let carries_credentials = carries_credentials(&request);
-        let client = match &self.route {
-            Route::FollowRedirects if !carries_credentials => &self.transport.redirect,
-            Route::FollowRedirects => &self.transport.direct,
-            Route::Fixed(client) => client.as_ref(),
-        };
+        let request = self.builder?.build()?;
+        let client = self.route.client(self.transport, !carries_credentials(&request))?;
         let attempts = if self.retry { self.transport.retry_count } else { 0 };
         let check_status = |response: Response| {
             if allow_not_found && response.status() == StatusCode::NOT_FOUND {

@@ -38,7 +38,13 @@ impl Global for AppUpdate {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(AppUpdate::default());
-    if supports_automatic_check() && cx.global::<crate::CurrentSettings>().0.auto_check_updates {
+}
+
+pub fn check_on_startup(cx: &mut App) {
+    if cx.global::<crate::CurrentSettings>().0.auto_check_updates
+        && matches!(cx.global::<AppUpdate>().0, State::Idle)
+        && supports_automatic_check()
+    {
         start_check(cx);
     }
 }

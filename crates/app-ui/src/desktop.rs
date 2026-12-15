@@ -39,6 +39,10 @@ impl platform::desktop::DesktopView for MainView {
         ui_core::playback::SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
     }
 
+    fn all_windows_hidden(cx: &mut App) {
+        cx.set_global(ui_core::services::ReclaimCaches);
+    }
+
     fn open_target(
         &mut self,
         target: platform::desktop::links::Target,
@@ -64,7 +68,10 @@ pub(crate) fn open_browser_with_link(
     target: Option<app_core::links::LinkTarget>,
     cx: &mut App,
 ) -> Task<Result<()>> {
-    let startup = MainView::prepare(None, cx);
+    let accounts = crate::application(cx)
+        .accounts()
+        .and_then(|store| ui_account::SavedAccounts::read(store.as_ref()));
+    let startup = MainView::prepare(None, accounts, cx);
     Desktop::open_browser(cx, move |window, cx| {
         cx.new(|cx| {
             let view = MainView::new(startup, None, false, window, cx);

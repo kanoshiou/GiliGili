@@ -48,7 +48,7 @@ pub(crate) struct WallpaperEditor {
 impl WallpaperEditor {
     pub(crate) fn new(
         saved: Wallpaper,
-        prepared: Option<PreparedWallpaper>,
+        prepared: Option<async_channel::Receiver<PreparedWallpaper>>,
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) -> Self {
@@ -104,14 +104,19 @@ impl WallpaperEditor {
             _subscriptions: subscriptions,
             bounds: None,
         };
-        match prepared {
-            Some(Ok(frame)) => editor.display(frame, window, cx),
-            Some(Err(message)) => editor.error = Some(message.into()),
-            None => {
-                if let Some(path) = editor.saved.path.clone() {
-                    editor.load(path, false, window, cx);
-                }
+        if let Some(job) = prepared {
+            if let Ok(result) = job.try_recv() {
+                editor.apply(result, window, cx);
+            } else {
+                editor.loading = Some(cx.spawn_in(window, async move |view, cx| {
+                    let result = job.recv().await.unwrap_or(Err("背景图片加载失败，请重新选择"));
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        view.wallpaper.apply(result, window, cx);
+                    });
+                }));
             }
+        } else if let Some(path) = editor.saved.path.clone() {
+            editor.load(path, false, window, cx);
         }
         editor
     }
@@ -143,28 +148,31 @@ impl WallpaperEditor {
                 .spawn(async move { WallpaperFrame::load(&worker_path, target, follow_colors) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
-                view.wallpaper.loading = None;
-                match result {
-                    Err(message) => view.wallpaper.error = Some(message.into()),
-                    Ok(display) => {
-                        if selecting {
-                            if let Err(error) =
-                                view.try_edit_settings(window, cx, |s| s.wallpaper.path = Some(path))
-                            {
-                                view.wallpaper.error = Some(error);
-                                cx.notify();
-                                return;
-                            }
-                            view.wallpaper.saved = view.settings.wallpaper.clone();
-                            view.wallpaper.expanded = true;
-                        }
-                        view.wallpaper.display(display, window, cx);
+                if selecting && result.is_ok() {
+                    if let Err(error) =
+                        view.try_edit_settings(window, cx, |s| s.wallpaper.path = Some(path))
+                    {
+                        view.wallpaper.loading = None;
+                        view.wallpaper.error = Some(error);
+                        cx.notify();
+                        return;
                     }
+                    view.wallpaper.saved = view.settings.wallpaper.clone();
+                    view.wallpaper.expanded = true;
                 }
-                window.refresh();
-                cx.notify();
+                view.wallpaper.apply(result, window, cx);
             });
         }));
+        cx.notify();
+    }
+
+    fn apply(&mut self, result: PreparedWallpaper, window: &mut Window, cx: &mut Context<SettingsView>) {
+        self.loading = None;
+        match result {
+            Err(message) => self.error = Some(message.into()),
+            Ok(frame) => self.display(frame, window, cx),
+        }
+        window.refresh();
         cx.notify();
     }
 

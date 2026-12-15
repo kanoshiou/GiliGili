@@ -8,7 +8,6 @@ use gpui_kit::{
 
 pub use gpui_kit::base::animation::ease_out_cubic as ease;
 
-pub const PRESS: Duration = Duration::from_millis(56);
 pub const HOVER: Duration = Duration::from_millis(80);
 pub const MENU: Duration = Duration::from_millis(120);
 pub const PAGE: Duration = Duration::from_millis(140);
@@ -20,7 +19,7 @@ pub fn animation(duration: Duration) -> Animation {
 }
 
 pub(super) fn configure(tokens: &mut MotionTokens) {
-    tokens.duration_press = PRESS;
+    tokens.duration_press = Duration::ZERO;
     tokens.duration_hover = HOVER;
     tokens.duration_fast = MENU;
     tokens.duration_normal = DIALOG;
@@ -56,7 +55,7 @@ mod tests {
     };
 
     #[test]
-    fn button_feedback_reverses_in_place_and_finishes_when_motion_is_reduced() {
+    fn presses_are_immediate_while_hover_reverses_and_respects_reduced_motion() {
         struct Control(gpui_kit::FocusHandle);
 
         impl Render for Control {
@@ -109,12 +108,9 @@ mod tests {
         draw(cx, Duration::ZERO);
         assert_eq!(draw(cx, HOVER), 0.5);
         cx.simulate_mouse_down(inside, MouseButton::Left, modifiers);
-        draw(cx, Duration::ZERO);
-        let press = draw(cx, PRESS / 2);
-        assert!(press > 0.5 && press < 1.);
+        assert_eq!(draw(cx, Duration::ZERO), 1.);
         cx.simulate_mouse_up(inside, MouseButton::Left, modifiers);
-        assert_eq!(draw(cx, Duration::ZERO), press);
-        assert_eq!(draw(cx, PRESS), 0.5);
+        assert_eq!(draw(cx, Duration::ZERO), 0.5);
         cx.simulate_mouse_down(inside, MouseButton::Left, modifiers);
         draw(cx, Duration::ZERO);
         cx.update(|_, cx| cx.set_reduce_motion(true));
@@ -132,10 +128,8 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         });
-        draw(cx, Duration::ZERO);
-        assert_eq!(draw(cx, PRESS), 1.);
+        assert_eq!(draw(cx, Duration::ZERO), 1.);
         cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
-        draw(cx, Duration::ZERO);
-        assert_eq!(draw(cx, PRESS), 0.);
+        assert_eq!(draw(cx, Duration::ZERO), 0.);
     }
 }

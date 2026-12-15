@@ -75,6 +75,13 @@ impl SavedAccounts {
         self.assignments[purpose.index()]
     }
 
+    pub fn selected_account(&self, purpose: Purpose) -> Option<&Account> {
+        let Identity::Saved(uid) = self.selected(purpose) else {
+            return None;
+        };
+        self.accounts.iter().find(|account| account.mid == uid)
+    }
+
     pub fn assignments(&self) -> impl Iterator<Item = (Purpose, Identity)> + '_ {
         Purpose::ALL
             .into_iter()
@@ -456,9 +463,17 @@ pub struct AccountView {
 }
 
 impl AccountView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut view = Self {
-            saved: Self::read_saved(cx),
+    pub fn new(
+        saved: Result<SavedAccounts, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let view = cx.weak_entity();
+        ui::after_next_draw(window, move |_, cx| {
+            let _ = view.update(cx, Self::refresh_memberships);
+        });
+        Self {
+            saved,
             profiles: BTreeMap::new(),
             scenarios_open: false,
             profiles_revision: Self::profiles_revision(cx),
@@ -469,9 +484,7 @@ impl AccountView {
             pending: None,
             notice: None,
             _account_events: cx.observe_global::<AccountChanges>(Self::refresh),
-        };
-        view.refresh_profiles(false, cx);
-        view
+        }
     }
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {

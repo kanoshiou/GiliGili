@@ -73,6 +73,10 @@ impl Feed {
         }
     }
 
+    fn head(self) -> Option<Snapshot<CardPage>> {
+        self.snapshot().or_else(|| self.rolling_head())
+    }
+
     fn scope(self) -> Scope {
         match self {
             Self::Recommended(source) => Scope::Recommendation(source),
@@ -89,11 +93,11 @@ impl Feed {
             task: cx.background_executor().spawn_read(priority, async move {
                 let reader = identity.reader(&api)?;
                 if matches!(operation, LoadKind::Initial)
-                    && let Some(snapshot) = self.rolling_head().map(|head| head.for_reader(reader.uid()))
+                    && let Some(snapshot) = self.head().map(|head| head.for_reader(reader.uid()))
                 {
                     let (cached, refresh) = LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
                     if let Some(page) = cached {
-                        return Ok(FeedResponse { page, revalidate: refresh.then_some(snapshot) });
+                        return Ok(FeedResponse { page, revalidate: refresh });
                     }
                 }
                 self.response(&api, operation, &reader, revision)
@@ -109,15 +113,14 @@ impl Feed {
         revision: u64,
     ) -> Result<FeedResponse, RequestError> {
         let snapshot = self
-            .snapshot()
-            .or_else(|| self.rolling_head())
+            .head()
             .filter(|_| !matches!(operation, LoadKind::More(_)))
             .map(|snapshot| snapshot.for_reader(reader.uid()));
         let page = self.fetch(api, operation, reader)?;
         if let Some(snapshot) = snapshot {
             snapshot.write_at(api.snapshots(), revision, &page);
         }
-        Ok(FeedResponse { page, revalidate: None })
+        Ok(FeedResponse { page, revalidate: false })
     }
 
     fn fetch(
@@ -172,7 +175,7 @@ struct FeedRequest {
 
 struct FeedResponse {
     page: CardPage,
-    revalidate: Option<Snapshot<CardPage>>,
+    revalidate: bool,
 }
 
 enum AppendTrigger {
@@ -465,7 +468,6 @@ pub(crate) struct HomeFeed {
     region: RankCategory,
     weekly: SnapshotRead<Weekly>,
     source: Source,
-    initial: Option<(Feed, FeedRequest)>,
 }
 
 impl HomeFeed {
@@ -478,7 +480,6 @@ impl HomeFeed {
             region: RankCategory::All,
             weekly: SnapshotRead::default(),
             source,
-            initial: None,
         }
     }
 
@@ -509,13 +510,14 @@ impl HomeFeed {
         home
     }
 
-    pub(crate) fn prepare(tab: HomeTab, source: Source, cx: &gpui_kit::App) -> Self {
-        let mut state = Self::new(source);
-        state.initial = state
-            .current(tab)
-            .filter(|feed| feed.snapshot().is_none())
-            .map(|feed| (feed, feed.start(LoadKind::Initial, Priority::Interactive, cx)));
-        state
+    pub(crate) fn cached(
+        store: &dyn snapshots::SnapshotStore,
+        tab: HomeTab,
+        source: Source,
+        uid: Option<NonZeroU64>,
+    ) -> Option<CardPage> {
+        let feed = Self::new(source).current(tab)?;
+        feed.head()?.for_reader(uid).read(store).into_value()
     }
 
     pub(super) fn grid(&mut self, width: f32, settings: &Settings) -> CardGrid {
@@ -561,7 +563,6 @@ impl HomeFeed {
     }
 
     fn cancel_fetches(&mut self) {
-        self.initial = None;
         self.weekly.cancel();
         self.lists.retain(|_, list| {
             list.revalidation = None;
@@ -599,10 +600,14 @@ pub(crate) struct HomeFeeds {
 }
 
 impl HomeFeeds {
-    pub(crate) fn new(cx: &gpui_kit::App) -> Self {
+    pub(crate) fn new(saved: Option<&ui_account::SavedAccounts>, cx: &gpui_kit::App) -> Self {
+        let recommendation_account = saved
+            .filter(|_| !cx.global::<ui_core::incognito::Incognito>().is_enabled())
+            .and_then(|saved| saved.selected_account(Purpose::Recommendations))
+            .cloned();
         Self {
             account_revision: AccountRevision::read(cx),
-            recommendation_account: recommendation_account(cx),
+            recommendation_account,
             platform_owner: None,
             platform_blocks: PlatformBlocks::current(cx),
             local_blocks: BTreeMap::new(),
@@ -614,9 +619,13 @@ impl HomeFeeds {
     }
 
     pub(crate) fn recommendation_source(&self, prefs: &FeedPrefs) -> Source {
-        prefs.source.unwrap_or_else(|| {
-            Source::for_account(self.recommendation_account.as_ref().map(|account| account.method))
-        })
+        Self::source_for(prefs, self.recommendation_account.as_ref())
+    }
+
+    pub(crate) fn source_for(prefs: &FeedPrefs, account: Option<&Account>) -> Source {
+        prefs
+            .source
+            .unwrap_or_else(|| Source::for_account(account.map(|account| account.method)))
     }
 
     fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
@@ -657,7 +666,6 @@ impl PageState {
 
     fn reset_feed(&self) {
         let mut feed = self.feed().borrow_mut();
-        feed.initial = None;
         feed.weekly = SnapshotRead::default();
         feed.lists.clear();
         feed.focus.get_mut().clear();
@@ -721,7 +729,7 @@ impl MainView {
             let retained = {
                 let home = page.feed().borrow();
                 home.current(tab)
-                    .filter(|feed| feed.snapshot().is_some() && home.lists.contains_key(feed))
+                    .filter(|feed| home.lists.contains_key(feed))
                     .map(|feed| (feed, home.next_request))
             };
             if let Some((feed, request)) = retained {
@@ -765,47 +773,16 @@ impl MainView {
         };
         let unloaded = home.unloaded_feed(tab).is_some();
         drop(home);
-        if let Some(snapshot) = feed
-            .snapshot()
-            .or_else(|| (!unloaded).then(|| feed.rolling_head()).flatten())
-            && let Ok(reader) = BrowseIdentity::recommendations(cx).reader(&crate::application(cx))
-        {
-            let snapshot = snapshot.for_reader(reader.uid());
-            if unloaded {
-                Self::open_home_snapshot(page, feed, snapshot, cx);
-            } else {
-                Self::revalidate_home_snapshot(page, feed, snapshot, LoadMode::Open, cx);
-            }
-        } else if unloaded {
+        if unloaded {
             Self::load_home_feed(page, feed, LoadKind::Initial, cx);
-        }
-    }
-
-    fn open_home_snapshot(
-        page: &Rc<PageState>,
-        feed: Feed,
-        snapshot: Snapshot<CardPage>,
-        cx: &mut Context<Self>,
-    ) {
-        let api = crate::application(cx);
-        let (cached, fetch) = LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
-        let Some(cached) = cached else {
-            Self::load_home_feed(page, feed, LoadKind::Initial, cx);
-            return;
-        };
-        let mut state = FeedState::new(Instant::now());
-        state.replace_snapshot(cached);
-        page.feed().borrow_mut().insert_feed(feed, state);
-        cx.notify();
-        if fetch {
-            Self::revalidate_home_snapshot(page, feed, snapshot, LoadMode::Refresh, cx);
+        } else {
+            Self::revalidate_home_snapshot(page, feed, LoadMode::Open, cx);
         }
     }
 
     fn revalidate_home_snapshot(
         page: &Rc<PageState>,
         feed: Feed,
-        snapshot: Snapshot<CardPage>,
         mode: LoadMode,
         cx: &mut Context<Self>,
     ) {
@@ -821,12 +798,15 @@ impl MainView {
         let target = Rc::downgrade(page);
         let identity = BrowseIdentity::recommendations(cx);
         let request = cx.background_executor().spawn_read(Priority::Background, async move {
-            let (_, fetch) = mode.plan(|| snapshot.read(api.snapshots()));
+            let Some(snapshot) = feed.head() else {
+                return Ok(None);
+            };
+            let reader = identity.reader(&api)?;
+            let (_, fetch) = mode.plan(|| snapshot.for_reader(reader.uid()).read(api.snapshots()));
             if !fetch {
                 return Ok(None);
             }
-            feed.response(&api, LoadKind::Initial, &identity.reader(&api)?, revision)
-                .map(Some)
+            feed.response(&api, LoadKind::Initial, &reader, revision).map(Some)
         });
         state.revalidation = Some(cx.spawn(async move |view, cx| {
             let result = request.await;
@@ -1071,12 +1051,8 @@ impl MainView {
         }
         let target = Rc::downgrade(page);
         let snapshot_head = feed.snapshot().is_some() && !matches!(operation, LoadKind::More(_));
-        let FeedRequest { started: request_started, task: request } = match state.initial.take() {
-            Some((initial, request)) if initial == feed && matches!(operation, LoadKind::Initial) => {
-                request
-            }
-            _ => feed.start(operation, priority, cx),
-        };
+        let FeedRequest { started: request_started, task: request } =
+            feed.start(operation, priority, cx);
         state.next_request += 1;
         let id = state.next_request;
         let task = cx.spawn(async move |view, cx| {
@@ -1118,15 +1094,9 @@ impl MainView {
                             state.trim_appended_cards(&target.scroll);
                         }
                         home.prune_focus();
-                        if let Some(snapshot) = revalidate {
+                        if revalidate {
                             drop(home);
-                            Self::revalidate_home_snapshot(
-                                &target,
-                                feed,
-                                snapshot,
-                                LoadMode::Refresh,
-                                cx,
-                            );
+                            Self::revalidate_home_snapshot(&target, feed, LoadMode::Refresh, cx);
                         }
                     }
                     Err(error) => state.status = Status::Failed(operation, error),
@@ -1188,20 +1158,20 @@ impl MainView {
     }
 
     pub(crate) fn refresh_platform_blocks(&mut self, cx: &mut Context<Self>) {
-        let reader = match Reader::selected(&crate::application(cx), Purpose::Main) {
-            Ok(reader) => reader,
+        let owner = match self.account_view.read(cx).snapshot() {
+            Ok(saved) => saved.selected_account(Purpose::Main).map(|account| account.mid),
             Err(error) => {
-                self.home_feeds.platform_notice = Some(error.to_string());
+                self.home_feeds.platform_notice = Some(error.to_owned());
                 cx.notify();
                 return;
             }
         };
-        if self.home_feeds.platform_owner != reader.uid() {
-            self.home_feeds.platform_owner = reader.uid();
+        if self.home_feeds.platform_owner != owner {
+            self.home_feeds.platform_owner = owner;
             self.publish_blocks(PlatformBlocks::default(), cx);
             self.home_feeds.platform_request = None;
         }
-        if reader.uid().is_none() {
+        if owner.is_none() {
             self.home_feeds.platform_notice = None;
             self.home_feeds.platform_request = None;
             return;
@@ -1213,7 +1183,13 @@ impl MainView {
         self.home_feeds.platform_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn_read(Priority::Background, async move { reader.blocked_creators(&api) })
+                .spawn_read(Priority::Background, async move {
+                    let reader = Reader::selected(&api, Purpose::Main)?;
+                    if reader.uid() != owner {
+                        return Err(RequestError::Retryable("主账号已切换，请重新加载。".into()));
+                    }
+                    reader.blocked_creators(&api)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.home_feeds.platform_request = None;
