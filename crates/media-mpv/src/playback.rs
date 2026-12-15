@@ -1019,7 +1019,7 @@ impl Playback<'_> {
 fn play_url(
     playback: &mut Playback<'_>,
     renderer: &mut Option<Renderer<'_>>,
-    wake: &Wake,
+    wake: &Arc<Wake>,
     candidate: &MediaCandidate,
     start: Option<Duration>,
     stream: &mut StreamState,
@@ -1337,7 +1337,7 @@ fn play_url(
                     audio_add = None;
                     check_audio = !attached;
                     if let Some(trace) = playback.startup_trace {
-                        trace.mark(if attached && audio_available() {
+                        trace.mark(if attached {
                             StartupStage::AudioFallbackAttached
                         } else {
                             StartupStage::AudioFallbackFailed
@@ -1352,10 +1352,7 @@ fn play_url(
             Ok(false)
         } else if audio_add.is_some() {
             Err(StreamError::Timeout)
-        } else if can_render
-            && stream.waiting_for_playback()
-            && std::mem::take(&mut check_audio)
-            && !audio_available()
+        } else if stream.waiting_for_playback() && std::mem::take(&mut check_audio) && !audio_available()
         {
             Err(StreamError::MissingAudio)
         } else {
@@ -1383,7 +1380,7 @@ fn play_url(
                     return Err(StreamError::Timeout.to_string().into());
                 }
                 audio_add = Some(
-                    AudioAdd::start(mpv, url)
+                    AudioAdd::start(mpv, wake, url)
                         .ok_or_else(|| PlayFailure::Stream(StreamError::MissingAudio.to_string()))?,
                 );
                 if let Some(trace) = playback.startup_trace {

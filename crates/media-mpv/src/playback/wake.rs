@@ -90,7 +90,7 @@ impl Wake {
         wake.request_render();
     }
 
-    unsafe extern "C" fn on_events(context: *mut c_void) {
+    pub(super) unsafe extern "C" fn on_events(context: *mut c_void) {
         let wake = unsafe { &*context.cast::<Self>() };
         wake.request_events();
     }

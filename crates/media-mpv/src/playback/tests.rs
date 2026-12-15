@@ -275,10 +275,7 @@ fn local_video_formats_decode_both_picture_and_audio() {
     }
 }
 
-#[test]
-fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
-    let backend = MpvBackend::default();
-    let video = video();
+fn audio() -> tempfile::NamedTempFile {
     let mut audio = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
     audio
         .write_all(b"RIFF\x24\xfa\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0")
@@ -287,6 +284,57 @@ fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
         .write_all(b"\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\0\xfa\0\0")
         .unwrap();
     audio.write_all(&[128; 64_000]).unwrap();
+    audio
+}
+
+#[test]
+fn backup_audio_wakes_the_worker_and_finishes_with_configured_output() {
+    let video = video();
+    let audio = audio();
+    let (mpv, configured) = initialize_mpv(|init| {
+        init.set_option("vo", "null")?;
+        init.set_option("ao", "null")?;
+        init.set_option("pause", true)
+    })
+    .unwrap();
+    configured.unwrap();
+    mpv.command("loadfile", &[video.path().to_str().unwrap()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !matches!(mpv.wait_event(0.1), Some(Ok(Event::PlaybackRestart))) {
+        assert!(Instant::now() < deadline);
+    }
+
+    let wake = Wake::new();
+    let (_sender, commands) = mpsc::channel();
+    let missing = audio.path().with_extension("missing");
+    let mut failed = AudioAdd::start(&mpv, &wake, missing.to_str().unwrap()).unwrap();
+    loop {
+        wake.wait(&commands, Some(deadline), || false).unwrap();
+        assert!(wake.take_events());
+        if let Some(attached) = failed.poll() {
+            assert!(!attached);
+            break;
+        }
+    }
+    drop(failed);
+    let mut backup = AudioAdd::start(&mpv, &wake, audio.path().to_str().unwrap()).unwrap();
+    loop {
+        if let Some(attached) = backup.poll() {
+            assert!(attached);
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        mpv.wait_event(0.1);
+    }
+    assert_eq!(mpv.get_property::<i64>("audio-params/samplerate").unwrap(), 8000);
+    assert!(mpv.get_property::<i64>("audio-out-params/samplerate").unwrap() > 0);
+}
+
+#[test]
+fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let audio = audio();
     let missing = audio.path().with_extension("missing").to_string_lossy().into_owned();
     let source = Source::Online(Media {
         candidates: vec![MediaCandidate {
