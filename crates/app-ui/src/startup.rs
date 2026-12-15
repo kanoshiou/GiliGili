@@ -41,6 +41,7 @@ impl Data {
     fn prepare(
         local: &dyn LocalData<Settings>,
         reset_error: Option<String>,
+        restore_session: bool,
         connect: impl FnOnce(&NetworkPrefs) -> Result<Application, String>,
     ) -> Result<Self, String> {
         let (mut settings, settings_error) = match local.load_settings() {
@@ -76,7 +77,7 @@ impl Data {
         let session = accounts
             .as_ref()
             .ok()
-            .filter(|_| settings_error.is_none())
+            .filter(|_| restore_session && settings_error.is_none())
             .and_then(|saved| {
                 let account = saved.selected_account(Purpose::Recommendations);
                 crate::navigation::Session::read(
@@ -118,6 +119,7 @@ fn join<T>(worker: JoinHandle<T>) -> T {
 pub(super) fn begin(
     local: Arc<dyn LocalData<Settings>>,
     connect: impl FnOnce(&NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    restore_session: bool,
 ) -> (gpui_kit::Application, Startup) {
     let after_reset = Arc::new(LazyLock::new(move || {
         let reset_error = local.run_pending_reset().err().map(|error| {
@@ -130,7 +132,7 @@ pub(super) fn begin(
         let after_reset = after_reset.clone();
         move || {
             let (local, reset_error) = LazyLock::force(&after_reset);
-            Data::prepare(local.as_ref(), reset_error.clone(), connect)
+            Data::prepare(local.as_ref(), reset_error.clone(), restore_session, connect)
         }
     };
     let (app, data) = start_platform(prepare);
@@ -153,7 +155,17 @@ fn start_platform(
             gpui_platform_linux::current_platform_with_startup(false, || thread::spawn(prepare));
         (gpui_kit::Application::with_platform(platform), prepare)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        let prepare = thread::spawn(prepare);
+        let platform =
+            gpui_platform_windows::WindowsPlatform::with_initial_window().unwrap_or_else(|error| {
+                eprintln!("无法初始化 Windows 窗口：{error}");
+                std::process::exit(1);
+            });
+        (gpui_kit::Application::with_platform(std::rc::Rc::new(platform)), prepare)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let prepare = thread::spawn(prepare);
         (gpui_kit::application(), prepare)

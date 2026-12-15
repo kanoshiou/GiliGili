@@ -2615,8 +2615,10 @@ fn run_with(
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
 ) {
     #[cfg(any(target_os = "linux", windows))]
-    let activations = match platform::desktop::links::start() {
-        Ok(platform::desktop::links::Startup::Primary(receiver)) => receiver,
+    let (activations, restore_session) = match platform::desktop::links::start() {
+        Ok(platform::desktop::links::Startup::Primary { activations, restore_session }) => {
+            (activations, restore_session)
+        }
         Ok(platform::desktop::links::Startup::Forwarded) => return,
         Err(error) => {
             #[cfg(windows)]
@@ -2627,7 +2629,9 @@ fn run_with(
     };
     let local: Arc<dyn LocalData<Settings>> = Arc::new(local);
     diagnostics::install_panic_hook(local.clone());
-    let (app, startup) = startup::begin(local.clone(), connect);
+    #[cfg(target_os = "macos")]
+    let restore_session = true;
+    let (app, startup) = startup::begin(local.clone(), connect, restore_session);
     let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
     #[cfg(target_os = "macos")]
@@ -2679,6 +2683,8 @@ fn run_with(
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
         }
+        #[cfg(any(target_os = "linux", windows))]
+        cx.global::<InterfaceFonts>().prewarm(&settings, cx);
         cx.set_global(history);
         Services::install(api, local.clone(), Arc::new(playback_backend), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);
@@ -2720,11 +2726,17 @@ fn run_with(
         bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_keys(cx);
-        let mut startup = MainView::prepare(session.filter(|_| activations.is_empty()), accounts, cx);
+        #[cfg(target_os = "macos")]
+        let session = session.filter(|_| activations.is_empty());
+        let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
+        let (presented, first_draw) = async_channel::bounded(1);
         let opening = desktop::Desktop::open(cx, window_prefs, placement, move |window, cx| {
-            #[cfg(target_os = "macos")]
-            ui::after_next_draw(window, |_, cx| desktop::app_menu::install(cx));
+            ui::after_next_draw(window, move |_, _cx| {
+                #[cfg(target_os = "macos")]
+                desktop::app_menu::install(_cx);
+                let _ = presented.try_send(());
+            });
             cx.new(|cx| {
                 let view = MainView::new(startup, settings_error, true, window, cx);
                 started(window, cx);
@@ -2740,6 +2752,9 @@ fn run_with(
             cx.update(|cx| {
                 desktop::Desktop::listen(activations, cx);
                 cx.activate(true);
+            });
+            let _ = first_draw.recv().await;
+            cx.update(|cx| {
                 downloads::start(cx);
                 if watch_sync::scope(cx).is_some() {
                     watch_sync::refresh(false, cx);

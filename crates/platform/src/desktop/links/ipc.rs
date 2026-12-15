@@ -21,7 +21,10 @@ const HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED: u8 = 1;
 
 pub enum Startup {
-    Primary(Receiver<Activation>),
+    Primary {
+        activations: Receiver<Activation>,
+        restore_session: bool,
+    },
     Forwarded,
 }
 
@@ -54,7 +57,7 @@ impl TryFrom<Handoff> for Activation {
         Ok(Self {
             target,
             #[cfg(target_os = "linux")]
-            token: handoff.token.filter(valid_token),
+            token: handoff.token.filter(|token| valid_token(token)),
         })
     }
 }
@@ -79,7 +82,7 @@ fn startup_target() -> io::Result<HandoffTarget> {
 }
 
 #[cfg(target_os = "linux")]
-fn valid_token(token: &String) -> bool {
+fn valid_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= MAX_TOKEN_BYTES
         && !token.bytes().any(|byte| byte.is_ascii_control())
@@ -94,25 +97,38 @@ pub fn start() -> io::Result<Startup> {
     })?;
     let name = socket_name()?.to_ns_name::<GenericNamespaced>()?;
     let runtime = Builder::new_current_thread().enable_all().build()?;
-    let listener =
-        match runtime.block_on(async { ListenerOptions::new().name(name.clone()).create_tokio() }) {
-            Ok(listener) => listener,
-            Err(error) if address_in_use(&error) => {
-                let handoff = Handoff {
-                    target,
-                    #[cfg(target_os = "linux")]
-                    token: env::var("XDG_ACTIVATION_TOKEN").ok().filter(valid_token),
-                };
-                runtime.block_on(async { timeout(HANDOFF_TIMEOUT, forward(name, handoff)).await })??;
-                return Ok(Startup::Forwarded);
+    let bind = || runtime.block_on(async { ListenerOptions::new().name(name.clone()).create_tokio() });
+    let listener = match bind() {
+        Ok(listener) => listener,
+        Err(error) if address_in_use(&error) => {
+            let handoff = Handoff {
+                target,
+                #[cfg(target_os = "linux")]
+                token: env::var("XDG_ACTIVATION_TOKEN").ok().filter(|token| valid_token(token)),
+            };
+            match runtime
+                .block_on(async { timeout(HANDOFF_TIMEOUT, forward(name.clone(), handoff)).await })?
+            {
+                Ok(()) => return Ok(Startup::Forwarded),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    bind()?
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
-        };
+        }
+        Err(error) => return Err(error),
+    };
 
-    let (sender, receiver) = async_channel::bounded(32);
-    sender
-        .try_send(activation)
-        .map_err(|_| io::Error::other("无法初始化激活请求队列"))?;
+    let (sender, startup) = primary(activation)?;
     std::thread::Builder::new()
         .name("giligili-activation".into())
         .spawn(move || {
@@ -122,7 +138,18 @@ pub fn start() -> io::Result<Startup> {
                 }
             });
         })?;
-    Ok(Startup::Primary(receiver))
+    Ok(startup)
+}
+
+fn primary(activation: Activation) -> io::Result<(Sender<Activation>, Startup)> {
+    let (sender, activations) = async_channel::bounded(32);
+    let restore_session = activation.target.is_none();
+    if !restore_session {
+        sender
+            .try_send(activation)
+            .map_err(|_| io::Error::other("无法初始化激活请求队列"))?;
+    }
+    Ok((sender, Startup::Primary { activations, restore_session }))
 }
 
 async fn forward(name: interprocess::local_socket::Name<'_>, handoff: Handoff) -> io::Result<()> {
@@ -251,4 +278,48 @@ pub(in crate::desktop) fn remove_appimage_entry(images: &[&std::path::Path]) -> 
         &format!("{BILIBILI_HANDLER};"),
         images,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_launch_restores_the_session_and_later_raises_still_focus() {
+        let raise = || {
+            Activation::try_from(Handoff {
+                target: HandoffTarget::Raise,
+                #[cfg(target_os = "linux")]
+                token: None,
+            })
+            .unwrap()
+        };
+        let (sender, startup) = primary(raise()).unwrap();
+        let Startup::Primary { activations, restore_session } = startup else {
+            unreachable!()
+        };
+        assert!(restore_session);
+        assert!(activations.is_empty());
+        sender.try_send(raise()).unwrap();
+        assert!(activations.try_recv().unwrap().target.is_none());
+    }
+
+    #[test]
+    fn explicit_file_takes_precedence_over_the_last_page() {
+        let file = std::env::temp_dir().join("clip.mp4");
+        let activation = Activation::try_from(Handoff {
+            target: HandoffTarget::LocalVideo(file.clone()),
+            #[cfg(target_os = "linux")]
+            token: None,
+        })
+        .unwrap();
+        let (_, startup) = primary(activation).unwrap();
+        let Startup::Primary { activations, restore_session } = startup else {
+            unreachable!()
+        };
+        assert!(!restore_session);
+        assert!(
+            matches!(activations.try_recv().unwrap().target, Some(Target::LocalVideo(path)) if path == file)
+        );
+    }
 }

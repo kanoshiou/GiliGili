@@ -721,37 +721,39 @@ impl MainView {
     pub(crate) fn enter_home_tab(&mut self, tab: HomeTab, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_local_blocks(cx);
         if tab == HomeTab::Recommend {
-            self.sync_recommendations(false, cx);
-        } else if let Some(page) = self.feed_page() {
-            if tab == HomeTab::Weekly {
-                Self::load_weekly_issues(page, LoadMode::Open, cx);
-            }
-            let retained = {
-                let home = page.feed().borrow();
-                home.current(tab)
-                    .filter(|feed| home.lists.contains_key(feed))
-                    .map(|feed| (feed, home.next_request))
-            };
-            if let Some((feed, request)) = retained {
-                let page = Rc::downgrade(page);
-                let visit = self.history.current_visit_id();
-                let view = cx.weak_entity();
-                crate::ui::after_next_draw(window, move |_, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        if view.history.current_visit_id() == visit
-                            && let Some(page) = view.active_page(&page)
-                        {
-                            let home = page.feed().borrow();
-                            if home.current(tab) == Some(feed) && home.next_request == request {
-                                drop(home);
-                                Self::ensure_home_feed(&page, tab, cx);
-                            }
+            self.update_recommendation_source(false);
+        }
+        let Some(page) = self.feed_page() else {
+            return;
+        };
+        if tab == HomeTab::Weekly {
+            Self::load_weekly_issues(page, LoadMode::Open, cx);
+        }
+        let retained = {
+            let home = page.feed().borrow();
+            home.current(tab)
+                .filter(|feed| home.lists.contains_key(feed))
+                .map(|feed| (feed, home.next_request))
+        };
+        if let Some((feed, request)) = retained {
+            let page = Rc::downgrade(page);
+            let visit = self.history.current_visit_id();
+            let view = cx.weak_entity();
+            crate::ui::after_next_draw(window, move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    if view.history.current_visit_id() == visit
+                        && let Some(page) = view.active_page(&page)
+                    {
+                        let home = page.feed().borrow();
+                        if home.current(tab) == Some(feed) && home.next_request == request {
+                            drop(home);
+                            Self::ensure_home_feed(&page, tab, cx);
                         }
-                    });
+                    }
                 });
-            } else {
-                Self::ensure_home_feed(page, tab, cx);
-            }
+            });
+        } else {
+            Self::ensure_home_feed(page, tab, cx);
         }
     }
 
@@ -887,7 +889,7 @@ impl MainView {
         }
     }
 
-    pub(crate) fn sync_recommendations(&self, account_changed: bool, cx: &mut Context<Self>) {
+    fn update_recommendation_source(&self, account_changed: bool) {
         let Some(page) = self.history.home_page(HomeTab::Recommend) else {
             return;
         };
@@ -896,7 +898,11 @@ impl MainView {
             page.reset_feed();
             page.feed().borrow_mut().source = source;
         }
-        if matches!(self.history.current(), Route::List(Page::Home(HomeTab::Recommend), _)) {
+    }
+
+    pub(crate) fn sync_recommendations(&self, account_changed: bool, cx: &mut Context<Self>) {
+        self.update_recommendation_source(account_changed);
+        if let Route::List(Page::Home(HomeTab::Recommend), page) = self.history.current() {
             Self::ensure_home_feed(page, HomeTab::Recommend, cx);
         }
     }

@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
-use gpui_kit::{Global, TextSystem, component::Theme};
+use gpui_kit::{FontWeight, Global, TextSystem, component::Theme, font};
 use ui_core::preferences::Settings;
 
 pub struct InterfaceFonts {
@@ -61,6 +61,22 @@ impl InterfaceFonts {
             stored,
         });
         result
+    }
+
+    pub fn prewarm(&self, settings: &Settings, cx: &gpui_kit::App) {
+        let family = font(self.resolve(settings).to_owned());
+        let text = cx.text_system().clone();
+        cx.background_executor()
+            .spawn(async move {
+                text.prewarm_fonts(&[FontWeight::NORMAL, FontWeight::MEDIUM, FontWeight::SEMIBOLD].map(
+                    |weight| {
+                        let mut face = family.clone();
+                        face.weight = weight;
+                        face
+                    },
+                ));
+            })
+            .detach();
     }
 
     pub fn default_family(&self) -> &str {

@@ -119,7 +119,7 @@ impl Placement {
             .or_else(|| primary(screens));
         let display = screen.and_then(|screen| screen.key.clone());
         let screen_origin = screen.map_or(Default::default(), |screen| screen.area.origin);
-        let state = window.inner_window_bounds();
+        let state = window.window_bounds();
         let maximized = if window.is_fullscreen() {
             previous.is_some_and(|state| state.maximized)
         } else {
@@ -242,7 +242,7 @@ pub(super) fn configure_x11(
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::{
         connection::Connection as _,
-        properties::WmSizeHints,
+        properties::{WmSizeHints, WmSizeHintsSpecification},
         protocol::xproto::{ClientMessageEvent, ConnectionExt as _, EventMask, Gravity},
     };
 
@@ -271,6 +271,7 @@ pub(super) fn configure_x11(
             .ok()?
             .unwrap_or_default();
         hints.win_gravity = Some(Gravity::STATIC);
+        hints.position = Some((WmSizeHintsSpecification::UserSpecified, x, y));
         hints
             .set_normal_hints(&connection, handle.window.get())
             .ok()?

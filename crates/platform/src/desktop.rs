@@ -17,7 +17,7 @@ use std::{collections::HashMap, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, Context, Decorations, Entity, Global, Result, Subscription, Task, WeakEntity,
-    Window, WindowBounds, WindowDecorations, WindowOptions, component::TitleBar, prelude::*,
+    Window, WindowDecorations, WindowOptions, component::TitleBar, prelude::*,
 };
 use serde::{Deserialize, Serialize};
 
@@ -220,16 +220,20 @@ impl<T: DesktopView> Desktop<T> {
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
         let desktop = cx.global::<Self>();
-        let place_x11 =
-            cfg!(target_os = "linux") && cx.compositor_name() == "X11" && desktop.placement.is_some();
-        let (mut options, bounds) = Self::window_options(desktop, desktop.placement.as_ref(), cx);
+        let mut options = Self::window_options(desktop, desktop.placement.as_ref(), cx);
+        #[cfg(target_os = "linux")]
+        let position = match options.window_bounds {
+            Some(gpui_kit::WindowBounds::Windowed(bounds))
+                if cx.compositor_name() == "X11" && desktop.placement.is_some() =>
+            {
+                Some(bounds.origin)
+            }
+            _ => None,
+        };
         options.inactive_frame_interval = None;
         #[cfg(target_os = "macos")]
         {
             options.show = false;
-        }
-        if place_x11 {
-            options.window_bounds = Some(WindowBounds::Windowed(bounds.get_bounds()));
         }
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             #[cfg(target_os = "macos")]
@@ -261,13 +265,8 @@ impl<T: DesktopView> Desktop<T> {
             desktop._main_observers = Some(observers);
             window.on_window_should_close(cx, Self::should_close);
             #[cfg(target_os = "linux")]
-            if place_x11 {
-                window.defer(cx, move |window, cx| {
-                    let _ = geometry::place_x11(window, bounds.get_bounds().origin, cx);
-                    if matches!(bounds, WindowBounds::Maximized(_)) {
-                        window.zoom_window();
-                    }
-                });
+            if let Some(origin) = position {
+                let _ = geometry::place_x11(window, origin, cx);
             }
             view
         });
@@ -278,11 +277,7 @@ impl<T: DesktopView> Desktop<T> {
         })
     }
 
-    fn window_options(
-        desktop: &Self,
-        placement: Option<&Placement>,
-        cx: &App,
-    ) -> (WindowOptions, WindowBounds) {
+    fn window_options(desktop: &Self, placement: Option<&Placement>, cx: &App) -> WindowOptions {
         let (bounds, display_id, min_size) = geometry::restore(&desktop.screens, placement);
         let wayland = cfg!(target_os = "linux") && cx.compositor_name() == "Wayland";
         let system = desktop.prefs.uses_system_titlebar();
@@ -304,14 +299,14 @@ impl<T: DesktopView> Desktop<T> {
             ..defaults
         };
         options.titlebar.get_or_insert_default().title = Some(APP_NAME.into());
-        (options, bounds)
+        options
     }
 
     pub fn open_browser(
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
-        let (options, _) = Self::window_options(cx.global::<Self>(), None, cx);
+        let options = Self::window_options(cx.global::<Self>(), None, cx);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = build(window, cx);
             view.update(cx, |view, cx| view.attach_window(window, cx));
