@@ -1,5 +1,16 @@
+use std::{
+    cell::Cell,
+    hash::{BuildHasher, RandomState},
+};
+
 use gpui_kit::{App, FontWeight, Rgba, Window, component::ThemeMode, rgb};
-use material_colors::scheme::Scheme;
+use material_colors::{
+    color::Rgb,
+    dislike::is_disliked,
+    hct::Hct,
+    scheme::Scheme,
+    theme::{Schemes, ThemeBuilder},
+};
 use ui_core::{
     preferences::{
         DarkTheme, LightTheme, ThemeColors, ThemePreset, ThemeSettings, WallpaperAdjustments,
@@ -270,7 +281,7 @@ impl Palette {
 
     pub const fn for_light(theme: LightTheme) -> Self {
         let (base, accent) = match theme {
-            LightTheme::Glacier => (Base::GLACIER, Accent::Blue),
+            LightTheme::Glacier | LightTheme::Generated => (Base::GLACIER, Accent::Blue),
             LightTheme::White => (Base::WHITE, Accent::Blue),
             LightTheme::Warm => (Base::WARM, Accent::Blue),
             LightTheme::Mint => (Base::MINT, Accent::Jade),
@@ -280,7 +291,7 @@ impl Palette {
 
     pub const fn for_dark(theme: DarkTheme) -> Self {
         let (base, accent) = match theme {
-            DarkTheme::Default => (Base::DARK, Accent::Blue),
+            DarkTheme::Default | DarkTheme::Generated => (Base::DARK, Accent::Blue),
             DarkTheme::Black => (Base::BLACK, Accent::Blue),
             DarkTheme::Pine => (Base::PINE, Accent::Jade),
         };
@@ -321,7 +332,46 @@ impl Palette {
         }
     }
 
-    pub(in crate::ui) fn with_scheme(mut self, scheme: &Scheme) -> Self {
+    pub fn random_seed(previous: u32) -> [u8; 3] {
+        let hue = Hct::new(Rgb::from_u32(previous)).get_hue();
+        let offset = 60 + RandomState::new().hash_one(previous) % 241;
+        let mut color = Hct::from((hue + offset as f64) % 360., 54., 55.);
+        if is_disliked(&color) {
+            color.set_tone(72.);
+        }
+        let rgb = Rgb::from(color);
+        [rgb.red, rgb.green, rgb.blue]
+    }
+
+    pub(in crate::ui) fn schemes(seed: Rgb) -> Schemes {
+        ThemeBuilder::with_source(seed).build().schemes
+    }
+
+    pub fn generated([r, g, b]: [u8; 3], mode: ThemeMode) -> Self {
+        thread_local! {
+            static PAIR: Cell<Option<([u8; 3], Palette, Palette)>> = const { Cell::new(None) };
+        }
+        let seed = [r, g, b];
+        let (_, light, dark) = PAIR.get().filter(|(key, ..)| *key == seed).unwrap_or_else(|| {
+            let schemes = Self::schemes(Rgb::new(r, g, b));
+            let make = |base: Self, scheme: &Scheme| {
+                let palette = base.with_scheme(scheme);
+                palette.customized(ThemeColors {
+                    accent: Some(((palette.accent << 8) | 255).to_be_bytes()),
+                    ..Default::default()
+                })
+            };
+            let pair = (seed, make(Self::LIGHT, &schemes.light), make(Self::DARK, &schemes.dark));
+            PAIR.set(Some(pair));
+            pair
+        });
+        match mode {
+            ThemeMode::Light => light,
+            ThemeMode::Dark => dark,
+        }
+    }
+
+    fn with_scheme(mut self, scheme: &Scheme) -> Self {
         self.background = scheme.surface.as_u32();
         self.chrome = scheme.surface_container.as_u32();
         self.surface = scheme.surface_container_low.as_u32();
@@ -339,19 +389,24 @@ impl Palette {
         self.hover = shade(self.background, self.ink, 8);
         self.pressed = shade(self.background, self.ink, 13);
         self.accent = scheme.primary.as_u32();
-        self.primary_hover = shade(self.accent, self.ink, 10);
-        self.primary_active = shade(self.accent, self.ink, 18);
-        self.selection = scheme.primary_container.as_u32();
-        self.colors = Some(WallpaperColors {
-            primary: self.accent,
+        self
+    }
+
+    pub(in crate::ui) fn with_wallpaper_scheme(self, scheme: &Scheme) -> Self {
+        let mut palette = self.with_scheme(scheme);
+        palette.primary_hover = shade(palette.accent, palette.ink, 10);
+        palette.primary_active = shade(palette.accent, palette.ink, 18);
+        palette.selection = scheme.primary_container.as_u32();
+        palette.colors = Some(WallpaperColors {
+            primary: palette.accent,
             on_primary: scheme.on_primary.as_u32(),
             on_selection: scheme.on_primary_container.as_u32(),
-            panel_accent: self.accent,
+            panel_accent: palette.accent,
             panel_selection: scheme.on_primary_container.as_u32(),
-            chrome_accent: self.accent,
-            focus_ring: self.accent,
+            chrome_accent: palette.accent,
+            focus_ring: palette.accent,
         });
-        self
+        palette
     }
 
     pub(in crate::ui) fn with_wallpaper(
@@ -616,6 +671,10 @@ impl Palette {
         }
     }
 
+    pub const fn mode(self) -> ThemeMode {
+        self.mode
+    }
+
     pub const fn is_dark(self) -> bool {
         matches!(self.mode, ThemeMode::Dark)
     }
@@ -630,7 +689,18 @@ impl Palette {
         Self::for_mode(theme, theme.effective_mode(window.appearance()))
     }
 
-    pub fn preset(preset: ThemePreset) -> Self {
+    pub fn preset(theme: &ThemeSettings, preset: ThemePreset) -> Self {
+        if let Some(seed) = theme.seed() {
+            match preset {
+                ThemePreset::Light(LightTheme::Generated) => {
+                    return Self::generated(seed, ThemeMode::Light);
+                }
+                ThemePreset::Dark(DarkTheme::Generated) => {
+                    return Self::generated(seed, ThemeMode::Dark);
+                }
+                _ => {}
+            }
+        }
         match preset {
             ThemePreset::Light(theme) => Self::for_light(theme),
             ThemePreset::Dark(theme) => Self::for_dark(theme),
@@ -642,7 +712,7 @@ impl Palette {
     }
 
     pub fn for_preset(theme: &ThemeSettings, preset: ThemePreset) -> Self {
-        Self::preset(preset).customized(theme.colors(preset))
+        Self::preset(theme, preset).customized(theme.colors(preset))
     }
 
     pub fn customized(mut self, colors: ThemeColors) -> Self {
@@ -703,6 +773,11 @@ impl Palette {
         let fill = readable(requested, fill_limit);
         self.selection = shade(self.background, fill, 13);
         self.accent = readable(fill, limit(&[self.selection]));
+        if let Some(wallpaper) = &mut self.colors {
+            wallpaper.primary = self.accent;
+            wallpaper.on_selection = self.accent;
+            wallpaper.panel_selection = self.accent;
+        }
         if colors.accent.is_some() || self.accent != requested {
             let toward = if (luminance(self.accent) - luminance(ink)).abs() < 0.04 {
                 paper
@@ -788,7 +863,7 @@ mod tests {
                         interface_opacity: Some(opacity),
                         ..Default::default()
                     };
-                    let p = base.with_scheme(&scheme).with_wallpaper(prefs, rgb(backdrop));
+                    let p = base.with_wallpaper_scheme(&scheme).with_wallpaper(prefs, rgb(backdrop));
                     for fill in [p.primary_fill(), p.primary_hover, p.primary_active] {
                         check_text(p.on_accent(), fill);
                     }
@@ -961,6 +1036,45 @@ mod tests {
             let player = p.player();
             check_text(player.accent, player.background);
             check_text(player.accent, player.selection);
+        }
+    }
+
+    #[test]
+    fn generated_themes_match_preview_and_keep_wallpaper_following_independent() {
+        for seed in [
+            [0; 3],
+            [255; 3],
+            [255, 0, 0],
+            [255, 255, 0],
+            [13, 133, 75],
+            [64, 23, 235],
+        ] {
+            let mut theme = ThemeSettings::default();
+            theme.generate(seed);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                let base = Palette::for_mode(&theme, mode);
+                assert!(base == Palette::generated(seed, mode));
+                assert!(!base.has_wallpaper() && !base.follows_wallpaper());
+                let glass = base.with_wallpaper(Default::default(), rgb(base.background));
+                assert!(glass.has_wallpaper() && !glass.follows_wallpaper());
+                for surface in [base.background, base.chrome, base.surface, base.popover] {
+                    for ink in [base.ink, base.muted, base.meta, base.accent] {
+                        check_text(ink, surface);
+                    }
+                }
+                for state in [base.hover, base.pressed, base.selection] {
+                    check_text(base.accent, state);
+                }
+                for fill in [base.accent, base.primary_hover, base.primary_active] {
+                    check_text(base.on_accent(), fill);
+                }
+                let custom = base.customized(ThemeColors {
+                    accent: Some([245, 1, 104, 255]),
+                    ..Default::default()
+                });
+                assert_ne!(custom.primary_fill(), base.primary_fill());
+                check_text(custom.on_accent(), custom.primary_fill());
+            }
         }
     }
 

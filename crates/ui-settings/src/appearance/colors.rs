@@ -199,7 +199,7 @@ impl ThemeEditor {
     ) -> Self {
         let preset = theme.preset(mode);
         let saved = theme.colors(preset);
-        let base = Palette::preset(preset);
+        let base = Palette::preset(theme, preset);
         let fields = [
             (base.accent, saved.accent),
             (base.background, saved.background),
@@ -311,7 +311,7 @@ impl SettingsView {
         if mode == effective && colors == saved {
             return None;
         }
-        Some(Palette::preset(preset).customized(colors))
+        Some(Palette::preset(theme, preset).customized(colors))
     }
 
     pub(super) fn edit_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {

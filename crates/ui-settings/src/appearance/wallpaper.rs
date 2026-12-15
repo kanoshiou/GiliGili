@@ -123,10 +123,10 @@ impl WallpaperEditor {
 
     fn adjustments(&self, cx: &App) -> WallpaperAdjustments {
         WallpaperAdjustments {
-            follow_colors: self.saved.adjustments.follow_colors,
             blur: self.blur.read(cx).value().end().round() as u8,
             mask: self.mask.read(cx).value().end().round() as u8,
             interface_opacity: self.opacity_preview.or(self.saved.adjustments.interface_opacity),
+            ..self.saved.adjustments
         }
         .normalized()
     }

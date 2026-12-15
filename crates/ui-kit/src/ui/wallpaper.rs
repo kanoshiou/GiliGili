@@ -18,7 +18,7 @@ use material_colors::{
     hct::Hct,
     quantize::{Quantizer, QuantizerCelebi},
     score::Score,
-    theme::{Schemes, ThemeBuilder},
+    theme::Schemes,
 };
 use ui_core::preferences::WallpaperAdjustments;
 
@@ -233,7 +233,7 @@ fn wallpaper_schemes(thumbnail: &RenderImage) -> Option<Schemes> {
         let hct: Hct = (*color).into();
         hct.get_chroma() >= 12. && !is_disliked(&hct)
     })?;
-    Some(ThemeBuilder::with_source(seed).build().schemes)
+    Some(Palette::schemes(seed))
 }
 
 struct WallpaperFile {
@@ -308,6 +308,15 @@ impl WallpaperImage {
 
     pub fn prepare_colors(&self) {
         self.schemes.get_or_init(|| wallpaper_schemes(&self.thumbnail));
+    }
+
+    pub fn palette(&self, base: Palette) -> Option<Palette> {
+        let schemes = self.schemes.get()?.as_ref()?;
+        Some(base.with_wallpaper_scheme(if base.is_dark() {
+            &schemes.dark
+        } else {
+            &schemes.light
+        }))
     }
 
     pub fn colors_ready(&self) -> bool {
@@ -422,13 +431,14 @@ pub fn layer(
     playback: bool,
     viewport: Size<Pixels>,
 ) -> (Palette, Div) {
-    let palette = match frame.source.schemes.get().and_then(Option::as_ref) {
-        Some(schemes) if adjustments.follow_colors => palette.with_scheme(if palette.is_dark() {
-            &schemes.dark
-        } else {
-            &schemes.light
-        }),
-        _ => palette,
+    let palette = if adjustments.follow_colors {
+        frame
+            .source
+            .palette(palette)
+            .map(|base| base.customized(adjustments.colors(base.mode())))
+            .unwrap_or(palette)
+    } else {
+        palette
     };
     let mut tint = rgb(palette.background);
     if playback && !palette.is_dark() {
@@ -541,6 +551,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wallpaper_tweaks_apply_before_contrast_adjustment_only_to_the_selected_mode() {
+        use ui_core::preferences::ThemeColors;
+        let file = wallpaper(RgbaImage::from_pixel(100, 50, Rgba([20, 170, 85, 255])));
+        let mut prefs = WallpaperAdjustments { follow_colors: true, ..Default::default() };
+        let frame = WallpaperFrame::startup(file.path(), prefs).unwrap();
+        let viewport = size(px(500.), px(300.));
+        let render = |prefs, base| layer(&frame, prefs, base, false, viewport).0;
+        let light = render(prefs, Palette::LIGHT);
+        let dark = render(prefs, Palette::DARK);
+        prefs.set_colors(
+            Palette::LIGHT.mode(),
+            ThemeColors {
+                accent: Some([175, 0, 80, 255]),
+                background: Some([255, 240, 246, 255]),
+                ..Default::default()
+            },
+        );
+        let custom = render(prefs, Palette::LIGHT);
+        assert!(custom.follows_wallpaper());
+        assert_ne!(light.primary_fill(), custom.primary_fill());
+        assert_eq!(custom.background, 0xfff0f6);
+        assert!(render(prefs, Palette::DARK) == dark);
+        prefs.follow_colors = false;
+        let preset = render(prefs, Palette::LIGHT);
+        assert_eq!(preset.primary_fill(), Palette::LIGHT.primary_fill());
+        assert_eq!(preset.background, Palette::LIGHT.background);
     }
 
     #[test]

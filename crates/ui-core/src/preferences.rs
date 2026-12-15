@@ -326,6 +326,8 @@ pub enum LightTheme {
     #[serde(rename = "light")]
     Warm,
     Mint,
+    #[serde(rename = "generated_light")]
+    Generated,
 }
 
 impl Default for LightTheme {
@@ -344,6 +346,7 @@ impl LightTheme {
             Self::White => "纯白",
             Self::Warm => "暖白",
             Self::Mint => "薄荷",
+            Self::Generated => "生成主题",
         }
     }
 }
@@ -355,6 +358,8 @@ pub enum DarkTheme {
     Default,
     Black,
     Pine,
+    #[serde(rename = "generated_dark")]
+    Generated,
 }
 
 impl Default for DarkTheme {
@@ -372,6 +377,7 @@ impl DarkTheme {
             Self::Default => "默认深色",
             Self::Black => "纯黑（OLED）",
             Self::Pine => "松林",
+            Self::Generated => "生成主题",
         }
     }
 }
@@ -381,6 +387,15 @@ impl DarkTheme {
 pub enum ThemePreset {
     Light(LightTheme),
     Dark(DarkTheme),
+}
+
+impl ThemePreset {
+    pub fn generated(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Light => Self::Light(LightTheme::Generated),
+            ThemeMode::Dark => Self::Dark(DarkTheme::Generated),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -419,6 +434,12 @@ pub struct ThemeSettings {
     dark_theme: Option<DarkTheme>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     theme_colors: BTreeMap<ThemePreset, ThemeColors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    theme_seed: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_light_theme: Option<LightTheme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_dark_theme: Option<DarkTheme>,
 }
 
 impl ThemeSettings {
@@ -459,6 +480,40 @@ impl ThemeSettings {
         }
     }
 
+    pub fn seed(&self) -> Option<[u8; 3]> {
+        self.theme_seed
+    }
+
+    pub fn use_preset(&mut self, mode: ThemeMode) {
+        match mode {
+            ThemeMode::Light if self.light() == LightTheme::Generated => {
+                self.set_light(self.previous_light_theme.unwrap_or_default());
+            }
+            ThemeMode::Dark if self.dark() == DarkTheme::Generated => {
+                self.set_dark(self.previous_dark_theme.unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
+
+    pub fn set_preset(&mut self, preset: ThemePreset) {
+        match preset {
+            ThemePreset::Light(light) => self.set_light(light),
+            ThemePreset::Dark(dark) => self.set_dark(dark),
+        }
+    }
+
+    pub fn generate(&mut self, seed: [u8; 3]) {
+        let changed = self.theme_seed != Some(seed);
+        self.theme_seed = Some(seed);
+        self.set_light(LightTheme::Generated);
+        self.set_dark(DarkTheme::Generated);
+        if changed {
+            self.theme_colors.remove(&ThemePreset::Light(LightTheme::Generated));
+            self.theme_colors.remove(&ThemePreset::Dark(DarkTheme::Generated));
+        }
+    }
+
     pub fn colors(&self, preset: ThemePreset) -> ThemeColors {
         self.theme_colors.get(&preset).copied().unwrap_or_default()
     }
@@ -487,6 +542,10 @@ impl ThemeSettings {
     }
 
     pub fn set_light(&mut self, theme: LightTheme) {
+        if theme == self.light() {
+            return;
+        }
+        self.previous_light_theme = (theme == LightTheme::Generated).then(|| self.light());
         match &mut self.selection {
             ThemeSelection::Preset(ThemePreset::Light(active)) => *active = theme,
             _ => self.light_theme = Some(theme),
@@ -494,6 +553,10 @@ impl ThemeSettings {
     }
 
     pub fn set_dark(&mut self, theme: DarkTheme) {
+        if theme == self.dark() {
+            return;
+        }
+        self.previous_dark_theme = (theme == DarkTheme::Generated).then(|| self.dark());
         match &mut self.selection {
             ThemeSelection::Preset(ThemePreset::Dark(active)) => *active = theme,
             _ => self.dark_theme = Some(theme),
@@ -734,6 +797,10 @@ impl Wallpaper {
 #[serde(default)]
 pub struct WallpaperAdjustments {
     pub follow_colors: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light_colors: Option<ThemeColors>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_colors: Option<ThemeColors>,
     pub blur: u8,
     pub mask: u8,
     #[serde(rename = "card_opacity", skip_serializing_if = "Option::is_none")]
@@ -744,6 +811,8 @@ impl Default for WallpaperAdjustments {
     fn default() -> Self {
         Self {
             follow_colors: false,
+            light_colors: None,
+            dark_colors: None,
             blur: 24,
             mask: 65,
             interface_opacity: None,
@@ -756,6 +825,22 @@ impl WallpaperAdjustments {
     pub const MASK: std::ops::RangeInclusive<u8> = 0..=90;
     pub const INTERFACE_OPACITY: std::ops::RangeInclusive<u8> = 0..=100;
 
+    pub fn colors(self, mode: ThemeMode) -> ThemeColors {
+        match mode {
+            ThemeMode::Light => self.light_colors,
+            ThemeMode::Dark => self.dark_colors,
+        }
+        .unwrap_or_default()
+    }
+
+    pub fn set_colors(&mut self, mode: ThemeMode, colors: ThemeColors) {
+        let slot = match mode {
+            ThemeMode::Light => &mut self.light_colors,
+            ThemeMode::Dark => &mut self.dark_colors,
+        };
+        *slot = (colors != ThemeColors::default()).then_some(colors);
+    }
+
     pub fn interface_opacity(self, dark: bool) -> u8 {
         self.normalized()
             .interface_opacity
@@ -764,12 +849,12 @@ impl WallpaperAdjustments {
 
     pub fn normalized(self) -> Self {
         Self {
-            follow_colors: self.follow_colors,
             blur: self.blur.clamp(*Self::BLUR.start(), *Self::BLUR.end()),
             mask: self.mask.clamp(*Self::MASK.start(), *Self::MASK.end()),
             interface_opacity: self
                 .interface_opacity
                 .map(|value| value.min(*Self::INTERFACE_OPACITY.end())),
+            ..self
         }
     }
 
@@ -1376,6 +1461,8 @@ mod tests {
             wallpaper.adjustments,
             WallpaperAdjustments {
                 follow_colors: false,
+                light_colors: None,
+                dark_colors: None,
                 blur: 24,
                 mask: 65,
                 interface_opacity: None
@@ -1387,6 +1474,7 @@ mod tests {
             blur: 200,
             mask: 0,
             interface_opacity: Some(0),
+            ..Default::default()
         };
         settings.normalize();
         let saved = serde_json::to_value(&settings).unwrap();
@@ -1398,7 +1486,8 @@ mod tests {
                 follow_colors: true,
                 blur: 60,
                 mask: 0,
-                interface_opacity: Some(0)
+                interface_opacity: Some(0),
+                ..Default::default()
             }
         );
         assert_eq!(prefs.opacity(false), 0.);
@@ -1471,6 +1560,79 @@ mod tests {
         assert_eq!(restored.theme.colors(dark), background);
         restored.theme.set_colors(dark, ThemeColors::default());
         assert!(serde_json::to_value(restored).unwrap().get("theme_colors").is_none());
+    }
+
+    #[test]
+    fn generated_pair_preserves_mode_and_customizations_on_other_presets() {
+        use super::{ThemeColors, ThemePreset};
+        let custom = ThemeColors {
+            accent: Some([50, 70, 90, 255]),
+            ..Default::default()
+        };
+        for (mode, _) in AppearanceMode::ALL {
+            let mut settings = Settings::default();
+            let original = ThemePreset::Light(LightTheme::Mint);
+            settings.theme.set_colors(original, custom);
+            settings.theme.set_mode(mode);
+            settings.theme.generate([12, 45, 78]);
+            let light = ThemePreset::Light(LightTheme::Generated);
+            let dark = ThemePreset::Dark(DarkTheme::Generated);
+            settings.theme.set_colors(light, custom);
+            let mut restored: Settings =
+                serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+            let theme = &mut restored.theme;
+            assert_eq!(theme.mode(), mode);
+            assert_eq!(theme.seed(), Some([12, 45, 78]));
+            assert_eq!(theme.light(), LightTheme::Generated);
+            assert_eq!(theme.dark(), DarkTheme::Generated);
+            assert_eq!(theme.colors(light), custom);
+            assert_eq!(theme.colors(dark), ThemeColors::default());
+            theme.set_light(LightTheme::Mint);
+            assert_eq!(theme.colors(original), custom);
+            theme.set_colors(dark, custom);
+            theme.generate([120, 50, 80]);
+            assert_eq!(theme.colors(light), ThemeColors::default());
+            assert_eq!(theme.colors(dark), ThemeColors::default());
+            assert_eq!(theme.colors(original), custom);
+        }
+    }
+
+    #[test]
+    fn returning_to_a_source_restores_each_modes_selection_and_tweaks() {
+        use super::{ThemeColors, ThemeMode, ThemePreset};
+        let mut settings = Settings::default();
+        let light = ThemeMode::Light;
+        let dark = ThemeMode::Dark;
+        let custom = ThemeColors {
+            accent: Some([30, 80, 110, 255]),
+            ..Default::default()
+        };
+        let theme = &mut settings.theme;
+        theme.set_light(LightTheme::Mint);
+        theme.set_dark(DarkTheme::Pine);
+        theme.generate([20, 130, 170]);
+        theme.generate([60, 50, 80]);
+        theme.set_colors(ThemePreset::generated(light), custom);
+        theme.set_mode(AppearanceMode::System);
+        settings.wallpaper.adjustments.set_colors(dark, custom);
+        let mut restored: Settings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        restored.normalize();
+        let theme = &mut restored.theme;
+        theme.use_preset(light);
+        assert_eq!(theme.light(), LightTheme::Mint);
+        assert_eq!(theme.dark(), DarkTheme::Generated);
+        theme.set_preset(ThemePreset::generated(light));
+        theme.use_preset(dark);
+        assert_eq!(theme.colors(theme.preset(light)), custom);
+        assert_eq!(theme.dark(), DarkTheme::Pine);
+        assert_eq!(theme.mode(), AppearanceMode::System);
+        let wallpaper = &mut restored.wallpaper.adjustments;
+        assert_eq!(wallpaper.colors(light), ThemeColors::default());
+        assert_eq!(wallpaper.colors(dark), custom);
+        wallpaper.set_colors(dark, ThemeColors::default());
+        assert_eq!(theme.colors(theme.preset(light)), custom);
+        assert!(serde_json::to_value(restored).unwrap().get("wallpaper").is_none());
     }
 
     #[test]
