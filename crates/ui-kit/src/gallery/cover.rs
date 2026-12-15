@@ -72,6 +72,22 @@ pub struct VideoCover {
 }
 
 impl VideoCover {
+    pub(super) fn card(&self) -> Option<app_core::VideoCard> {
+        let CoverTarget::Video(link) = &self.target else {
+            return None;
+        };
+        let mut card = ui_core::content_links::video_card_preview(
+            link,
+            &self.title,
+            self.creator.as_ref().map_or("", |creator| &creator.name),
+            self.creator.as_ref().map(|creator| creator.id),
+            Some(&self.url),
+        )?;
+        card.duration = self.duration;
+        card.views = self.views;
+        Some(card)
+    }
+
     pub(super) fn new(
         link: &VideoLink,
         title: &str,

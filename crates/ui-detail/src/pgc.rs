@@ -270,6 +270,8 @@ impl DetailView {
             cx.notify();
             return;
         };
+        self.card = None;
+        self.opening_cover = detail.cover.as_deref().and_then(|url| ui::decoded_poster(url, cx));
         self.detail = Load::Ready(ReadyVideo::new(detail, link, self.restart_is_private(), cx));
         self.refresh_options(cx);
         self.refresh_video_relation(cx);

@@ -98,6 +98,7 @@ pub enum PipAction {
 pub enum PipPlayback {
     Playing,
     Paused,
+    Retry,
     Notice,
 }
 

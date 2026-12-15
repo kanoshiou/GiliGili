@@ -152,22 +152,40 @@ impl DetailView {
         output: FrameOutput<'_>,
         cx: &App,
     ) -> Div {
+        let held = self.frame.read(cx).held(fit, available, output);
+        let background =
+            (!self.media.audio_only && held.is_none() && self.frame.read(cx).current.is_none())
+                .then(|| self.player_poster(self.player_cover(), false));
+        let stage = div()
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .children(held)
+            .children(background);
         let Playback::Active { player, status, progress, .. } = &self.playback else {
-            return div().size_full();
+            let failed = matches!(self.playback, Playback::Failed { .. })
+                || matches!(self.detail, super::Load::Failed(_));
+            return stage.when(failed, |stage| {
+                stage.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(gpui_kit::rgba(ui::theme::player::OVERLAY))
+                        .text_sm()
+                        .text_color(gpui_kit::rgb(ui::theme::player::INK))
+                        .child("播放失败"),
+                )
+            });
         };
         let (frame, picture) =
             render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output);
-        div()
-            .size_full()
-            .relative()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(frame)
-            .children(
-                self.danmaku_overlay(status, progress, false, picture, None, cx)
-                    .map(|overlay| div().absolute().inset_0().child(overlay)),
-            )
+        stage.flex().items_center().justify_center().child(frame).children(
+            self.danmaku_overlay(status, progress, false, picture, None, cx)
+                .map(|overlay| div().absolute().inset_0().child(overlay)),
+        )
     }
 }
 
@@ -218,6 +236,12 @@ impl PipSource for DetailView {
                 (!waiting && super::seek::can_seek(status))
                     .then(|| PipTimeline::new(progress.position(status.position), status.duration)),
             ),
+            Playback::Failed { error, .. } if error.can_retry() => {
+                (Some(PipPlayback::Retry), None, None)
+            }
+            Playback::Idle if matches!(&self.detail, super::Load::Failed(error) if error.can_retry()) => {
+                (Some(PipPlayback::Retry), None, None)
+            }
             _ => (None, None, None),
         };
         PipContent {
@@ -259,6 +283,12 @@ impl PipSource for DetailView {
                     self.scrub(&SliderEvent::Release(SliderValue::Single(fraction)), cx);
                     self.sync_progress(true, window, cx);
                 }
+            }
+            PipAction::Refresh if matches!(self.detail, super::Load::Failed(_)) => {
+                self.fetch_detail(window, cx)
+            }
+            PipAction::Refresh if matches!(self.playback, Playback::Failed { .. }) => {
+                self.play(window, cx)
             }
             PipAction::ToggleDanmaku => self.toggle_danmaku(cx),
             PipAction::ToggleMute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),

@@ -92,19 +92,20 @@ impl<T> Playlist<T> {
         self.select(self.previous_index()?)
     }
 
-    pub fn on_finished(&mut self, behavior: EndBehavior) -> Option<&T> {
+    pub fn finished_index(&self, behavior: EndBehavior) -> Option<usize> {
         match behavior {
             EndBehavior::Stop => None,
-            EndBehavior::Advance | EndBehavior::Related => self.next_item(),
-            EndBehavior::RepeatCurrent => Some(self.current()),
-            EndBehavior::RepeatList => {
-                let first_index = match self.order {
-                    Order::Forward => 0,
-                    Order::Reverse => self.entries.len() - 1,
-                };
-                self.select(self.step_index(self.order).unwrap_or(first_index))
-            }
+            EndBehavior::Advance | EndBehavior::Related => self.next_index(),
+            EndBehavior::RepeatCurrent => Some(self.current_index),
+            EndBehavior::RepeatList => Some(self.next_index().unwrap_or(match self.order {
+                Order::Forward => 0,
+                Order::Reverse => self.entries.len() - 1,
+            })),
         }
+    }
+
+    pub fn on_finished(&mut self, behavior: EndBehavior) -> Option<&T> {
+        self.select(self.finished_index(behavior)?)
     }
 
     fn step_index(&self, direction: Order) -> Option<usize> {

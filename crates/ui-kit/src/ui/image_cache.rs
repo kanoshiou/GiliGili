@@ -268,6 +268,20 @@ impl ImageCache {
         }
     }
 
+    pub(super) fn decoded_cover(url: &str, cx: &App) -> Option<Arc<RenderImage>> {
+        let cache = cx.try_global::<Self>()?;
+        let variants = cache.variants.get(url)?;
+        variants
+            .iter()
+            .filter_map(|variant| {
+                let width = preview_width(*variant, CoverVariant::Thumbnail)?;
+                let image = cx.peek_asset::<CoverImage>(&variant.source(url)).flatten()?;
+                Some((width, image))
+            })
+            .max_by_key(|(width, _)| *width)
+            .map(|(_, image)| image)
+    }
+
     pub(super) fn cover(
         requested: &CoverSource,
         window: &mut Window,
@@ -572,7 +586,7 @@ fn preview_width(cached: CoverVariant, requested: CoverVariant) -> Option<u16> {
         (CoverVariant::Sized(size), target) => {
             let (width, height) = match target {
                 CoverVariant::Sized(target) => (target.width.get(), target.height.get()),
-                CoverVariant::Thumbnail => (16, 9),
+                CoverVariant::Thumbnail => return size.is_video().then_some(size.width.get()),
                 _ => return None,
             };
             let w = u32::from(size.width.get()) * u32::from(height);

@@ -42,9 +42,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    MouseButton, ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, SharedString, Size,
-    Subscription, Task, UniformListScrollHandle, Window, WindowVisibility,
+    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, MouseButton, ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle,
+    SharedString, Size, Subscription, Task, UniformListScrollHandle, Window, WindowVisibility,
     base::{ElementExt, SelectableText, TextSelection},
     component::{
         WindowExt,
@@ -410,9 +410,23 @@ pub enum RelatedAction {
     ContinueInPlayer,
 }
 
+const COVER_FADE: Duration = Duration::from_millis(130);
+
 pub struct DetailPreview {
     pub card: VideoCard,
     pub cid: Option<NonZeroU64>,
+}
+
+impl DetailPreview {
+    fn episode(link: &VideoLink, episode: &Episode) -> Option<Self> {
+        if episode.link.id != link.id || episode.link.part != link.part {
+            return None;
+        }
+        let mut card =
+            content_links::video_card_preview(link, &episode.title, "", None, episode.cover.as_deref())?;
+        card.duration = episode.duration;
+        Some(Self { card, cid: episode.cid })
+    }
 }
 
 impl From<VideoCard> for DetailPreview {
@@ -458,6 +472,8 @@ pub struct DetailView {
     playback_scope: Option<ResumeScope>,
     history_pending: bool,
     history_poster: Option<HistoryPoster>,
+    opening_cover: Option<Arc<gpui_kit::RenderImage>>,
+    cover_fade: Option<Task<()>>,
     history_comments: Option<Arc<HistoryComments>>,
     playback: Playback,
     watch: Option<watch::Tracking>,
@@ -508,6 +524,7 @@ pub struct DetailView {
     metadata_request: Option<Task<()>>,
     playback_request: Option<Task<()>>,
     prefetched_catalog: Option<PrefetchedCatalog>,
+    next_episode: Option<startup::NextEpisode>,
     scroll: ScrollHandle,
     page_scroll_latch: ScrollLatch<ElementId>,
     scroll_mini_player: scroll_mini_player::ScrollMiniPlayer,
@@ -530,7 +547,7 @@ pub struct DetailView {
     palette: Palette,
     _slider_events: Subscription,
     _shutdown_events: Subscription,
-    _watched_events: [Subscription; 5],
+    _watched_events: [Subscription; 6],
     _sponsor: Subscription,
     _input_events: [Subscription; 6],
 }
@@ -554,6 +571,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let preview =
+            preview.or_else(|| ui_core::feed::VideoIntent::card(&link.id, window, cx).map(Into::into));
+        let preview = preview.or_else(|| DetailPreview::episode(&link, playlist.as_ref()?.current()));
         let hint = preview
             .as_ref()
             .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
@@ -712,6 +732,11 @@ impl DetailView {
                 view.reset_related_videos();
                 cx.notify();
             }),
+            cx.observe_global::<ui_core::services::MemoryPressure>(|view, cx| {
+                if ui_core::services::MemoryPressure::elevated(cx) {
+                    view.next_episode = None;
+                }
+            }),
             cx.observe_global::<Incognito>(Self::browse_context_changed),
             cx.observe_global::<AccountChanges>(Self::browse_context_changed),
             cx.observe_global::<WatchedCleared>(Self::watched_context_changed),
@@ -722,6 +747,10 @@ impl DetailView {
         let mut view = Self {
             api: application(cx),
             mode,
+            opening_cover: card
+                .as_ref()
+                .and_then(|card| ui::decoded_poster(card.cover.as_deref()?, cx)),
+            cover_fade: None,
             title_placement: PlaybackTitlePlacement::Page,
             surface: PlaybackSurface::Page,
             card,
@@ -801,6 +830,7 @@ impl DetailView {
             metadata_request: None,
             playback_request: None,
             prefetched_catalog: None,
+            next_episode: None,
             scroll,
             page_scroll_latch: ScrollLatch::new(WheelLatch::KeepOuterUnderPointer),
             scroll_mini_player: scroll_mini_player::ScrollMiniPlayer::default(),
@@ -858,18 +888,23 @@ impl DetailView {
         self.tools = VideoTools::default();
         let trace = self.play_on_load.then(StartupTrace::begin).flatten();
         self.startup_trace = trace;
+        if self.play_on_load || self.return_playback.is_some() {
+            self.prepare_player(window, cx);
+        }
         let api = self.api.clone();
         let id = link.id.clone();
         let start = link.start;
         let season_visit = self.mode.season_to_restore();
+        let next = self.next_episode.take().filter(|next| next.matches(&link));
+        let prepared = ui_core::feed::VideoIntent::detail(&id, window, cx);
+        ui_core::feed::VideoIntent::clear(cx);
         let hint = hint
             .filter(|_| {
                 self.play_on_load
-                    && link.part.is_none()
-                    && (start.is_some() || !cx.global::<Incognito>().is_enabled())
+                    && (start.is_some() || link.part.is_some() || !cx.global::<Incognito>().is_enabled())
             })
             .and_then(|(bvid, cid)| {
-                let cid = if start.is_some() {
+                let cid = if start.is_some() || link.part.is_some() {
                     cid
                 } else {
                     ReadyVideo::read_position(&bvid, cx)
@@ -879,56 +914,74 @@ impl DetailView {
                 Some((bvid, cid))
             });
         let handle = window.window_handle();
-        self.metadata_request = Some(cx.spawn(async move |view, cx| {
-            let executor = cx.background_executor().clone();
-            let detail = executor
-                .clone()
-                .spawn_with_priority(gpui::Priority::High, async move {
-                    let account = api.playback_account()?;
-                    if let Some(season) = season_visit {
-                        return api
-                            .seasons()
-                            .season(season.episode, account.cookie.as_ref())
-                            .map(DetailMetadata::Season);
-                    }
-                    let prefetched = hint.map(|(bvid, cid)| {
-                        PrefetchedCatalog::spawn(
-                            CatalogRequest {
-                                bvid,
-                                cid,
-                                episode: None,
-                                episode_restriction: None,
-                                account: account.clone(),
-                                translation: None,
-                            },
-                            api.clone(),
-                            trace,
-                            &executor,
-                        )
-                    });
-                    let detail = traced(
-                        trace,
-                        StartupStage::DetailRequested,
-                        StartupStage::DetailResolved,
-                        StartupStage::DetailFailed,
-                        || {
-                            api.catalog().detail_for_playback(
-                                &id,
-                                account.cookie.as_ref(),
-                                account.authenticated,
-                            )
+        let executor = cx.background_executor().clone();
+        let metadata = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::High, async move {
+                let account = api.playback_account()?;
+                if let Some(season) = season_visit {
+                    return api
+                        .seasons()
+                        .season(season.episode, account.cookie.as_ref())
+                        .map(DetailMetadata::Season);
+                }
+                if let Some(next) = next
+                    && let Some(startup::PreparedEpisode { detail: Some(detail), catalog }) =
+                        next.resolve().await
+                    && catalog.request.account == account
+                    && detail.matches_id(&id)
+                {
+                    return Ok(DetailMetadata::Video(detail, Some(catalog)));
+                }
+                let prefetched = hint.map(|(bvid, cid)| {
+                    PrefetchedCatalog::spawn(
+                        CatalogRequest {
+                            bvid,
+                            cid,
+                            episode: None,
+                            episode_restriction: None,
+                            account: account.clone(),
+                            translation: None,
                         },
-                    )?;
-                    let season = detail
-                        .redirected_episode
-                        .map(|episode| {
-                            api.seasons()
-                                .season(SeasonLink::Episode(episode), account.cookie.as_ref())
-                        })
-                        .transpose()?;
-                    Ok(season.map_or(DetailMetadata::Video(detail, prefetched), DetailMetadata::Season))
-                })
-                .await;
+                        api.clone(),
+                        trace,
+                        &executor,
+                        gpui::Priority::High,
+                    )
+                });
+                let prepared = match prepared {
+                    Some(task) => task
+                        .await
+                        .filter(|(reader, detail)| reader == &account && detail.matches_id(&id)),
+                    None => None,
+                };
+                let detail = traced(
+                    trace,
+                    StartupStage::DetailRequested,
+                    StartupStage::DetailResolved,
+                    StartupStage::DetailFailed,
+                    || {
+                        if let Some((_, detail)) = prepared {
+                            return Ok(detail);
+                        }
+                        api.catalog().detail_for_playback(
+                            &id,
+                            account.cookie.as_ref(),
+                            account.authenticated,
+                        )
+                    },
+                )?;
+                let season = detail
+                    .redirected_episode
+                    .map(|episode| {
+                        api.seasons()
+                            .season(SeasonLink::Episode(episode), account.cookie.as_ref())
+                    })
+                    .transpose()?;
+                Ok(season.map_or(DetailMetadata::Video(detail, prefetched), DetailMetadata::Season))
+            });
+        self.metadata_request = Some(cx.spawn(async move |view, cx| {
+            let detail = metadata.await;
             let autoplay = view
                 .update(cx, |view, cx| {
                     match detail {
@@ -1074,6 +1127,10 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         let prefetched = self.prefetched_catalog.take();
+        let next = self
+            .next_episode
+            .take()
+            .filter(|next| self.mode.video_link().is_some_and(|link| next.matches(link)));
         let Load::Ready(video) = &self.detail else {
             return;
         };
@@ -1146,6 +1203,12 @@ impl DetailView {
         self.release_segment_effects();
         self.save_watched(true, cx);
         self.watched.break_continuity();
+        if switching || retry.is_some() {
+            self.hold_frame(window, cx);
+        } else {
+            self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
+            self.slider.update(cx, |slider, cx| slider.set_value(0., window, cx));
+        }
         self.playback = Playback::Resolving(start);
         if self.surface == PlaybackSurface::Page
             && !self.player_sidebar_open()
@@ -1153,8 +1216,6 @@ impl DetailView {
         {
             window.focus(&self.focus, cx);
         }
-        self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
-        self.slider.update(cx, |slider, cx| slider.set_value(0., window, cx));
         let api = self.api.clone();
         let profile = self.media_prefs.stream.clone();
         if retry.is_none() {
@@ -1167,6 +1228,109 @@ impl DetailView {
         let translation = self.media.selected_translation();
         let trace = self.startup_trace.or_else(StartupTrace::begin);
         self.startup_trace = trace;
+        self.prepare_player(window, cx);
+        let request_bvid = bvid.clone();
+        let executor = cx.background_executor().clone();
+        let media = cx
+            .background_executor()
+            .spawn_with_priority(gpui::Priority::High, async move {
+                match local {
+                    Some(entry) => {
+                        let item = entry.key();
+                        api.offline()
+                            .media(&entry)
+                            .map(|media| {
+                                (
+                                    ResolvedPlayback::Local(Box::new(media)),
+                                    item.bvid,
+                                    item.cid,
+                                    None,
+                                    None,
+                                )
+                            })
+                            .map_err(|error| {
+                                RequestError::Retryable(format!("无法读取缓存媒体。{error}"))
+                            })
+                    }
+                    None => {
+                        let account = api.playback_account()?;
+                        let request_for =
+                            |account: app_core::accounts::PlaybackAccount, cid| CatalogRequest {
+                                bvid: request_bvid.clone(),
+                                cid,
+                                episode,
+                                episode_restriction,
+                                translation: translation
+                                    .as_ref()
+                                    .filter(|(uid, _)| *uid == account.uid)
+                                    .map(|(_, language)| language.clone()),
+                                account,
+                            };
+                        let prefetched = match next {
+                            Some(next) => next.resolve().await.map(|prepared| prepared.catalog),
+                            None => prefetched,
+                        };
+                        let prefetched = prefetched.or_else(|| {
+                            resolve_context.then(|| {
+                                PrefetchedCatalog::spawn(
+                                    request_for(account.clone(), cid),
+                                    api.clone(),
+                                    trace,
+                                    &executor,
+                                    gpui::Priority::High,
+                                )
+                            })
+                        });
+                        let watch = match watch_plan {
+                            Some(plan) => plan.resolve(&api, &executor).await,
+                            None => None,
+                        };
+                        let last_part = if lookup_part {
+                            api.playback_account_for(Purpose::Main)
+                                .ok()
+                                .filter(|account| account.authenticated)
+                                .and_then(|account| account.cookie)
+                                .and_then(|cookie| {
+                                    api.subtitles()
+                                        .last_watched_part(&request_bvid, cid, &cookie)
+                                        .ok()
+                                        .flatten()
+                                })
+                                .and_then(|last_cid| {
+                                    part_candidates
+                                        .into_iter()
+                                        .find(|&(part_cid, _)| part_cid == last_cid)
+                                })
+                        } else {
+                            None
+                        };
+                        if let Some(trace) = trace {
+                            trace.mark(StartupStage::ResumeResolved);
+                        }
+                        let selected = watch.as_ref().and_then(|watch| watch.resume).map_or_else(
+                            || last_part.map_or(cid, |(cid, _)| cid),
+                            |selection| selection.cid,
+                        );
+                        let account = if resolve_context {
+                            api.playback_account()?
+                        } else {
+                            account
+                        };
+                        let request = request_for(account, selected);
+                        let catalog = resolve_catalog(prefetched, &request, trace, || {
+                            fetch_catalog(&request, &api, trace)
+                        })
+                        .await?;
+                        Ok((
+                            ResolvedPlayback::Online(catalog, profile),
+                            request.bvid,
+                            request.cid,
+                            last_part,
+                            watch,
+                        ))
+                    }
+                }
+            });
         if !resume_online && !resolve_context {
             self.prefetch_danmaku_target(start.position.unwrap_or_default(), cx);
         }
@@ -1174,84 +1338,10 @@ impl DetailView {
             self.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
         }
         self.playback_request = Some(cx.spawn_in(window, async move |view, cx| {
-            let request_bvid = bvid.clone();
-            let executor = cx.background_executor().clone();
-            let media = cx
-                .background_executor()
-                .spawn_with_priority(gpui::Priority::High, async move {
-                    match local {
-                        Some(entry) => {
-                            let item = entry.key();
-                            api.offline()
-                                .media(&entry)
-                                .map(|media| {
-                                    (
-                                        ResolvedPlayback::Local(Box::new(media)),
-                                        item.bvid,
-                                        item.cid,
-                                        None,
-                                        None,
-                                    )
-                                })
-                                .map_err(|error| {
-                                    RequestError::Retryable(format!("无法读取缓存媒体。{error}"))
-                                })
-                        }
-                        None => {
-                            let watch = match watch_plan {
-                                Some(plan) => plan.resolve(&api, &executor).await,
-                                None => None,
-                            };
-                            let last_part = if lookup_part {
-                                api.playback_account_for(Purpose::Main)
-                                    .ok()
-                                    .filter(|account| account.authenticated)
-                                    .and_then(|account| account.cookie)
-                                    .and_then(|cookie| {
-                                        api.subtitles()
-                                            .last_watched_part(&request_bvid, cid, &cookie)
-                                            .ok()
-                                            .flatten()
-                                    })
-                                    .and_then(|last_cid| {
-                                        part_candidates
-                                            .into_iter()
-                                            .find(|&(part_cid, _)| part_cid == last_cid)
-                                    })
-                            } else {
-                                None
-                            };
-                            let account = api.playback_account()?;
-                            let selected_cid =
-                                watch.as_ref().and_then(|watch| watch.resume).map_or_else(
-                                    || last_part.map_or(cid, |(cid, _)| cid),
-                                    |selection| selection.cid,
-                                );
-                            let request = CatalogRequest {
-                                bvid: request_bvid,
-                                cid: selected_cid,
-                                episode,
-                                episode_restriction,
-                                translation: translation
-                                    .filter(|(uid, _)| *uid == account.uid)
-                                    .map(|(_, language)| language),
-                                account,
-                            };
-                            let catalog = resolve_catalog(prefetched, &request, trace, || {
-                                fetch_catalog(&request, &api, trace)
-                            })
-                            .await?;
-                            Ok((
-                                ResolvedPlayback::Online(catalog, profile),
-                                request.bvid,
-                                request.cid,
-                                last_part,
-                                watch,
-                            ))
-                        }
-                    }
-                })
-                .await;
+            let media = media.await;
+            if let Some(trace) = trace {
+                trace.mark(StartupStage::MediaReceived);
+            }
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 match media {
                     Ok((media, bvid, cid, last_part, mut watch)) => {
@@ -1378,6 +1468,50 @@ impl DetailView {
         }
     }
 
+    fn player_options(
+        &self,
+        start: Start,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> media_core::playback::Options {
+        let mut output = self.media_prefs.output(false, self.super_resolution(cx));
+        output.volume = self.player_volume();
+        media_core::playback::Options {
+            start,
+            mode: if self.media.audio_only {
+                media_core::playback::Mode::Audio
+            } else {
+                media_core::playback::Mode::Video
+            },
+            video: self.video_options(),
+            output,
+            target: window.video_target(),
+            startup_trace: self.startup_trace,
+        }
+    }
+
+    fn prepare_player(&self, window: &Window, cx: &Context<Self>) {
+        if self.playback_kind().is_online() && !self.media.audio_only {
+            let options = self.player_options(Start::default(), window, cx);
+            if let Err(error) =
+                playback_backend(cx).prepare_video(options, self.api.catalog().user_agent())
+            {
+                eprintln!("无法预先初始化视频播放器（{error}）");
+            }
+        }
+    }
+
+    fn hold_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media.audio_only {
+            self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
+        } else if let Playback::Active { status, .. } = &self.playback {
+            if self.cover_fade.take().is_some() {
+                self.opening_cover = None;
+            }
+            self.frame.update(cx, |frame, cx| frame.hold(status.display_size, cx));
+        }
+    }
+
     fn start_player(
         &mut self,
         source: Source,
@@ -1389,21 +1523,8 @@ impl DetailView {
     ) {
         self.cancel_player_input(cx);
         self.media.reset_quality_monitor();
-        let mut output = self.media_prefs.output(false, self.super_resolution(cx));
-        output.volume = self.player_volume();
         self.startup_trace = self.startup_trace.or_else(StartupTrace::begin);
-        let options = media_core::playback::Options {
-            start,
-            mode: if self.media.audio_only {
-                media_core::playback::Mode::Audio
-            } else {
-                media_core::playback::Mode::Video
-            },
-            video: self.video_options(),
-            output,
-            target: window.video_target(),
-            startup_trace: self.startup_trace,
-        };
+        let options = self.player_options(start, window, cx);
         let mode = options.mode;
         let previous_checkpoint = match &self.playback {
             Playback::Active { checkpoint, .. } => checkpoint.latest,
@@ -1412,6 +1533,7 @@ impl DetailView {
         self.cancel_segment_preview();
         self.release_segment_effects();
         self.watched.start(start);
+        self.hold_frame(window, cx);
         self.playback = Playback::Idle;
         self.playback = match playback_backend(cx).start(
             source,
@@ -1500,7 +1622,7 @@ impl DetailView {
             && !self.media.audio_only
             && !self.player_window.in_pip()
             && (self.playback_kind().is_local_file()
-                || self.layout.is_theater() && matches!(self.detail, Load::Loading)
+                || self.layout.is_theater()
                 || matches!(&self.detail, Load::Ready(video) if video.start.is_ok()))
     }
 
@@ -1641,6 +1763,7 @@ impl DetailView {
             }
             return Deactivation::Continued(presentation);
         }
+        self.next_episode = None;
         let restart = self.restart_playback(cx);
         if can_suspend
             && let Some(restart) = restart
@@ -1692,8 +1815,11 @@ impl DetailView {
 
     fn stop_player(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.detach_player_surface(window.as_deref(), cx);
+        self.cover_fade = None;
+        self.opening_cover = None;
         self.clear_history_poster(window.as_deref_mut(), cx);
         self.episode_queue.cancel_related();
+        self.next_episode = None;
         self.interaction = InteractiveState::default();
         self.clear_timeline(cx);
         self.clear_segments();
@@ -1815,6 +1941,18 @@ impl DetailView {
             first_frame = self.frame.read(cx).current.is_none();
             if first_frame {
                 self.clear_history_poster(Some(window), cx);
+                if self.opening_cover.is_some() && !cx.reduce_motion() && !self.media.audio_only {
+                    self.cover_fade = Some(cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(COVER_FADE).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.opening_cover = None;
+                            view.cover_fade = None;
+                            cx.notify();
+                        });
+                    }));
+                } else {
+                    self.opening_cover = None;
+                }
             }
             let trace = self.end_startup(StartupStage::FirstFrameReceived);
             let owner = cx.entity_id();
@@ -1870,12 +2008,12 @@ impl DetailView {
             (confirmed && self.interaction.active_cid().is_some()).then(|| current.clone());
         let position = if let Phase::Failed(message) = current.phase {
             let position = checkpoint.latest;
-            self.playback = Playback::Failed { error: RequestError::Retryable(message), retry };
-            self.clear_timeline(cx);
             self.frame.update(cx, |surface, cx| {
                 surface.end_first_paint(StartupStage::PlaybackFailed);
-                surface.replace(None, window, cx);
+                surface.hold(status.display_size, cx);
             });
+            self.playback = Playback::Failed { error: RequestError::Retryable(message), retry };
+            self.clear_timeline(cx);
             if let Some(position) = position
                 && let Load::Ready(video) = &mut self.detail
                 && let Ok(start) = &mut video.start
@@ -1949,6 +2087,7 @@ impl DetailView {
             self.update_segments();
         }
         self.warm_finished_recommendations(cx);
+        self.prepare_next_episode(cx);
         let behavior = self.end_behavior();
         if finished
             && !branching
@@ -2515,6 +2654,9 @@ impl DetailView {
                     ObjectFit::Contain
                 }));
         }
+        if let Some(image) = &self.opening_cover {
+            return player::poster(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
+        }
         player::poster(self.player_cover_image(cover))
     }
 
@@ -2552,14 +2694,7 @@ impl DetailView {
         )
     }
 
-    fn player(
-        &self,
-        start: Option<PlaybackStart>,
-        layout: PlayerLayout,
-        cover: Option<&String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn player(&self, layout: PlayerLayout, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let size = layout.stage();
         let fullscreen_layout = layout.fullscreen();
         let fullscreen = fullscreen_layout.is_some();
@@ -2575,6 +2710,18 @@ impl DetailView {
             }))
         };
         let frame = frame.when(fullscreen, |frame| frame.size_full());
+        if self.player_window.shows_placeholder() {
+            return ui::theme::PlayerTheme::scope(frame.child(self.pip_placeholder(cx)), cx);
+        }
+        let start = match &self.detail {
+            Load::Ready(video) => video.start.as_ref().ok().copied(),
+            _ => None,
+        };
+        if start.is_none() && !self.playback_kind().is_local_file() {
+            let stage = self.opening_stage(layout, window, cx).id("player-stage");
+            return ui::theme::PlayerTheme::scope(frame.child(stage), cx);
+        }
+        let cover = self.player_cover();
         let card = div()
             .relative()
             .id(("player-surface", usize::from(fullscreen)))
@@ -2595,9 +2742,6 @@ impl DetailView {
                     view.refresh_controls(window, cx);
                 }
             }));
-        if self.player_window.shows_placeholder() {
-            return ui::theme::PlayerTheme::scope(frame.child(self.pip_placeholder(cx)), cx);
-        }
         let controls_width = fullscreen_layout
             .filter(|_| !self.media.audio_only)
             .map_or(size[0], |layout| layout.dock_width());
@@ -2636,6 +2780,21 @@ impl DetailView {
                     }
                 }))
             });
+        let held = self
+            .frame
+            .read(cx)
+            .held(self.video_options().fit, size, FrameOutput::Window(window));
+        let holding = held.is_some();
+        let stage =
+            stage
+                .children(held)
+                .when(matches!(self.playback, Playback::Failed { .. }), |stage| {
+                    stage
+                        .children(
+                            (!holding && cover.is_some()).then(|| self.player_poster(cover, fullscreen)),
+                        )
+                        .child(div().absolute().inset_0().bg(gpui_kit::rgba(player_color::OVERLAY)))
+                });
         let content = match &self.playback {
             Playback::Idle => {
                 let hint = match start.map(|start| (start.position, start.part)) {
@@ -2651,14 +2810,14 @@ impl DetailView {
                     _ => None,
                 };
                 stage
-                    .child(self.player_poster(cover, fullscreen))
+                    .children((!holding).then(|| self.player_poster(cover, fullscreen)))
                     .child(self.stage_clicks(cx))
                     .child(self.poster_play(hint, cx))
                     .into_any_element()
             }
             Playback::Resolving(_) => stage
                 .children(
-                    (cover.is_some() || self.history_poster.is_some())
+                    (!holding && (cover.is_some() || self.history_poster.is_some()))
                         .then(|| self.player_poster(cover, fullscreen)),
                 )
                 .child(player::Waiting::loading())
@@ -2728,11 +2887,20 @@ impl DetailView {
                         }),
                     )
                     .children(
-                        (self.frame.read(cx).current.is_none()
+                        (!holding
+                            && self.frame.read(cx).current.is_none()
                             && (cover.is_some() || self.history_poster.is_some()))
                         .then(|| self.player_poster(cover, fullscreen)),
                     )
                     .child(video)
+                    .children(self.cover_fade.as_ref().map(|_| {
+                        self.player_poster(cover, fullscreen).with_animation(
+                            "opening-cover",
+                            Animation::new(COVER_FADE)
+                                .with_easing(gpui_kit::base::animation::ease_out_cubic),
+                            |poster, progress| poster.opacity(1. - progress),
+                        )
+                    }))
                     .child(self.stage_clicks(cx))
                     .children(danmaku)
                     .child(waiting)

@@ -215,6 +215,7 @@ impl<T: PipSource> MiniPlayer<T> {
                 let (id, icon, label, action) = match playback {
                     PipPlayback::Playing => ("pip-play", "pause", "暂停", PipAction::PlayPause),
                     PipPlayback::Paused => ("pip-play", "play", "播放", PipAction::PlayPause),
+                    PipPlayback::Retry => ("pip-retry", "refresh", "重试", PipAction::Refresh),
                     PipPlayback::Notice => {
                         ("pip-dismiss-notice", "xmark", "关闭提示", PipAction::Dismiss)
                     }

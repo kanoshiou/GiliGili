@@ -96,6 +96,10 @@ impl StreamState {
         matches!(self.load, Load::Loaded | Load::Ready)
     }
 
+    pub fn waiting_for_restart(&self) -> bool {
+        !self.ready() && !self.playback_ready
+    }
+
     pub fn waiting_for_playback(&self) -> bool {
         self.load == Load::Loaded
     }

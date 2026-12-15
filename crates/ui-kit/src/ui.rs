@@ -592,6 +592,10 @@ pub fn sized_cover_with_radius(url: Option<&String>, size: CoverSize, radius: Pi
     DisplayCover::container(image, radius)
 }
 
+pub fn decoded_poster(url: &str, cx: &App) -> Option<Arc<RenderImage>> {
+    feed_cover::decoded(url, cx).or_else(|| ImageCache::decoded_cover(url, cx))
+}
+
 pub fn player_cover(url: Option<&String>) -> Div {
     cover_image(
         url.map(|url| CoverVariant::Thumbnail.source(url)),

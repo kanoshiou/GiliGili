@@ -173,12 +173,17 @@ fn an_enqueued_capture_survives_session_replacement() {
     backend.wait_for_stopped_players();
 }
 
-fn video() -> tempfile::NamedTempFile {
+pub(super) fn video() -> tempfile::NamedTempFile {
+    solid_video(128)
+}
+
+fn solid_video(luma: u8) -> tempfile::NamedTempFile {
     let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
     video.write_all(b"YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n").unwrap();
     for _ in 0..80 {
         video.write_all(b"FRAME\n").unwrap();
-        video.write_all(&[128; 384]).unwrap();
+        video.write_all(&[luma; 256]).unwrap();
+        video.write_all(&[128; 128]).unwrap();
     }
     video
 }
@@ -290,7 +295,7 @@ fn preview_volume_and_session_do_not_replace_regular_playback() {
     backend.wait_for_stopped_players();
 }
 
-fn video_options(paused: bool) -> Options {
+pub(super) fn video_options(paused: bool) -> Options {
     Options {
         start: Start { position: None, paused },
         mode: Mode::Video,
@@ -354,4 +359,130 @@ fn complete<F: Future>(future: F, deadline: Instant) -> F::Output {
         assert!(!remaining.is_zero(), "timed out waiting for playback");
         thread::park_timeout(remaining);
     }
+}
+
+pub(super) fn online(path: &Path) -> Source {
+    Source::Online(Media {
+        candidates: vec![MediaCandidate {
+            url: path.to_string_lossy().into_owned(),
+            audio: None,
+        }],
+        referer: "https://example.org/".into(),
+    })
+}
+
+fn first_picture(player: &dyn Player, updates: &mut Updates) -> (u8, Status) {
+    let update = next_matching(updates, |update| update.frame.is_some());
+    let image = match update.frame.unwrap() {
+        media_core::playback::Frame::Pixels(image) => image,
+        media_core::playback::Frame::Shared(frame) => {
+            complete(player.capture(frame), Instant::now() + Duration::from_secs(5)).unwrap()
+        }
+    };
+    (image.into_bgra().get_pixel(8, 8)[0], update.status.unwrap())
+}
+
+#[test]
+fn prepared_worker_switches_paused_frames_and_isolates_the_old_controller() {
+    let backend = MpvBackend::default();
+    let dark = solid_video(60);
+    let light = solid_video(200);
+    let agent = "GiliGili test";
+    backend.prepare_video(video_options(false), agent).unwrap();
+    let prepared = backend.session.worker_id().unwrap();
+    let (first, mut updates) = backend
+        .start(online(dark.path()), "one".into(), video_options(true), agent)
+        .unwrap();
+    let (luma, status) = first_picture(first.as_ref(), &mut updates);
+    assert!((20..100).contains(&luma), "dark frame: {luma}");
+    assert!(status.phase == Phase::Paused);
+    assert_eq!(backend.session.worker_id(), Some(prepared));
+    first.send(Command::Suspend);
+    first.send(Command::SetVolume(18));
+    next_matching(&mut updates, |u| {
+        u.status.as_ref().is_some_and(|status| status.volume == Some(18))
+    });
+    let mut options = video_options(true);
+    options.video.rate = 150;
+    options.start.position = Some(Duration::from_secs(2));
+    let (second, mut replacement) = backend
+        .start(online(light.path()), "two".into(), options, agent)
+        .unwrap();
+    assert_eq!(backend.session.worker_id(), Some(prepared));
+    assert!(!first.is_running());
+    first.send(Command::SetPaused(false));
+    drop(first);
+    assert!(complete(updates.next(), Instant::now() + Duration::from_secs(2)).is_none());
+    let (luma, status) = first_picture(second.as_ref(), &mut replacement);
+    assert!(luma > 150, "light frame: {luma}");
+    assert!(second.is_running() && status.phase == Phase::Paused);
+    assert_eq!(status.confirmed_position, Some(Duration::from_secs(2)));
+    assert_eq!((status.volume, status.speed), (Some(100), 1.5));
+    drop(second);
+    backend.wait_for_stopped_players();
+    assert!(backend.session.worker_id().is_none());
+}
+
+#[test]
+fn failed_load_can_retry_and_changed_buffer_settings_replace_the_worker() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let agent = "GiliGili test";
+    let (player, mut updates) = backend
+        .start(
+            online(&video.path().with_extension("missing")),
+            String::new(),
+            video_options(true),
+            agent,
+        )
+        .unwrap();
+    let worker = backend.session.worker_id().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let update = complete(updates.next(), deadline).unwrap();
+        if matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))) {
+            break;
+        }
+    }
+    drop(player);
+    let (retry, mut updates) = backend
+        .start(online(video.path()), String::new(), video_options(true), agent)
+        .unwrap();
+    assert!(first_picture(retry.as_ref(), &mut updates).0 > 70);
+    assert_eq!(backend.session.worker_id(), Some(worker));
+    let mut changed = video_options(true);
+    changed.output.buffer.seconds += 1;
+    backend.prepare_video(changed, agent).unwrap();
+    assert!(retry.is_running());
+    let mut options = video_options(true);
+    options.output.buffer.seconds += 1;
+    let (replacement, mut updates) = backend
+        .start(online(video.path()), String::new(), options, agent)
+        .unwrap();
+    assert_ne!(backend.session.worker_id(), Some(worker));
+    assert!(!retry.is_running());
+    assert!(first_picture(replacement.as_ref(), &mut updates).0 > 70);
+    drop(replacement);
+    backend.wait_for_stopped_players();
+}
+
+#[test]
+fn one_shot_worker_delivers_terminal_error_before_closing() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let (_player, mut updates) = backend
+        .start_preview(
+            online(&video.path().with_extension("missing")),
+            String::new(),
+            video_options(true),
+            "test",
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while backend.preview.worker_id().is_some() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let update = complete(updates.next(), deadline).unwrap();
+    assert!(matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))));
+    backend.wait_for_stopped_players();
 }

@@ -348,6 +348,7 @@ impl MainView {
         let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
             SuspendedPlayback::release_for_account_change(cx);
             navigation::PageSnapshotCache::clear(cx);
+            ui_core::feed::VideoIntent::clear(cx);
             view.invalidate_quiet_playback(window, cx);
             view.stop_card_previews(Some(window), cx);
             view.home_accounts_changed(cx);
@@ -463,6 +464,7 @@ impl MainView {
             _follow_snapshot_changes: cx
                 .observe_global::<FollowSnapshotChanged>(Self::follow_snapshot_changed),
             _incognito: cx.observe_global::<Incognito>(|view, cx| {
+                ui_core::feed::VideoIntent::clear(cx);
                 view.stop_card_previews(None, cx);
                 view.home_accounts_changed(cx);
                 view.refresh_live_browse_account(cx);
@@ -477,6 +479,12 @@ impl MainView {
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
+        cx.observe_global::<ui_core::services::MemoryPressure>(|_, cx| {
+            if ui_core::services::MemoryPressure::elevated(cx) {
+                ui_core::feed::VideoIntent::clear(cx);
+            }
+        })
+        .detach();
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
             .detach();
         view.apply_theme(window, cx);
@@ -1677,6 +1685,7 @@ impl MainView {
         mut window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        ui_core::feed::VideoIntent::cancel_pending(cx);
         self.clear_feed_preview(window.as_deref_mut(), cx);
         self.stop_live_preview(window, cx);
     }

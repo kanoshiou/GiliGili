@@ -405,12 +405,16 @@ impl LiveView {
             )),
             _ => None,
         };
+        let held = self.frame.read(cx).held(fit, available, output);
         stage
             .children(
                 cover
-                    .filter(|_| !self.audio_only && self.frame.read(cx).current.is_none())
+                    .filter(|_| {
+                        !self.audio_only && held.is_none() && self.frame.read(cx).current.is_none()
+                    })
                     .map(|cover| player::poster(ui::cover(Some(cover), ObjectFit::Cover))),
             )
+            .children(held)
             .child(div().size_full().flex().items_center().justify_center().children(
                 active.filter(|_| !self.audio_only).map(|active| {
                     render_frame(

@@ -193,6 +193,12 @@ impl CoverSize {
         height: NonZeroU16::new(360).unwrap(),
     };
 
+    pub fn is_video(self) -> bool {
+        let width = u32::from(self.width.get());
+        let height = u32::from(self.height.get());
+        (width * 9).abs_diff(height * 16) <= 16
+    }
+
     pub fn rgba_bytes(self) -> usize {
         usize::from(self.width.get())
             .saturating_mul(usize::from(self.height.get()))

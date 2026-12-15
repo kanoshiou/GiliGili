@@ -1,9 +1,105 @@
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
+
 use app_core::{
-    Application, RequestError,
-    streams::{CatalogRequest, StreamCatalog},
+    Application, RequestError, VideoDetail,
+    links::{Bvid, VideoLink},
+    pgc::PlaybackEpisode,
+    streams::{CatalogRequest, PlaybackRestriction, StreamCatalog},
 };
 use gpui_kit::{BackgroundExecutor, Task};
 use media_core::playback::{StartupStage, StartupTrace};
+
+const NEXT_EPISODE_TTL: Duration = Duration::from_secs(60);
+
+pub(super) struct EpisodeMedia {
+    pub bvid: Bvid,
+    pub cid: NonZeroU64,
+    pub episode: Option<PlaybackEpisode>,
+    pub restriction: Option<PlaybackRestriction>,
+}
+
+pub(super) struct PreparedEpisode {
+    pub detail: Option<VideoDetail>,
+    pub catalog: PrefetchedCatalog,
+}
+
+pub(super) struct NextEpisode {
+    link: VideoLink,
+    since: Instant,
+    task: Task<Option<PreparedEpisode>>,
+}
+
+impl NextEpisode {
+    pub fn matches(&self, link: &VideoLink) -> bool {
+        self.link.id == link.id && self.link.part == link.part && self.since.elapsed() < NEXT_EPISODE_TTL
+    }
+
+    pub fn spawn(
+        link: VideoLink,
+        media: Option<EpisodeMedia>,
+        api: Application,
+        executor: &BackgroundExecutor,
+    ) -> Self {
+        let target = link.clone();
+        let background = executor.clone();
+        let task = executor.spawn_with_priority(gpui::Priority::Low, async move {
+            let account = api.playback_account().ok()?;
+            let (media, detail) = if let Some(media) = media {
+                (media, None)
+            } else {
+                let detail = api
+                    .catalog()
+                    .detail_for_playback(&target.id, account.cookie.as_ref(), account.authenticated)
+                    .ok()?;
+                if !detail.matches_id(&target.id)
+                    || detail.interactive
+                    || detail.redirected_episode.is_some()
+                {
+                    return None;
+                }
+                let cid = detail.part(target.part).ok()?.cid;
+                (
+                    EpisodeMedia {
+                        bvid: detail.bvid.clone(),
+                        cid,
+                        episode: None,
+                        restriction: None,
+                    },
+                    Some(detail),
+                )
+            };
+            let request = CatalogRequest {
+                bvid: media.bvid,
+                cid: media.cid,
+                episode: media.episode,
+                episode_restriction: media.restriction,
+                account,
+                translation: None,
+            };
+            let catalog = PrefetchedCatalog::spawn(request, api, None, &background, gpui::Priority::Low);
+            Some(PreparedEpisode { detail, catalog })
+        });
+        Self { link, since: Instant::now(), task }
+    }
+
+    pub async fn validated(self) -> Option<Self> {
+        let prepared = self.task.await?;
+        prepared.detail.as_ref()?;
+        Some(Self {
+            link: self.link,
+            since: self.since,
+            task: Task::ready(Some(prepared)),
+        })
+    }
+
+    pub async fn resolve(self) -> Option<PreparedEpisode> {
+        let prepared = self.task.await?;
+        (self.since.elapsed() < NEXT_EPISODE_TTL).then_some(prepared)
+    }
+}
 
 pub(super) struct PrefetchedCatalog {
     pub(super) request: CatalogRequest,
@@ -16,11 +112,11 @@ impl PrefetchedCatalog {
         api: Application,
         trace: Option<StartupTrace>,
         executor: &BackgroundExecutor,
+        priority: gpui::Priority,
     ) -> Self {
         let query = request.clone();
-        let task = executor.spawn_with_priority(gpui::Priority::High, async move {
-            fetch_catalog(&query, &api, trace)
-        });
+        let task =
+            executor.spawn_with_priority(priority, async move { fetch_catalog(&query, &api, trace) });
         Self { request, task }
     }
 }
@@ -124,6 +220,28 @@ mod tests {
     }
 
     #[test]
+    fn episode_preparation_matches_the_target_part_and_expires_even_while_paused() {
+        let link = VideoLink {
+            id: app_core::links::VideoId::Bv(request().bvid),
+            part: Some(std::num::NonZeroU32::MIN),
+            start: None,
+        };
+        let mut next = NextEpisode {
+            link: link.clone(),
+            since: Instant::now(),
+            task: Task::ready(None),
+        };
+        assert!(next.matches(&VideoLink { start: Some(Duration::ZERO), ..link.clone() }));
+        assert!(!next.matches(&VideoLink { part: std::num::NonZeroU32::new(2), ..link.clone() }));
+        assert!(!next.matches(&VideoLink {
+            id: app_core::links::VideoId::Av(NonZeroU64::MIN),
+            ..link.clone()
+        }));
+        next.since -= NEXT_EPISODE_TTL;
+        assert!(!next.matches(&link));
+    }
+
+    #[test]
     fn confirmed_request_uses_the_in_flight_catalog_without_a_second_fetch() {
         assert!(matches!(
             selected(request(), request(), RequestError::Unavailable("prefetched".into())),
@@ -144,6 +262,10 @@ mod tests {
         let early = request();
         for confirmed in [
             CatalogRequest { cid: NonZeroU64::new(2).unwrap(), ..early.clone() },
+            CatalogRequest {
+                episode_restriction: Some(PlaybackRestriction::Membership),
+                ..early.clone()
+            },
             CatalogRequest {
                 episode: Some(PlaybackEpisode::Bangumi(NonZeroU64::MIN)),
                 ..early.clone()

@@ -284,12 +284,13 @@ impl<'mpv> Renderer<'mpv> {
         }
     }
 
-    pub(super) fn discard_frame(&mut self) -> Result<(), String> {
+    pub(super) fn advance_frame(&mut self) -> Result<bool, String> {
         let context = self.context_mut();
-        if context.has_frame() {
-            context.skip_frame()?;
+        if !context.has_frame() {
+            return Ok(false);
         }
-        Ok(())
+        context.skip_frame()?;
+        Ok(true)
     }
 
     fn context_mut(&mut self) -> &mut RenderContext<'mpv> {

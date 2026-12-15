@@ -638,6 +638,15 @@ impl FeedCovers {
     }
 }
 
+pub(super) fn decoded(url: &str, cx: &App) -> Option<Arc<RenderImage>> {
+    let covers = cx.try_global::<FeedCovers>()?;
+    let key = covers.cached(&CoverKey {
+        url: url.into(),
+        resolution: CoverResolution::Return,
+    })?;
+    Some(covers.decoded.get(&key)?.image.clone())
+}
+
 pub fn begin_feed_cover_frame(window: &Window, frame: FeedCoverFrame, cx: &mut App) {
     FeedCovers::ensure(cx);
     let pressured = ui_core::services::MemoryPressure::elevated(cx);

@@ -709,6 +709,7 @@ impl DetailView {
 
     pub(super) fn browse_context_changed(&mut self, cx: &mut Context<Self>) {
         self.watched_context_changed(cx);
+        self.next_episode = None;
         let recommendations = ui_core::feed::BrowseIdentity::recommendations(cx);
         let playback = ui_core::feed::BrowseIdentity::playback(cx);
         if self.recommendations != recommendations {

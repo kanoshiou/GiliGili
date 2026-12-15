@@ -197,31 +197,8 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let player_layout = PlayerLayout::Expanded(layout);
-        let [_, height] = layout.stage;
-        let player =
-            match (self.playback_kind(), &self.detail) {
-                (PlaybackKind::LocalFile, _) => Some(self.player(None, player_layout, None, window, cx)),
-                (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
-                    self.player(Some(*start), player_layout, self.player_cover(), window, cx)
-                }),
-                (_, Load::Loading) => Some(ui::theme::PlayerTheme::scope(
-                    player::stage(height, false)
-                        .child(self.player_poster(self.player_cover(), true))
-                        .child(player::Waiting::loading())
-                        .child(self.fullscreen_header(layout, 1., window, cx)),
-                    cx,
-                )),
-                (_, Load::Failed(error)) => Some(
-                    player::stage(height, false)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(self.detail_error(self.palette.player(), error, cx))
-                        .into_any_element(),
-                ),
-            };
-        let pane = self.player_pane(window, cx).size_full().children(player);
+        let player = self.player(PlayerLayout::Expanded(layout), window, cx);
+        let pane = self.player_pane(window, cx).size_full().child(player);
         PlaybackShell::expanded(
             root.size_full(),
             ExpandedSurface::Canvas,
@@ -378,54 +355,69 @@ impl DetailView {
         )
     }
 
+    pub(super) fn opening_stage(
+        &self,
+        layout: PlayerLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let fullscreen = layout.fullscreen();
+        let palette = self.palette.player();
+        let error = match &self.detail {
+            Load::Loading => None,
+            Load::Failed(error) => Some(self.detail_error(palette, error, cx)),
+            Load::Ready(video) => video.start.as_ref().err().map(|reason| {
+                ui::notice(palette, "无法播放", Some(reason)).children(self.official_episode_button())
+            }),
+        };
+        let stage = player::stage(layout.stage()[1], matches!(layout, PlayerLayout::Inline(_)))
+            .child(self.player_poster(self.player_cover(), fullscreen.is_some()));
+        let stage = match error {
+            Some(error) => stage.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::rgba(ui::theme::player::OVERLAY))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(error),
+            ),
+            None => stage.child(player::Waiting::loading()),
+        };
+        stage.children(fullscreen.map(|layout| self.fullscreen_header(layout, 1., window, cx)))
+    }
+
     fn page_stage(
         &mut self,
         layout: PageLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let cover = self.player_cover();
-        match &self.detail {
-            Load::Loading => {
-                let stage = player::stage(layout.player.stage()[1], !layout.is_theater())
-                    .id("player-stage")
-                    .child(self.player_poster(cover, false))
-                    .child(player::Waiting::loading());
-                if let Some(layout) = layout.theater() {
-                    self.expanded_stage(layout, stage, window, cx).into_any_element()
-                } else {
-                    player::frame(self.palette).child(stage).into_any_element()
-                }
-            }
-            Load::Failed(error) => self.detail_error(self.palette, error, cx).into_any_element(),
-            Load::Ready(video) => {
-                let notice = video.saved.as_ref().err().cloned();
-                let player = match &video.start {
-                    Err(reason) => ui::notice(self.palette, "无法播放", Some(reason))
-                        .children(self.official_episode_button())
-                        .into_any_element(),
-                    Ok(start) => self
-                        .player(Some(*start), layout.player, cover, window, cx)
-                        .into_any_element(),
-                };
-                let player = if let Some(layout) = layout.theater() {
-                    self.expanded_stage(layout, player, window, cx).into_any_element()
-                } else {
-                    player
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(player)
-                    .children(
-                        notice.map(|notice| {
-                            div().text_sm().text_color(rgb(self.palette.muted)).child(notice)
-                        }),
-                    )
-                    .into_any_element()
-            }
+        let player = self.player(layout.player, window, cx);
+        let player = if let Some(layout) = layout.theater() {
+            self.expanded_stage(layout, player, window, cx).into_any_element()
+        } else {
+            player
+        };
+        if let Load::Ready(video) = &self.detail
+            && let Err(notice) = &video.saved
+        {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(player)
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(self.palette.muted))
+                        .child(notice.clone()),
+                )
+                .into_any_element();
         }
+        player
     }
 
     fn local_page(
@@ -437,7 +429,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let [stage_width, _] = layout.player.stage();
-        let player = self.player(None, layout.player, None, window, cx);
+        let player = self.player(layout.player, window, cx);
         let player = if let Some(layout) = layout.theater() {
             self.expanded_stage(layout, player, window, cx).into_any_element()
         } else {
