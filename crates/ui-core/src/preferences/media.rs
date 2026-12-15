@@ -9,7 +9,9 @@ use app_core::streams::{
 use media_core::playlist::EndBehavior;
 
 pub use media_core::playback::{EnhancementPreset, EnhancementTier};
-use media_core::playback::{Buffer, HdrOutput, HardwareDecode, OutputOptions, SuperResolution, Volume};
+use media_core::playback::{
+    Buffer, HdrOutput, Interpolation, HardwareDecode, OutputOptions, SuperResolution, Volume,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(from = "StoredStreamPrefs")]
@@ -227,6 +229,7 @@ pub struct MediaPrefs {
     #[serde(alias = "bangumi_super_resolution", deserialize_with = "enhancement_prefs")]
     pub enhancement: EnhancementPrefs,
     pub hdr: HdrOutput,
+    pub interpolation: Interpolation,
     pub cdn_host: Option<String>,
     pub live_cdn: Option<String>,
     pub live_display: LiveDisplay,
@@ -378,6 +381,7 @@ impl Default for MediaPrefs {
             hardware: HardwareDecode::Auto,
             enhancement: EnhancementPrefs::default(),
             hdr: HdrOutput::default(),
+            interpolation: Interpolation::default(),
             cdn_host: None,
             live_cdn: None,
             live_display: LiveDisplay::default(),
@@ -430,6 +434,11 @@ impl MediaPrefs {
             hardware: self.hardware,
             super_resolution,
             hdr: self.hdr,
+            interpolation: if live {
+                Interpolation::default()
+            } else {
+                self.interpolation
+            },
             buffer: if live { self.live_buffer } else { self.vod_buffer },
             volume: self.volume,
         }
@@ -793,5 +802,21 @@ mod tests {
         MediaChange::PreferredCdn(CdnKind::Live, None).apply(&mut prefs);
         assert_eq!(prefs.cdn_host.as_deref(), Some("other-video.example"));
         assert_eq!(prefs.live_cdn, None);
+    }
+
+    #[test]
+    fn interpolation_is_opt_in_and_never_applied_to_live_video() {
+        use media_core::playback::{SuperResolution, interpolation::Quality};
+        let mut prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!prefs.output(false, SuperResolution::Off).interpolation.enabled);
+        prefs.interpolation.enabled = true;
+        prefs.interpolation.quality = Quality::Performance;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            restored.output(false, SuperResolution::Off).interpolation,
+            prefs.interpolation
+        );
+        assert!(!restored.output(true, SuperResolution::Off).interpolation.enabled);
     }
 }

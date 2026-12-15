@@ -1,0 +1,34 @@
+#version 450
+#if NCNN_fp16_storage
+#extension GL_EXT_shader_16bit_storage: require
+#endif
+
+layout(binding = 0) readonly buffer Pixels { uint pixels[]; };
+layout(binding = 1) writeonly buffer Tensor { sfp rgb[]; };
+layout(push_constant) uniform parameter {
+    int w;
+    int h;
+    int stride;
+    int rows;
+    int scale;
+} p;
+
+vec3 sample_rgb(ivec2 pos) {
+    pos = min(pos, ivec2(p.w, p.h) - 1);
+    return unpackUnorm4x8(pixels[pos.y * p.w + pos.x]).bgr;
+}
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (at.x >= p.stride || at.y >= p.rows) return;
+    ivec2 pos = at * p.scale + (p.scale - 1) / 2;
+    vec3 v = sample_rgb(pos);
+    if (p.scale > 1) {
+        v = (v + sample_rgb(pos + ivec2(1,0)) + sample_rgb(pos + ivec2(0,1)) + sample_rgb(pos + 1)) * 0.25;
+    }
+    int i = at.y * p.stride + at.x;
+    int plane = p.rows * p.stride;
+    rgb[i] = sfp(v.r);
+    rgb[plane + i] = sfp(v.g);
+    rgb[2 * plane + i] = sfp(v.b);
+}

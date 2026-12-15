@@ -1,4 +1,5 @@
 mod enhancement;
+pub mod interpolation;
 mod startup;
 pub mod stream;
 
@@ -22,6 +23,7 @@ pub use enhancement::{
     Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState, EnhancementTier,
     FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
+pub use interpolation::Interpolation;
 pub use startup::{StartupStage, StartupTrace};
 pub use video_frame::{BgraImage, SharedFrame, Target};
 
@@ -34,6 +36,13 @@ pub const NORMAL_RATE: u16 = 100;
 pub const DEFAULT_RATES: &[u16] = &[50, 75, NORMAL_RATE, 125, 150, 175, 200, 250, 300];
 
 pub trait Backend: Send + Sync {
+    fn interpolation_components(
+        &self,
+        _action: interpolation::ComponentAction,
+    ) -> Result<interpolation::Components, String> {
+        Ok(Default::default())
+    }
+
     fn warm_up(&self) -> io::Result<()> {
         Ok(())
     }
@@ -351,6 +360,7 @@ pub enum Command {
     SetSegmentMute(bool),
     SetSuperResolution(SuperResolution),
     SetHdrOutput(HdrOutput),
+    SetInterpolation(Interpolation),
     Resize([u32; 2]),
     CaptureFrame {
         frame: SharedFrame,
@@ -437,6 +447,7 @@ pub struct Status {
     pub speed: f64,
     pub volume: Option<u16>,
     pub super_resolution: Enhancement,
+    pub interpolation: interpolation::Report,
     pub supports_super_resolution: bool,
 }
 
@@ -564,6 +575,7 @@ pub struct OutputOptions {
     pub hardware: HardwareDecode,
     pub super_resolution: SuperResolution,
     pub hdr: HdrOutput,
+    pub interpolation: Interpolation,
     pub buffer: Buffer,
     pub volume: Volume,
 }

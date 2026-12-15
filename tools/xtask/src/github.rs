@@ -16,8 +16,10 @@ pub const MSIX_NAME: &str = "giligili-windows-x64.msix";
 
 pub(crate) const ARCH_BINARY: &str = "giligili-arch-x64.pkg.tar.zst";
 
-const RELEASE_ARTIFACTS: [(&str, &str); 6] = [
+const RELEASE_ARTIFACTS: [(&str, &str); 8] = [
     (ARCH_BINARY, "release"),
+    ("rife-linux-x64.ggf", "release"),
+    ("rife-windows-x64.ggf", "release"),
     ("giligili-aur.tar.gz", "aur"),
     ("giligili-bin-aur.tar.gz", "aur"),
     ("giligili-linux-x64.AppImage", "release"),

@@ -230,10 +230,15 @@ impl DetailView {
     }
 
     pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs, cx: &mut Context<Self>) {
-        if prefs.hdr == self.media_prefs.hdr && prefs.enhancement == self.media_prefs.enhancement {
+        if prefs.hdr == self.media_prefs.hdr
+            && prefs.interpolation == self.media_prefs.interpolation
+            && prefs.enhancement == self.media_prefs.enhancement
+        {
             return;
         }
         let previous = self.super_resolution(cx);
+        let previous_interpolation = self.media_prefs.interpolation;
+        self.media_prefs.interpolation = prefs.interpolation;
         let previous_hdr = self.media_prefs.hdr;
         self.media_prefs.enhancement = prefs.enhancement;
         self.media_prefs.hdr = prefs.hdr;
@@ -241,6 +246,9 @@ impl DetailView {
             let mode = self.super_resolution(cx);
             if previous != mode {
                 player.send(Command::SetSuperResolution(mode));
+            }
+            if previous_interpolation != prefs.interpolation {
+                player.send(Command::SetInterpolation(prefs.interpolation));
             }
             if previous_hdr != prefs.hdr {
                 player.send(Command::SetHdrOutput(prefs.hdr));

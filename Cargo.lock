@@ -4912,8 +4912,10 @@ name = "media-mpv"
 version = "0.1.16"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "block2 0.6.2",
  "cc",
+ "dirs 5.0.1",
  "gbm",
  "glow 0.17.0",
  "gpui_video_frame",
@@ -4931,11 +4933,14 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+ "reqwest 0.13.5",
+ "ring",
  "sha2 0.10.9",
  "smallvec",
  "tempfile",
  "url",
  "windows 0.62.2",
+ "zip",
 ]
 
 [[package]]
@@ -9975,8 +9980,10 @@ name = "xtask"
 version = "0.1.16"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "libmpv2-sys",
  "reqwest 0.13.5",
+ "ring",
  "roxmltree 0.21.2",
  "semver",
  "serde",

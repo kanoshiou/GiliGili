@@ -28,6 +28,13 @@ pub fn verify_mpv(path: &Path) -> Result<()> {
         "Missing VideoToolbox patch in {}",
         path.display()
     );
+    ensure!(
+        symbols
+            .lines()
+            .any(|line| line.split_whitespace().next_back() == Some("_mpv_giligili_interpolate_v1")),
+        "Missing interpolation patch in {}",
+        path.display()
+    );
     Ok(())
 }
 

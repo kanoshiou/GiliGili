@@ -1,6 +1,7 @@
 mod aur;
 mod bundle;
 mod github;
+mod interpolation;
 mod mpv;
 mod process;
 mod store;
@@ -15,6 +16,9 @@ fn main() -> Result<()> {
         [operation, rest @ ..] if operation == "aur" => aur::run(rest),
         [operation, rest @ ..] if operation == "bundle" => bundle::run(rest),
         [operation, dir] if operation == "build-libmpv" => mpv::build_mpv(Path::new(dir)).map(drop),
+        [operation, binary, source, target] if operation == "pack-rife" => {
+            interpolation::pack(Path::new(binary), Path::new(source), Path::new(target))
+        }
         [operation] if operation == "store" => store::run(),
         [operation, repository, branch, commit, destination] if operation == "stage" => {
             let (Some(repository), Some(branch), Some(commit)) =

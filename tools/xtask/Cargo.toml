@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
+ring.workspace = true
 anyhow = "1"
 libmpv2-sys.workspace = true
 reqwest = { workspace = true, features = ["form"] }

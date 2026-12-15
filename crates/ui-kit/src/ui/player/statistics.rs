@@ -128,6 +128,25 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
                 ),
             ),
         ];
+        let interpolation = status.interpolation;
+        if interpolation.state != media_core::playback::interpolation::State::Off {
+            let mut value =
+                format!("{} · {}", interpolation.engine.label(), interpolation.state.label());
+            if interpolation.state.doubled() {
+                let mode = match interpolation.quality {
+                    media_core::playback::interpolation::Quality::Performance => "性能",
+                    media_core::playback::interpolation::Quality::Balanced => "均衡",
+                    _ => "画质",
+                };
+                let _ = write!(value, " · {mode}");
+            }
+            rows.push(Row::new("实时插帧", value));
+            if let Some(elapsed) = interpolation.inference
+                && interpolation.state.doubled()
+            {
+                rows.push(Row::new("最近推理", format!("{:.2} ms", elapsed.as_secs_f64() * 1000.)));
+            }
+        }
         let enhancement = status.super_resolution;
         let preset = enhancement.selected.label();
         let requested = enhancement.requested.label();
@@ -166,7 +185,11 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
                 && fps.is_finite()
                 && fps > 0.
             {
-                let _ = write!(value, " · 预算 {:.2} ms", 1000. / fps);
+                let _ = write!(
+                    value,
+                    " · 预算 {:.2} ms",
+                    1000. / fps / if interpolation.state.doubled() { 2. } else { 1. }
+                );
             }
             rows.push(Row::new("交付间隔", value));
         }

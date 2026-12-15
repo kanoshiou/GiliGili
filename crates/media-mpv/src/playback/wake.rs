@@ -41,6 +41,11 @@ impl Wake {
         self.notify(&self.render);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn render_pending(&self) -> bool {
+        self.render.load(Ordering::Acquire)
+    }
+
     pub(super) fn take_render(&self) -> bool {
         self.render.swap(false, Ordering::AcqRel)
     }
