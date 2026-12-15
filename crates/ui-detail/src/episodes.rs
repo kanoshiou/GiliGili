@@ -45,7 +45,8 @@ use media_core::playback::Phase;
 
 use super::{
     DetailView, MediaCommand, OpenRelated, Playback, PlaybackKind, PlaybackMode, RelatedAction,
-    SeasonEvent,
+    SeasonEvent, DetailPreview,
+    startup::{NextEpisode, EpisodeMedia},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -900,6 +901,19 @@ impl DetailView {
                 self.reset_session_controls();
             }
         }
+        let preview = self
+            .episode_queue
+            .source
+            .and_then(|source| self.episode_queue.list(source))
+            .and_then(|list| DetailPreview::episode(&link, list.current()))
+            .or_else(|| {
+                let VideoId::Bv(bvid) = &link.id else { return None };
+                self.related_cards()
+                    .iter()
+                    .find(|card| &card.bvid == bvid)
+                    .cloned()
+                    .map(Into::into)
+            });
         self.stop_for_episode_switch(!changing_episode, window, cx);
         let Some(selected) = self.mode.video_link_mut() else {
             return;
@@ -908,12 +922,20 @@ impl DetailView {
         if same_video && let Load::Ready(video) = &mut self.detail {
             video.start = start.unwrap_or_else(|| video.start_for(&link));
             self.update_lists(cx);
+            self.opening_cover = self.player_cover().and_then(|url| ui::decoded_poster(url, cx));
             self.play(window, cx);
         } else {
-            self.card = None;
+            let hint = preview
+                .as_ref()
+                .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
+            self.card = preview.map(|preview| preview.card);
+            self.opening_cover = self
+                .card
+                .as_ref()
+                .and_then(|card| ui::decoded_poster(card.cover.as_deref()?, cx));
             self.player_related_scroll.set_offset(Default::default());
             self.play_on_load = true;
-            self.fetch_detail(window, cx);
+            self.fetch_detail_with_hint(hint, window, cx);
         }
     }
 
@@ -1052,6 +1074,114 @@ impl DetailView {
         }
     }
 
+    fn queue_behavior(&self, behavior: Option<EndBehavior>) -> EndBehavior {
+        behavior.unwrap_or(if self.episode_queue.autoplay {
+            EndBehavior::Advance
+        } else {
+            EndBehavior::Stop
+        })
+    }
+
+    fn next_target(&self) -> Option<(VideoLink, Option<EpisodeMedia>, Option<&str>)> {
+        let behavior = self.queue_behavior(self.end_behavior());
+        match &self.mode {
+            PlaybackMode::Season { playback, .. } => {
+                let queue = &playback.queue;
+                let index = queue.finished_index(behavior)?;
+                if index == queue.current_index() {
+                    return None;
+                }
+                let episode = &playback.work.sections[playback.section].episodes[queue.entries()[index]];
+                let target = EpisodeMedia {
+                    bvid: episode.bvid.clone()?,
+                    cid: episode.cid?,
+                    episode: Some(episode.playback(playback.work.kind)?),
+                    restriction: episode.restriction,
+                };
+                Some((
+                    episode.video_link()?,
+                    Some(target),
+                    episode.cover.as_deref().or(playback.work.cover.as_deref()),
+                ))
+            }
+            PlaybackMode::Vod { .. } => {
+                let list = self.episode_queue.list(self.current_episode_list()?)?;
+                let Some(index) = list.finished_index(behavior) else {
+                    if behavior != EndBehavior::Related {
+                        return None;
+                    }
+                    let Load::Ready(video) = &self.detail else {
+                        return None;
+                    };
+                    let card = self.related_cards().iter().find(|card| {
+                        card.bvid != video.detail.bvid
+                            && !self.episode_queue.related_seen.contains(&card.bvid)
+                    })?;
+                    let link = VideoLink {
+                        id: VideoId::Bv(card.bvid.clone()),
+                        part: None,
+                        start: Some(Duration::ZERO),
+                    };
+                    return Some((link, None, card.cover.as_deref()));
+                };
+                if index == list.current_index() {
+                    return None;
+                }
+                let episode = &list.entries()[index];
+                let media = if self.same_video(&episode.link) {
+                    let Load::Ready(video) = &self.detail else {
+                        return None;
+                    };
+                    Some(EpisodeMedia {
+                        bvid: video.detail.bvid.clone(),
+                        cid: video.detail.part(episode.link.part).ok()?.cid,
+                        episode: None,
+                        restriction: None,
+                    })
+                } else {
+                    None
+                };
+                Some((episode.link.clone(), media, episode.cover.as_deref()))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn prepare_next_episode(&mut self, cx: &mut Context<Self>) {
+        let Playback::Active { status, progress: super::Progress::Following, .. } = &self.playback
+        else {
+            return;
+        };
+        if status.phase != Phase::Playing || status.confirmed_position.is_none() {
+            return;
+        }
+        let remaining = status.duration - status.position;
+        if !(0. ..=15.).contains(&remaining)
+            || status.duration <= 0.
+            || self.private_playback
+            || cx.global::<Incognito>().is_enabled()
+            || ui_core::services::MemoryPressure::elevated(cx)
+            || self.timer.read(cx).waiting_for_end()
+            || self.media.is_preview()
+            || self.interaction.active_cid().is_some()
+        {
+            self.next_episode = None;
+            return;
+        }
+        let Some((link, media, cover)) = self.next_target() else {
+            self.next_episode = None;
+            return;
+        };
+        if self.next_episode.as_ref().is_some_and(|next| next.matches(&link)) {
+            return;
+        }
+        if let Some(cover) = cover {
+            ui::warm_finished_recommendation_cover(cover, cx);
+        }
+        self.next_episode =
+            Some(NextEpisode::spawn(link, media, self.api.clone(), cx.background_executor()));
+    }
+
     pub(super) fn finish_episode(
         &mut self,
         behavior: Option<EndBehavior>,
@@ -1061,11 +1191,7 @@ impl DetailView {
         if self.playback_kind().is_offline() {
             return self.finish_cached_episode(behavior, window, cx);
         }
-        let behavior = behavior.unwrap_or(if self.episode_queue.autoplay {
-            EndBehavior::Advance
-        } else {
-            EndBehavior::Stop
-        });
+        let behavior = self.queue_behavior(behavior);
         if matches!(self.playback_kind(), PlaybackKind::Season(_)) {
             return self.finish_season_episode(behavior, window, cx);
         }
@@ -1115,13 +1241,20 @@ impl DetailView {
         let filters = self.related_filters.clone();
         let local = ui_core::feed::local_blocks(cx);
         let seen = self.episode_queue.related_seen.clone();
+        let cached = (!self.related_cards().is_empty()).then(|| self.related_cards().to_vec());
+        let mut next = self.next_episode.take();
         let client = api.clone();
         self.episode_queue.related_notice = None;
         self.episode_queue.related_request = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor();
             let entries = executor
                 .spawn(async move {
-                    super::video::related_videos(&client, &bvid, identity, &filters, &local?)
+                    let local = local?;
+                    if let Some(mut cards) = cached {
+                        cards.retain(|card| card.owner_id.is_none_or(|id| !local.contains_key(&id)));
+                        return Ok(cards);
+                    }
+                    super::video::related_videos(&client, &bvid, identity, &filters, &local)
                 })
                 .await;
             let result = match entries {
@@ -1132,14 +1265,24 @@ impl DetailView {
                         .map(|card| card.bvid)
                         .filter(|bvid| !seen.contains(bvid))
                     {
-                        let id = VideoId::Bv(bvid);
+                        let link = VideoLink {
+                            id: VideoId::Bv(bvid),
+                            part: None,
+                            start: Some(Duration::ZERO),
+                        };
+                        if let Some(prepared) = next.take().filter(|next| next.matches(&link))
+                            && let Some(prepared) = prepared.validated().await
+                        {
+                            found = Some((link, Some(prepared)));
+                            break;
+                        }
                         let client = api.clone();
-                        let candidate = id.clone();
+                        let candidate = link.id.clone();
                         let detail = executor
                             .spawn(async move { playback.detail(&client, &candidate) })
                             .await;
                         if detail.is_ok_and(|detail| detail.part(None).is_ok()) {
-                            found = Some(VideoLink { id, part: None, start: Some(Duration::ZERO) });
+                            found = Some((link, None));
                             break;
                         }
                     }
@@ -1150,7 +1293,8 @@ impl DetailView {
             let _ = view.update_in(cx, |view, window, cx| {
                 let queue = &mut view.episode_queue;
                 queue.related_request.take();
-                if let Ok(Some(link)) = result {
+                if let Ok(Some((link, next))) = result {
+                    view.next_episode = next;
                     queue.source = None;
                     queue.autoplay = false;
                     queue.playlist = None;

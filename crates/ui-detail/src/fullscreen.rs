@@ -101,12 +101,16 @@ impl DetailView {
             .expanded_player_mode(window)
             .map(|_| self.player_sidebar.continuation());
         let fullscreen = std::mem::take(&mut self.fullscreen);
+        let player_window = std::mem::take(&mut self.player_window);
+        let next = self.next_episode.take();
         if restart {
             self.stop_for_restart(Some(window), cx);
         } else {
             self.stop(Some(window), cx);
         }
         self.fullscreen = fullscreen;
+        self.player_window = player_window;
+        self.next_episode = next;
         if let Some(sidebar) = sidebar {
             self.player_sidebar = sidebar;
         }

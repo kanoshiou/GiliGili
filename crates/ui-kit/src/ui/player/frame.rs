@@ -75,6 +75,7 @@ impl RenderedFrame {
 #[derive(Default)]
 pub struct VideoFrame {
     pub current: Option<RenderedFrame>,
+    held: Option<(RenderedFrame, Option<[u32; 2]>)>,
     first_paint: Option<Rc<FirstPaint>>,
 }
 
@@ -85,6 +86,35 @@ struct FirstPaint {
 }
 
 impl VideoFrame {
+    pub fn hold(&mut self, display: Option<[u32; 2]>, cx: &mut Context<Self>) {
+        self.end_first_paint(StartupStage::PlaybackCancelled);
+        if let Some(frame) = self.current.take() {
+            self.held = Some((frame, display));
+            cx.notify();
+        }
+    }
+
+    pub fn held(&self, fit: PictureFit, available: [f32; 2], output: FrameOutput<'_>) -> Option<Div> {
+        let (frame, display) = self.held.as_ref()?;
+        let (FrameOutput::Window(window) | FrameOutput::Preserve(window)) = output;
+        let size = frame.image.size(0);
+        let source = display.unwrap_or([size.width.into(), size.height.into()]);
+        let (width, height) = video_layout(fit, available, Some(source), window.scale_factor());
+        Some(
+            div().absolute().inset_0().flex().items_center().justify_center().child(
+                img(frame.image.clone())
+                    .flex_none()
+                    .w(px(width))
+                    .h(px(height))
+                    .object_fit(ObjectFit::Fill),
+            ),
+        )
+    }
+
+    fn take_image(&mut self) -> Option<RenderedFrame> {
+        self.current.take().or_else(|| self.held.take().map(|(frame, _)| frame))
+    }
+
     pub fn replace(&mut self, frame: Option<Frame>, window: &mut Window, cx: &mut Context<Self>) {
         if frame.is_none() {
             self.clear(Some(window), cx);
@@ -109,14 +139,15 @@ impl VideoFrame {
     }
 
     fn swap_image(&mut self, new: Option<RenderedFrame>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(old) = std::mem::replace(&mut self.current, new) {
+        if let Some(old) = self.take_image() {
             cx.drop_image(old.image, Some(window));
         }
+        self.current = new;
     }
 
     pub fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let tracking = self.first_paint.take().is_some();
-        if let Some(old) = self.current.take() {
+        if let Some(old) = self.take_image() {
             cx.drop_image(old.image, window);
             cx.notify();
         } else if tracking {

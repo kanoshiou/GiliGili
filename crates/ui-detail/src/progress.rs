@@ -37,8 +37,10 @@ impl Sample {
                 (initial.position, status.duration)
             }
             Playback::Idle => (resume_position, 0.),
-            Playback::Resolving(start) => (start.position, 0.),
-            Playback::Failed { .. } => return Self::default(),
+            Playback::Resolving(start) | Playback::Failed { retry: Some(start), .. } => {
+                (start.position, 0.)
+            }
+            Playback::Failed { retry: None, .. } => return Self::default(),
         };
         let Some(position) = position else {
             return Self::default();
@@ -439,6 +441,20 @@ mod tests {
             assert_eq!((time.position, time.duration), (29, 212));
             assert!(!sample.seekable);
         }
+    }
+
+    #[test]
+    fn retry_keeps_the_failed_position_without_enabling_seek() {
+        let playback = Playback::Failed {
+            error: app_core::RequestError::Retryable("interrupted".into()),
+            retry: Some(Start {
+                position: Some(Duration::from_secs(29)),
+                paused: true,
+            }),
+        };
+        let sample = Sample::for_playback(&playback, None, || Some(Duration::from_secs(212)));
+        assert_eq!((sample.position, sample.duration), (29., 212.));
+        assert!(!sample.seekable);
     }
 
     #[test]

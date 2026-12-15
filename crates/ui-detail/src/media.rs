@@ -355,9 +355,10 @@ impl DetailView {
                 super::Progress::Seeking { position, .. } | super::Progress::Dragging(position) => {
                     Duration::try_from_secs_f64(*position).ok()
                 }
-                super::Progress::Following => {
-                    status.confirmed_position.or_else(|| checkpoint.position())
-                }
+                super::Progress::Following => status
+                    .confirmed_position
+                    .or_else(|| checkpoint.position())
+                    .or(initial.position),
             };
             media_core::playback::Start {
                 position,
@@ -383,6 +384,7 @@ impl DetailView {
             match self.api.offline().media(entry) {
                 Ok(media) => Source::Local(media),
                 Err(error) => {
+                    self.hold_frame(window, cx);
                     self.playback = Playback::Failed {
                         error: RequestError::Retryable(format!("无法读取缓存媒体。{error}")),
                         retry: Some(start),
@@ -400,7 +402,6 @@ impl DetailView {
             return;
         };
         self.cancel_player_input(cx);
-        self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
         self.start_player(source, title, start, quality_switch, window, cx);
     }
 

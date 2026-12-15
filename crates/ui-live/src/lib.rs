@@ -756,7 +756,12 @@ impl LiveView {
         self.stop_trace();
         let quality = self.quality.or_else(|| self.prefs.stream.live.code());
         let audio_only = self.audio_only;
-        self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
+        if audio_only {
+            self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
+        } else if let Some(active) = self.active() {
+            self.frame
+                .update(cx, |frame, cx| frame.hold(active.status.display_size, cx));
+        }
         self.state = State::Loading {
             paused,
             retry,
@@ -811,6 +816,7 @@ impl LiveView {
         self.sync_anchor(cx);
         self.start_chat(id, window, cx);
         let Some(mut stream) = room.stream else {
+            self.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
             self.state = State::Offline;
             self.streams = None;
             if self.control_menu.is_open_for(Panel::Stream) {
@@ -1052,7 +1058,10 @@ impl LiveView {
         if error.can_retry() && retry < RECONNECT_LIMIT {
             self.request(paused, retry + 1, window, cx);
         } else {
-            self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
+            if let Some(active) = self.active() {
+                self.frame
+                    .update(cx, |frame, cx| frame.hold(active.status.display_size, cx));
+            }
             self.state = State::Failed(error);
             cx.notify();
         }

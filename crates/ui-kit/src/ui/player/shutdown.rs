@@ -47,6 +47,10 @@ impl Timer {
         cx.notify();
     }
 
+    pub fn waiting_for_end(&self) -> bool {
+        matches!(self.state, State::Waiting(_))
+    }
+
     pub fn finish_waiting(&mut self, cx: &mut Context<Self>) -> bool {
         let State::Waiting(action) = self.state else {
             return false;

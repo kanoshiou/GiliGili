@@ -35,12 +35,18 @@ fn applies_finish_behavior_in_both_orders() {
     for (order, first, last) in [(Order::Forward, 0, 2), (Order::Reverse, 2, 0)] {
         let mut playlist = Playlist::new(vec![0, 1, 2], 1, order).unwrap();
 
+        assert_eq!(playlist.finished_index(EndBehavior::Stop), None);
+        assert_eq!(playlist.finished_index(EndBehavior::RepeatCurrent), Some(1));
+        assert_eq!(playlist.finished_index(EndBehavior::Advance), Some(last));
+        assert_eq!(playlist.current_index(), 1);
         assert_eq!(playlist.on_finished(EndBehavior::Stop), None);
         assert_eq!(playlist.current_index(), 1);
         assert_eq!(playlist.on_finished(EndBehavior::RepeatCurrent), Some(&1));
         assert_eq!(playlist.current_index(), 1);
         assert_eq!(playlist.on_finished(EndBehavior::Advance), Some(&last));
         assert_eq!(playlist.on_finished(EndBehavior::Advance), None);
+        assert_eq!(playlist.current_index(), last);
+        assert_eq!(playlist.finished_index(EndBehavior::RepeatList), Some(first));
         assert_eq!(playlist.current_index(), last);
         assert_eq!(playlist.on_finished(EndBehavior::RepeatList), Some(&first));
         assert_eq!(playlist.on_finished(EndBehavior::RepeatList), Some(&1));
