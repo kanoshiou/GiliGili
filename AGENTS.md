@@ -8,6 +8,10 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 * Identify the user's intended outcome and trace the current behavior before changing it. Consider removing complexity, improving defaults, or reusing an existing capability before adding a setting, page, or abstraction.
 * Fix the underlying cause. Check other callers and entry points that share the same mechanism. Fix confirmed instances within scope and leave unrelated code alone.
 * Share implementations when behavior, lifecycle, and invariants match. Keep feature-specific decisions with their owners. Prefer mature, actively maintained libraries when they reduce complexity.
+* When changing a platform’s implementation, check whether the same mechanism exists on other platforms.
+* Avoid having multiple undocumented implementation sources for the same capability.
+* When changes affect architectural boundaries, infrastructure, or long-term maintenance costs, proactively explain the trade-offs to the user.
+* When completing a task, disclose any newly introduced technical debt and unverified assumptions.
 
 ## Architecture
 
