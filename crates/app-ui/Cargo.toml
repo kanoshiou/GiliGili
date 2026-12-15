@@ -50,3 +50,6 @@ gpui_platform_linux.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform_macos.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+gpui_platform_windows.workspace = true
