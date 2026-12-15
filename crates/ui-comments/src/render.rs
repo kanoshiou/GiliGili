@@ -82,8 +82,14 @@ fn prefetch_comments(rows: Div, append: impl FnOnce(&mut App) + Clone + 'static)
     )
 }
 
-fn sidebar_viewport(scroll: &gpui_kit::ScrollHandle, section: impl IntoElement) -> Div {
-    ui::scroll_area(scroll, div().id("player-sidebar-comments-scroll").child(section)).size_full()
+fn sidebar_viewport(
+    frame: &ui::scroll_latch::ScrollFrame<gpui_kit::ElementId>,
+    scroll: &gpui_kit::ScrollHandle,
+    section: impl IntoElement,
+) -> Div {
+    frame
+        .scroll_area(scroll, div().id("player-sidebar-comments-scroll").child(section), true)
+        .size_full()
 }
 
 fn nested_picker(
@@ -122,12 +128,12 @@ impl Render for CommentsView {
         if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
             let frame = self.scroll.latch.frame();
             self.scroll.frame = Some(frame.clone());
-            return frame
-                .observe(sidebar_viewport(
-                    self.scroll.active().target.area(),
-                    self.section(can_toggle_replies, window, cx),
-                ))
-                .into_any_element();
+            return sidebar_viewport(
+                &frame,
+                self.scroll.active().target.area(),
+                self.section(can_toggle_replies, window, cx),
+            )
+            .into_any_element();
         }
         let local_frame = self.scroll.page_frame.is_none().then(|| self.scroll.latch.frame());
         self.scroll.frame = self.scroll.page_frame.clone().or_else(|| local_frame.clone());
@@ -143,8 +149,6 @@ impl Render for CommentsView {
             .when_some(self.palette.reading_surface(), |shell, fill| shell.bg(fill))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(self.scroll.active().target.area())
             .px(PAGE_PADDING)
             .py_5();
         let title = match self.source {
@@ -305,14 +309,12 @@ impl Render for CommentsView {
                 .children(self.download_panel.clone())
                 .child(body),
         );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(shell)
-            .when_some(local_frame, |viewport, frame| frame.observe(viewport))
-            .into_any_element()
+        let scroll = self.scroll.active().target.area();
+        match local_frame {
+            Some(frame) => frame.scroll_area(scroll, shell, false),
+            None => ui::scroll_area_without_scrollbar(scroll, shell),
+        }
+        .into_any_element()
     }
 }
 
@@ -2138,21 +2140,22 @@ mod tests {
         impl Render for Page {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let frame = self.0.latch.frame();
-                frame.observe(
-                    div()
-                        .size(px(300.))
-                        .id("page")
-                        .overflow_y_scroll()
-                        .track_scroll(self.0.active().target.area())
-                        .child(div().h(px(100.)))
-                        .child(nested_picker(
-                            Some(&frame),
-                            "comment-emote-grid",
-                            &self.1,
-                            rem(100.),
-                            div().h(px(500.)),
-                        ))
-                        .child(div().h(px(500.))),
+                div().size(px(300.)).flex().child(
+                    frame.scroll_area(
+                        self.0.active().target.area(),
+                        div()
+                            .id("page")
+                            .child(div().h(px(100.)))
+                            .child(nested_picker(
+                                Some(&frame),
+                                "comment-emote-grid",
+                                &self.1,
+                                rem(100.),
+                                div().h(px(500.)),
+                            ))
+                            .child(div().h(px(500.))),
+                        false,
+                    ),
                 )
             }
         }
@@ -2187,6 +2190,10 @@ mod tests {
         scroll(ScrollSource::Wheel, TouchPhase::Moved, 10.);
         assert_eq!(grid.offset().y, px(0.));
         assert_eq!(page.offset().y, px(-40.));
+        scroll(ScrollSource::Wheel, TouchPhase::Moved, -6.);
+        scroll(ScrollSource::Wheel, TouchPhase::Moved, 15.);
+        assert_eq!(grid.offset().y, px(0.));
+        assert_eq!(page.offset().y, px(-31.));
     }
 
     #[test]
@@ -2210,7 +2217,11 @@ mod tests {
 
         impl Render for Comments {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                sidebar_viewport(&self.0, div().w(self.1).h(px(700.)))
+                sidebar_viewport(
+                    &ui::scroll_latch::ScrollLatch::default().frame(),
+                    &self.0,
+                    div().w(self.1).h(px(700.)),
+                )
             }
         }
 

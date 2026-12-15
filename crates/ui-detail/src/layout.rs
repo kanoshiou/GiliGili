@@ -301,10 +301,7 @@ impl DetailView {
             stage_width + layout.sidebar_width.map_or(0., |width| width + layout.shell.inset())
         };
         let left = page_scroll_frame
-            .observe(ui::scroll_area_without_scrollbar(
-                &self.scroll,
-                div().id("video-main-scroll").child(main),
-            ))
+            .scroll_area(&self.scroll, div().id("video-main-scroll").child(main), false)
             .id("video-main-viewport")
             .children(width_hud)
             .when(pushed_sidebar.is_some(), |left| left.flex_none().w(px(stage_width)))
@@ -589,10 +586,11 @@ impl DetailView {
     pub(super) fn page_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let frame = self.sidebar_scroll_latch.frame();
         let rail = self.page_episode_rail(true, self.has_page_related(), &frame, window, cx);
-        div().size_full().flex().flex_col().child(frame.observe(ui::scroll_area(
+        div().size_full().flex().flex_col().child(frame.scroll_area(
             &self.sidebar_scroll,
             div().id("video-sidebar-scroll").pr_2().children(rail),
-        )))
+            true,
+        ))
     }
 
     fn page_side_column(

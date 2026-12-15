@@ -48,6 +48,7 @@ pub mod player;
 pub mod quality;
 pub mod reveal;
 pub mod scroll_latch;
+mod scroll_motion;
 pub mod search_picker;
 pub mod secondary_sidebar;
 pub mod settings;
@@ -167,32 +168,56 @@ pub fn virtual_list_with_window<V: 'static>(
         div().id((id, index)).w_full().children(item).into_any_element()
     });
     with_vertical_scrollbar(
-        div().flex_1().min_w_0().min_h_0().child(rows.size_full()),
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(scrolling_list(id, state, rows.size_full())),
         state,
         Some(id.into()),
     )
 }
 
+pub fn scrolling_list(id: &'static str, state: &ListState, rows: List) -> impl IntoElement + use<> {
+    scroll_motion::routed_list(id.into(), state, rows, |_, hit, _, _| hit)
+}
+
 #[track_caller]
 pub fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
-    let content_id = gpui_kit::Element::id(&content);
-    with_vertical_scrollbar(scroll_viewport(scroll, content), scroll, content_id)
+    scroll_viewport(scroll, content, true, None)
 }
 
 #[track_caller]
 pub fn scroll_area_without_scrollbar(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
-    scroll_viewport(scroll, content).relative()
+    scroll_viewport(scroll, content, false, None)
 }
 
 #[track_caller]
-fn scroll_viewport(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
-    div()
+fn scroll_viewport(
+    scroll: &ScrollHandle,
+    content: Stateful<Div>,
+    scrollbar: bool,
+    consumed: Option<std::rc::Rc<std::cell::Cell<Pixels>>>,
+) -> Div {
+    let id = gpui_kit::Element::id(&content);
+    let viewport = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .child(content.flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll))
+        .relative()
+        .child(scroll_motion::observe(
+            id.clone().unwrap_or("viewport".into()),
+            scroll,
+            consumed,
+        ))
+        .child(content.flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll));
+    if scrollbar {
+        with_vertical_scrollbar(viewport, scroll, id)
+    } else {
+        viewport
+    }
 }
 
 pub fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
@@ -217,15 +242,20 @@ pub fn nested_list(
             routing.overscroll,
         ),
         None => {
-            let state = state.clone();
-            viewport.child(list.with_scroll_routing(move |event, hit, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height()).y;
-                let accepts = hit && scroll_latch::list_can_scroll(&state, delta);
-                if accepts {
-                    stop_vertical_scroll_propagation(event, window, cx);
-                }
-                accepts
-            }))
+            let scroll = state.clone();
+            viewport.child(scroll_motion::routed_list(
+                "nested-list".into(),
+                state,
+                list,
+                move |event, hit, window, cx| {
+                    let delta = event.delta.pixel_delta(window.line_height()).y;
+                    let accepts = hit && scroll_latch::list_can_scroll(&scroll, delta);
+                    if accepts {
+                        stop_vertical_scroll_propagation(event, window, cx);
+                    }
+                    accepts
+                },
+            ))
         }
     };
     with_vertical_scrollbar(viewport, scrollbar, None)

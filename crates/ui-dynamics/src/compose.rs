@@ -824,36 +824,31 @@ impl Render for ComposerView {
                     }
                 }))
             })
-            .child(
-                div()
-                    .id("dynamic-editor-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .child(
-                        div().px_4().py_5().child(
-                            div()
-                                .mx_auto()
-                                .w_full()
-                                .max_w(px(700.))
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .when(!title_in_chrome, |column| {
-                                    column.child(
-                                        div()
-                                            .px_1()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(self.heading()),
-                                    )
-                                })
-                                .child(self.card(avatar, cx))
-                                .children(self.options(cx)),
-                        ),
+            .child(ui::scroll_area_without_scrollbar(
+                &self.scroll,
+                div().id("dynamic-editor-scroll").child(
+                    div().px_4().py_5().child(
+                        div()
+                            .mx_auto()
+                            .w_full()
+                            .max_w(px(700.))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .when(!title_in_chrome, |column| {
+                                column.child(
+                                    div()
+                                        .px_1()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(self.heading()),
+                                )
+                            })
+                            .child(self.card(avatar, cx))
+                            .children(self.options(cx)),
                     ),
-            )
+                ),
+            ))
     }
 }
 

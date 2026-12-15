@@ -810,7 +810,7 @@ impl DynamicsView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(rows)
+                .child(ui::scrolling_list("dynamic-timeline", &state, rows))
                 .child(ui::theme::EdgeScrollbarTheme::scope(
                     gpui_kit::component::scroll::Scrollbar::vertical(&listing.viewport.state),
                     cx,

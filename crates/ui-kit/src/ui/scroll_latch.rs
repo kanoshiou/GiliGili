@@ -2,7 +2,7 @@ mod overscroll;
 pub use overscroll::Overscroll;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -13,11 +13,15 @@ use gpui_kit::{
     TouchPhase, Window, canvas, div, prelude::*,
 };
 
-use super::stop_vertical_scroll_propagation;
+use super::{
+    scroll_motion::{self, Motion},
+    stop_vertical_scroll_propagation,
+};
 
 const SCROLL_IDLE: Duration = Duration::from_millis(350);
 const WHEEL_EDGE_IDLE: Duration = Duration::from_millis(150);
 const POINTER_SLOP: f32 = 4.;
+const EDGE_TRAVEL: Pixels = gpui_kit::px(24.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target<Id> {
@@ -48,6 +52,7 @@ struct Gesture<Id> {
     position: Point<Pixels>,
     last: Instant,
     check_edge: bool,
+    edge_travel: Pixels,
 }
 
 impl<Id> Gesture<Id> {
@@ -161,6 +166,7 @@ impl<Id: Clone + Eq> Latch<Id> {
                 position: event.position,
                 last: now,
                 check_edge: matches!(input, Input::Contact | Input::Wheel),
+                edge_travel: Pixels::ZERO,
             });
         let vertical_motion = !horizontal && delta.y != Pixels::ZERO;
         let down = delta.y < Pixels::ZERO;
@@ -176,27 +182,24 @@ impl<Id: Clone + Eq> Latch<Id> {
             if !visible(id) {
                 gesture.target = Target::Outer;
             } else if vertical_motion {
-                let new_intent = match input {
-                    Input::Contact => gesture.check_edge,
-                    Input::Wheel => {
+                let edge = edge_handoff(id, delta.y);
+                let handoff = match (edge, input) {
+                    (Some(EdgeHandoff::ContentFits), _) => true,
+                    (Some(_), Input::Contact) => {
+                        gesture.edge_travel += delta.y;
+                        gesture.check_edge || gesture.edge_travel.abs() >= EDGE_TRAVEL
+                    }
+                    (Some(EdgeHandoff::OnNewIntent), Input::Wheel) => {
                         gesture.check_edge
                             || now.saturating_duration_since(gesture.last) >= WHEEL_EDGE_IDLE
                     }
-                    Input::AwaitingMomentum | Input::Momentum => false,
+                    _ => false,
                 };
-                match edge_handoff(id, delta.y) {
-                    Some(EdgeHandoff::OnContactStart)
-                        if new_intent && matches!(input, Input::Contact) =>
-                    {
-                        gesture.target = Target::Outer;
-                    }
-                    Some(EdgeHandoff::OnNewIntent) if new_intent => {
-                        gesture.target = Target::OuterAfterEdge { id: id.clone(), down };
-                    }
-                    Some(EdgeHandoff::ContentFits) => {
-                        gesture.target = Target::OuterAfterEdge { id: id.clone(), down };
-                    }
-                    _ => {}
+                if handoff {
+                    gesture.target = Target::OuterAfterEdge { id: id.clone(), down };
+                }
+                if handoff || edge.is_none() {
+                    gesture.edge_travel = Pixels::ZERO;
                 }
                 gesture.check_edge = false;
             }
@@ -251,6 +254,7 @@ struct Frame<Id> {
     latch: Rc<RefCell<Latch<Id>>>,
     regions: RefCell<Vec<Region<Id>>>,
     route: RefCell<Route<Id>>,
+    consumed: OnceCell<Rc<Cell<Pixels>>>,
 }
 
 #[derive(Clone)]
@@ -285,6 +289,7 @@ impl<Id> ScrollLatch<Id> {
             latch: self.0.clone(),
             regions: RefCell::default(),
             route: RefCell::default(),
+            consumed: OnceCell::new(),
         }))
     }
 }
@@ -355,7 +360,12 @@ fn nested_motion<Id: Eq>(
     (offset, owns_scroll && trackpad || offset.y != clamp_offset(previous.y, max))
 }
 
-impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
+impl<Id: Clone + Eq + Into<ElementId> + 'static> ScrollFrame<Id> {
+    pub fn scroll_area(&self, scroll: &ScrollHandle, content: Stateful<Div>, scrollbar: bool) -> Div {
+        let consumed = self.0.consumed.get_or_init(Rc::default).clone();
+        self.observe(super::scroll_viewport(scroll, content, scrollbar, Some(consumed)))
+    }
+
     pub fn observe<E: ParentElement + Styled>(&self, viewport: E) -> E {
         let frame = self.0.clone();
         viewport.relative().child(
@@ -438,9 +448,10 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
         overscroll: Overscroll,
     ) -> Div {
         let scroll = state.clone();
-        let state = state.clone();
-        let visible =
-            self.register_region(id.clone(), move |delta| list_handoff(&state, pending, delta));
+        let visible = self.register_region(id.clone(), {
+            let state = state.clone();
+            move |delta| list_handoff(&state, pending, delta)
+        });
         let region = visible.clone();
         let frame = self.0.clone();
         viewport
@@ -450,22 +461,27 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                     .absolute()
                     .inset_0(),
             )
-            .child(list.with_scroll_routing(move |event, hit, window, cx| {
-                let route = frame.route.borrow();
-                let owns_scroll = route.owns_inner(&id);
-                let delta = event.delta.pixel_delta(window.line_height()).y;
-                let accepts = if hit {
-                    owns_scroll || matches!(*route, Route::Native) && list_can_scroll(&scroll, delta)
-                } else {
-                    route.forwards_to(&id, region.get(), event.position)
-                };
-                drop(route);
-                if accepts {
-                    overscroll.record(delta);
-                    stop_vertical_scroll_propagation(event, window, cx);
-                }
-                accepts
-            }))
+            .child(scroll_motion::routed_list(
+                id.clone().into(),
+                state,
+                list,
+                move |event, hit, window, cx| {
+                    let route = frame.route.borrow();
+                    let owns_scroll = route.owns_inner(&id);
+                    let delta = event.delta.pixel_delta(window.line_height()).y;
+                    let accepts = if hit {
+                        owns_scroll || matches!(*route, Route::Native) && list_can_scroll(&scroll, delta)
+                    } else {
+                        route.forwards_to(&id, region.get(), event.position)
+                    };
+                    drop(route);
+                    if accepts {
+                        overscroll.record(delta);
+                        stop_vertical_scroll_propagation(event, window, cx);
+                    }
+                    accepts
+                },
+            ))
     }
 
     pub fn chain_vertical_scroll(
@@ -489,10 +505,12 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                     visible.set(region);
                     let Some(region) = region else { return };
                     let view = window.current_view();
+                    let motion = Motion::bind((id.clone().into(), "nested-wheel").into(), window);
                     let line_height = window.line_height();
                     let mut previous = scroll.offset();
                     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
+                            motion.interrupt(event);
                             previous = scroll.offset();
                             return;
                         }
@@ -511,7 +529,8 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                                 delta.y
                             };
                         }
-                        let (offset, stop) = nested_motion(
+                        let raw = offset.y - previous.y;
+                        let (mut offset, mut stop) = nested_motion(
                             &route,
                             &id,
                             previous,
@@ -519,6 +538,21 @@ impl<Id: Clone + Eq + 'static> ScrollFrame<Id> {
                             scroll.max_offset().y,
                             event.source.is_trackpad(),
                         );
+                        if stop && !event.source.is_trackpad() && raw != Pixels::ZERO {
+                            let (y, consumed) = motion.input(
+                                previous.y,
+                                raw,
+                                scroll.max_offset().y,
+                                scroll_motion::wheel_time(event, cx),
+                                frame.consumed.get().is_some(),
+                            );
+                            offset.y = y;
+                            if let (Some(used), Some(total)) = (consumed, frame.consumed.get()) {
+                                total.set(used);
+                                stop = false;
+                            }
+                            motion.schedule(scroll.clone(), view, window);
+                        }
                         if offset != actual {
                             scroll.set_offset(offset);
                             if !native_hit {
@@ -658,9 +692,33 @@ mod tests {
             (bottom, true)
         );
         assert_eq!(gesture.send(Trackpad, Started, 0., 0.), EPISODES);
-        assert_eq!(gesture.send(Trackpad, Moved, 0., -10.), OUTER);
+        assert_eq!(
+            gesture.send(Trackpad, Moved, 0., -10.),
+            Route::Latched(Target::OuterAfterEdge { id: List::Episodes, down: true })
+        );
         gesture.can_scroll = true;
-        assert_eq!(gesture.send(Trackpad, Started, 0., 10.), EPISODES);
+        assert_eq!(gesture.send(Trackpad, Moved, 0., 10.), EPISODES);
+    }
+
+    #[test]
+    fn sustained_contact_crosses_the_edge_but_momentum_does_not_force_a_handoff() {
+        use ScrollSource::{Trackpad, TrackpadMomentum};
+        use TouchPhase::{Ended, Moved, Started};
+
+        let mut gesture = GestureTest::new(Some(List::Replies));
+        gesture.drawn = gesture.hit;
+        assert_eq!(gesture.send(Trackpad, Started, 0., -20.), REPLIES);
+        gesture.can_scroll = false;
+        assert_eq!(gesture.send(Trackpad, Moved, 0., -12.), REPLIES);
+        assert_eq!(gesture.send(Trackpad, Ended, 0., 0.), REPLIES);
+        assert_eq!(gesture.send(TrackpadMomentum, Moved, 0., -60.), REPLIES);
+        gesture.can_scroll = true;
+        assert_eq!(gesture.send(Trackpad, Started, 0., -20.), REPLIES);
+        gesture.can_scroll = false;
+        assert_eq!(gesture.send(Trackpad, Moved, 0., -12.), REPLIES);
+        assert_eq!(gesture.send(Trackpad, Moved, 0., -13.), AFTER_EDGE);
+        gesture.can_scroll = true;
+        assert_eq!(gesture.send(Trackpad, Moved, 0., 1.), REPLIES);
     }
 
     #[test]

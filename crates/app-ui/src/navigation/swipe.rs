@@ -255,7 +255,9 @@ impl MainView {
         if event.source != ScrollSource::Trackpad {
             return;
         }
-        let available = !window.default_prevented() && self.history_swipe_available(window, cx);
+        let available = (event.touch_phase == TouchPhase::Started || self.history_swipe.is_tracking())
+            && !window.default_prevented()
+            && self.history_swipe_available(window, cx);
         let Some(update) = self.history_swipe.observe(event, available, |direction| {
             self.history.route_at_offset(direction.offset()).is_some()
         }) else {

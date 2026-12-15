@@ -69,20 +69,15 @@ impl Render for SpaceView {
             ),
             Load::Ready(profile) => self.profile_page(profile, window, cx),
         };
-        div()
+        let page = div()
             .id("user-space")
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .when_else(
-                feed,
-                |view| view.flex().flex_col().overflow_hidden(),
-                |view| view.overflow_y_scroll(),
-            )
+            .when(feed, |view| view.flex().flex_col().overflow_hidden())
             .when(self.mode == Mode::Mine && matches!(self.panel, Panel::Home), |page| {
                 page.restrict_scroll_to_axis()
             })
-            .when(!feed, |view| view.track_scroll(&self.scroll))
             .px(px(self.layout.inset))
             .pt(px(12.))
             .pb_4()
@@ -93,7 +88,12 @@ impl Render for SpaceView {
                     .mx_auto()
                     .when(feed, |view| view.flex().flex_col().flex_1().min_h_0())
                     .child(page),
-            )
+            );
+        if feed {
+            page.into_any_element()
+        } else {
+            ui::scroll_area_without_scrollbar(&self.scroll, page).into_any_element()
+        }
     }
 }
 
