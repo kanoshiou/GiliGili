@@ -11,8 +11,14 @@ use crate::process::{execute, read};
 
 pub const PATCH: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/macos/libmpv-videotoolbox.patch");
-pub const LIBRARY: &str = "libmpv.2.dylib";
-const REVISION: &str = "b0841e8c4d156b8403dc1876c4cbd9011eb583f3";
+pub const LIBRARY: &str = if cfg!(windows) {
+    "libmpv-2.dll"
+} else if cfg!(target_os = "linux") {
+    "libmpv.so.2"
+} else {
+    "libmpv.2.dylib"
+};
+pub const BUILD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/build-libmpv");
 
 pub fn verify_mpv(path: &Path) -> Result<()> {
     let arch = match env::consts::ARCH {
@@ -38,58 +44,37 @@ pub fn verify_mpv(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn build_mpv(directory: &Path) -> Result<PathBuf> {
-    fs::create_dir_all(directory)?;
-    let directory = directory.canonicalize()?;
-    let source = directory.join("source");
-    let build = directory.join("build");
-    ensure!(
-        !source.try_exists()? && !build.try_exists()?,
-        "Use a fresh libmpv build directory"
-    );
-    let origin = env::var_os("GILIGILI_MPV_SOURCE")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://github.com/mpv-player/mpv.git".into());
-    execute(Command::new("git").args(["init", "-q"]).arg(&source))?;
-    let git = || {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(&source);
-        command
+fn compile(build: &Path) -> Result<()> {
+    let staging = tempfile::tempdir_in(build.parent().context("Missing build directory")?)?;
+    let mut shell = if cfg!(windows) {
+        let root = env::var_os("MSYS2_LOCATION").context("Missing MSYS2_LOCATION")?;
+        let mut shell = Command::new(PathBuf::from(root).join("usr/bin/bash.exe"));
+        shell
+            .env("MSYSTEM", "MINGW64")
+            .env("CHERE_INVOKING", "1")
+            .arg("--login");
+        shell
+    } else {
+        Command::new("bash")
     };
-    execute(git().args(["fetch", "-q", "--depth", "1"]).arg(origin).arg(REVISION))
-        .context("无法获取固定版本的 mpv 源码")?;
-    execute(git().args(["checkout", "-q", "--detach", REVISION]))?;
-    execute(git().arg("apply").arg(PATCH))?;
-    let epoch = read(git().args(["show", "-s", "--format=%ct", REVISION]))?;
-    let meson = || {
-        let mut command = Command::new("uvx");
-        command.env("SOURCE_DATE_EPOCH", epoch.trim()).args([
-            "--from",
-            "meson==1.11.0",
-            "--with",
-            "ninja==1.13.0",
-            "meson",
-        ]);
-        command
-    };
-    execute(meson().arg("setup").arg(&build).arg(source).args([
-        "--buildtype=release",
-        "-Dlibmpv=true",
-        "-Dcplayer=false",
-        "-Dgpl=false",
-        "-Dbuild-date=false",
-        "-Dcocoa=enabled",
-        "-Dgl=enabled",
-        "-Dgl-cocoa=enabled",
-        "-Dvideotoolbox-gl=enabled",
-        "-Dmanpage-build=disabled",
-        "-Dhtml-build=disabled",
-        "-Dpdf-build=disabled",
-    ]))?;
-    execute(meson().args(["compile", "-C"]).arg(&build))?;
-    let library = build.join(LIBRARY);
-    verify_mpv(&library)?;
-    Ok(library)
+    execute(shell.current_dir(staging.path()).arg(BUILD.replace('\\', "/")))?;
+    let output = staging.path().join("build");
+    verify_output(&output.join(LIBRARY))?;
+    if build.try_exists()? {
+        fs::rename(build, staging.path().join("previous"))?;
+    }
+    fs::rename(output, build)?;
+    Ok(())
+}
+
+fn verify_output(library: &Path) -> Result<()> {
+    ensure!(library.is_file(), "Missing {}", library.display());
+    if cfg!(target_os = "macos") {
+        verify_mpv(library)?;
+    } else if cfg!(target_os = "linux") {
+        ensure!(library.with_file_name("libpipewire-0.3.so.0").is_file(), "Missing PipeWire");
+    }
+    Ok(())
 }
 
 pub fn configured_library() -> Result<Option<PathBuf>> {
@@ -101,31 +86,35 @@ pub fn configured_library() -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
-pub fn cache_path() -> Result<PathBuf> {
-    let root = env::home_dir()
-        .context("无法定位用户缓存目录")?
-        .join("Library/Caches/GiliGili/libmpv");
+pub fn cached_library() -> Result<PathBuf> {
+    let home = env::home_dir().context("无法定位用户缓存目录")?;
+    let root = match env::consts::OS {
+        "macos" => home.join("Library/Caches"),
+        "windows" => env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or(home),
+        _ => env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".cache")),
+    };
     let mut digest = Sha256::new();
     digest.update(include_bytes!("mpv.rs"));
-    digest.update(fs::read(PATCH)?);
-    let key = format!("{}-{:x}", env::consts::ARCH, digest.finalize());
-    Ok(root.join(key).join(LIBRARY))
-}
-
-pub fn ensure_cached(library: &Path) -> Result<()> {
-    let directory = library.parent().context("无效的 libmpv 缓存路径")?;
-    fs::create_dir_all(directory)?;
+    digest.update(fs::read(BUILD)?);
+    if cfg!(target_os = "macos") {
+        digest.update(fs::read(PATCH)?);
+    }
+    let key = format!("{}-{}-{:x}", env::consts::OS, env::consts::ARCH, digest.finalize());
+    let parent = root.join("GiliGili/libmpv");
+    let directory = parent.join(key);
+    let library = directory.join(LIBRARY);
+    fs::create_dir_all(parent)?;
     let lock = fs::File::options()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join("build.lock"))?;
+        .open(directory.with_extension("lock"))?;
     lock.lock()?;
-    if library.is_file() && verify_mpv(library).is_ok() {
-        return Ok(());
+    if verify_output(&library).is_err() {
+        compile(&directory)?;
     }
-    let staging = tempfile::tempdir_in(directory)?;
-    let built = build_mpv(staging.path())?;
-    fs::rename(built, library)?;
-    Ok(())
+    Ok(library)
 }

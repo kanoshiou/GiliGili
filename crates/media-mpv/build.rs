@@ -28,6 +28,7 @@ fn main() {
 fn prepare_mpv() {
     use std::env;
 
+    println!("cargo:rerun-if-changed={}", mpv::BUILD);
     println!("cargo:rerun-if-changed={}", mpv::PATCH);
     for name in [
         "GILIGILI_PATCHED_LIBMPV",
@@ -62,8 +63,7 @@ fn development_library() -> anyhow::Result<std::path::PathBuf> {
         Ok(None) => {}
         Err(error) => println!("cargo:warning=指定的 libmpv 不可用（{error}），尝试共享缓存"),
     }
-    let path = mpv::cache_path()?;
+    let path = mpv::cached_library()?;
     println!("cargo:rerun-if-changed={}", path.display());
-    mpv::ensure_cached(&path)?;
     Ok(path)
 }

@@ -440,6 +440,7 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
             init.set_option("vid", "no")?;
         } else {
             init.set_property("vo", "libmpv")?;
+            init.set_option("hwdec-codecs", "all")?;
         }
         init.set_property("force-window", "no")?;
         init.set_property("osd-level", 0_i64)?;

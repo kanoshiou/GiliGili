@@ -17,7 +17,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -48,11 +48,11 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl desktop-file-utils file git jq ninja-build pkg-config python3-pip zstd \
+            build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
-            libasound2-dev libass-dev libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libdrm-dev \
-            libegl-dev libgl-dev libpipewire-0.3-dev libpulse-dev librubberband-dev libswresample-dev libswscale-dev libva-dev libvulkan-dev
+            libasound2-dev libass-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
+            libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
           curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -60,13 +60,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build Linux libmpv
-        if: runner.os == 'Linux'
-        run: bash scripts/linux/build-libmpv
-
       - name: Install macOS build tools
         if: runner.os == 'macOS'
-        run: brew install mpv dylibbundler uv
+        run: brew install vulkan-headers vulkan-loader gnutls libass little-cms2 zimg pkgconf dylibbundler uv
 
       - name: Install MinGW and Vulkan loader
         if: runner.os == 'Windows'
@@ -75,28 +71,25 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-vulkan-headers mingw-w64-x86_64-ninja
+          install: >-
+            make diffutils tar xz curl
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-vulkan-headers
+            mingw-w64-x86_64-ninja mingw-w64-x86_64-nasm mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-python-pip mingw-w64-x86_64-python-jinja
+            mingw-w64-x86_64-libass mingw-w64-x86_64-lcms2 mingw-w64-x86_64-zimg
+            mingw-w64-x86_64-libiconv mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-shaderc mingw-w64-x86_64-spirv-cross
 
-      - name: Install Windows libmpv
+      - name: Configure MinGW
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
-          MPV_URL: https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-01-6a98198312/mpv-dev-lgpl-x86_64-20261201-git-6a98198312.7z
-          MPV_SHA256: 959c8eb3335488a296f905defac267e5257b9eb34d1fd64b07019701cdd9df6b
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
           $mingwBin = Join-Path $env:MSYS2_LOCATION 'mingw64/bin'
-          $mpvDir = Join-Path $env:RUNNER_TEMP 'mpv'
-          $archive = Join-Path $env:RUNNER_TEMP 'mpv.7z'
-          curl.exe --fail --location --retry 3 --output $archive $env:MPV_URL
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $env:MPV_SHA256) {
-            throw 'Unexpected libmpv archive checksum'
-          }
-          7z.exe x $archive "-o$mpvDir" -y
           $mingwBin >> $env:GITHUB_PATH
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
-          "MPV_DIR=$mpvDir" >> $env:GITHUB_ENV
+          "MSYS2_LOCATION=$env:MSYS2_LOCATION" >> $env:GITHUB_ENV
 
       - name: Install Rust toolchain
         shell: bash
@@ -114,6 +107,37 @@ jobs:
           key: ${{ matrix.container || matrix.runner }}-${{ matrix.target }}-${{ env.RELEASE_PROFILE }}
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - name: Identify system playback dependencies
+        id: playback-deps
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) packages=(libass gnutls libva vdpau alsa libpulse) ;;
+            macOS) packages=(libass gnutls libcurl) ;;
+            Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
+          esac
+          versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+
+      - name: Cache playback libraries
+        id: playback-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/mpv/build
+          key: libmpv-${{ matrix.container || matrix.runner }}-${{ matrix.target }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs', 'tools/xtask/src/main.rs', '.github/workflows/release.yml') }}
+
+      - name: Build playback libraries
+        if: steps.playback-cache.outputs.cache-hit != 'true'
+        run: cargo run --locked -p xtask -- build-libmpv "${{ runner.temp }}/mpv"
+
+      - name: Select playback libraries
+        shell: bash
+        run: |
+          echo "MPV_DIR=$RUNNER_TEMP/mpv/build" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "GILIGILI_PATCHED_LIBMPV=$RUNNER_TEMP/mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
+          fi
 
       - name: Build signed interpolation component
         id: interpolation

@@ -1,0 +1,149 @@
+set -euo pipefail
+
+scripts=$(cd "$(dirname "$0")" && pwd)
+mkdir build work
+cd work
+prefix=$PWD/deps
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN || nproc)}
+revision=b0841e8c4d156b8403dc1876c4cbd9011eb583f3
+export SOURCE_DATE_EPOCH=1793835221
+meson_version=1.11.0
+glad_version=2.0.8
+placebo=(-Dopengl=enabled -Ddovi=enabled -Dlcms=enabled)
+cxx=stdc++
+link_flags="-Wl,--exclude-libs,ALL -Wl,--gc-sections"
+
+fetch() {
+    local name=$1 url=$2 checksum=$3
+    curl --fail --location --retry 3 --silent --show-error "$url" -o "$name.tar"
+    if [[ $OSTYPE == darwin* ]]; then
+        printf '%s  %s.tar\n' "$checksum" "$name" | shasum -a 256 -c -
+    else
+        printf '%s  %s.tar\n' "$checksum" "$name" | sha256sum -c -
+    fi
+    mkdir "$name"
+    tar -xf "$name.tar" --strip-components=1 -C "$name"
+}
+
+case $(uname -s) in
+    Darwin)
+        cxx=c++
+        link_flags="-Wl,-dead_strip -Wl,-exported_symbol,_mpv_*"
+        meson=(uvx --from "meson==$meson_version" --with ninja==1.13.0 --with "glad2==$glad_version" meson)
+        ffmpeg=(--enable-gnutls --enable-videotoolbox)
+        mpv=(-Dgpl=false -Dlibcurl=enabled -Dcocoa=enabled -Dswift-build=enabled -Dcoreaudio=enabled -Dgl-cocoa=enabled -Dvideotoolbox-gl=enabled)
+        library=lib/libmpv.2.dylib
+        ;;
+    Linux)
+        ffmpeg=(--enable-gnutls --enable-vaapi --enable-vdpau --enable-filter=scale_vaapi)
+        mpv=(-Dgpl=true -Ddrm=enabled -Dx11=enabled -Dgl-x11=enabled -Degl=enabled
+            -Dvdpau=enabled -Dvaapi=enabled
+            -Dvaapi-drm=enabled -Dvaapi-x11=enabled -Dalsa=enabled -Dpulse=enabled -Dpipewire=enabled)
+        library=lib/libmpv.so.2
+        ;;
+    MINGW*)
+        prefix=$(pwd -W)/deps
+        ffmpeg=(--enable-schannel --enable-d3d11va --enable-dxva2)
+        placebo+=(-Dd3d11=enabled -Dshaderc=enabled)
+        mpv=(-Dgpl=false -Dwin32-threads=enabled -Dwasapi=enabled -Dshaderc=enabled -Dspirv-cross=enabled
+            -Dd3d11=enabled -Dd3d-hwaccel=enabled -Dd3d9-hwaccel=enabled -Dgl-win32=enabled)
+        library=bin/libmpv-2.dll
+        ;;
+    *) exit 1 ;;
+esac
+
+if [[ $OSTYPE != darwin* ]]; then
+    python3 -m pip install --target "$PWD/python" --no-deps "meson==$meson_version" "glad2==$glad_version"
+    export PYTHONPATH="$PWD/python"
+    meson=(python3 -m mesonbuild.mesonmain)
+    fetch nv-codec-headers https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n12.2.72.0 dbeaec433d93b850714760282f1d0992b1254fc3b5a6cb7d76fc1340a1e47563
+    make -C nv-codec-headers install PREFIX="$prefix"
+    ffmpeg+=(--enable-ffnvcodec --enable-nvdec)
+    mpv+=(-Dcuda-hwaccel=enabled -Dcuda-interop=enabled)
+fi
+export PKG_CONFIG_PATH="$PWD/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+if [[ -n ${GILIGILI_MPV_SOURCE:-} ]]; then
+    git init -q mpv
+    git -C mpv fetch --depth 1 "$GILIGILI_MPV_SOURCE" "$revision"
+    git -C mpv checkout -q --detach "$revision"
+else
+    fetch mpv "https://codeload.github.com/mpv-player/mpv/tar.gz/$revision" a4a79fa6ca728762ac407734b0f93dbcbba250c3bb3bf97b77a342042be802e4
+fi
+if [[ $OSTYPE == darwin* ]]; then
+    git -C mpv apply "$scripts/macos/libmpv-videotoolbox.patch"
+fi
+
+build() {
+    local name=$1
+    shift
+    "${meson[@]}" setup "$name-build" "$name" --prefix="$prefix" --libdir=lib --buildtype=release \
+        --wrap-mode=nodownload -Ddebug=false -Dauto_features=disabled -Dstrip=true "$@"
+    "${meson[@]}" install -C "$name-build"
+}
+
+fetch dav1d https://codeload.github.com/videolan/dav1d/tar.gz/refs/tags/1.5.3 cbe212b02faf8c6eed5b6d55ef8a6e363aaab83f15112e960701a9c3df813686
+build dav1d --default-library=static -Denable_tools=false -Denable_tests=false
+
+fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+(
+    cd ffmpeg
+    ./configure --prefix="$prefix" --disable-autodetect --disable-everything --disable-programs \
+        --disable-doc --disable-debug --disable-avdevice --enable-static --enable-pic \
+        --enable-network --enable-zlib --enable-iconv --enable-libdav1d \
+        --enable-protocol=file,pipe,data,http,https,httpproxy,tcp,udp,tls,crypto,rtmp,rtmps \
+        --enable-demuxer=mov,matroska,avi,asf,mpegps,mpegts,mpegvideo,flv,live_flv,hls,rm,ogg,yuv4mpegpipe \
+        --enable-demuxer=h264,hevc,vvc,av1,obu,ivf,mjpeg,dv,mxf,gif,apng,vc1,h263,m4v,cavsvideo \
+        --enable-demuxer=aac,ac3,eac3,dts,dtshd,truehd,mp3,flac,wav,aiff,ape,wv,tta,amr,mlp,w64,caf,au,mpc,mpc8,dsf,iff,loas,tak,spdif \
+        --enable-demuxer=ass,srt,webvtt,microdvd,sami,vobsub,sup,dvbsub,lrc,scc,subviewer,subviewer1,mpl2,realtext,jacosub,image2,image2pipe \
+        --enable-decoder=rawvideo,h264,hevc,vvc,av1,libdav1d,vp3,vp4,vp5,vp6,vp6a,vp6f,vp7,vp8,vp9,theora,dirac,flv,flashsv,flashsv2,cavs \
+        --enable-decoder=ffv1,ffvhuff,huffyuv,utvideo,lagarith,prores,dvvideo,dnxhd,cfhd,v210,v210x,qtrle,rpza,cinepak,indeo3,indeo4,indeo5 \
+        --enable-decoder=mpeg1video,mpeg2video,mpeg4,h261,h263,h263i,h263p,msmpeg4v1,msmpeg4v2,msmpeg4v3,wmv1,wmv2,wmv3,vc1 \
+        --enable-decoder=rv10,rv20,rv30,rv40,cook,sipr,ra_144,ra_288 \
+        --enable-decoder=aac,aac_latm,mp1,mp2,mp3,mp1float,mp2float,mp3float,mp3on4float,flac,opus,vorbis,ac3,eac3,alac,dca,truehd,mlp \
+        --enable-decoder=ape,wavpack,tta,tak,mpc7,mpc8,dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,dst,amrnb,amrwb,qcelp \
+        --enable-decoder=wmav1,wmav2,wmapro,wmalossless,wmavoice,adpcm_ima_wav,adpcm_ima_qt,adpcm_ms,adpcm_swf \
+        "--enable-decoder=pcm_s*,pcm_u*,pcm_f*,pcm_alaw,pcm_mulaw,pcm_dvd,pcm_bluray,pcm_lxf,pcm_vidc" \
+        --enable-decoder=ass,ssa,subrip,webvtt,text,movtext,microdvd,sami,dvdsub,dvbsub,pgssub,xsub,ccaption,subviewer,subviewer1,mpl2,realtext,jacosub \
+        --enable-decoder=mjpeg,mjpegb,png,apng,webp,bmp,gif,tiff,jpeg2000 \
+        --enable-parsers --enable-hwaccels \
+        --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,vvc_mp4toannexb,av1_frame_merge,vp9_superframe_split \
+        --enable-filter=aresample,aformat,anull,atempo,volume,pan,amix,atrim,asetpts,asetrate,alimiter,loudnorm,equalizer \
+        --enable-filter=scale,format,null,crop,transpose,hflip,vflip,yadif,bwdif,fps,setpts,trim,colorspace,tonemap,hwdownload,hwupload \
+        --enable-encoder=png,mjpeg --enable-muxer=image2 "${ffmpeg[@]}"
+    make -j"$jobs" install
+)
+
+fetch libplacebo https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0 f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5
+build libplacebo --default-library=static -Ddemos=false "${placebo[@]}"
+sed -i.bak "/^Libs:/s/$/ -l$cxx/" deps/lib/pkgconfig/libplacebo.pc
+if [[ $OSTYPE == linux* ]]; then
+    fetch libdrm https://dri.freedesktop.org/libdrm/libdrm-2.4.120.tar.xz 3bf55363f76c7250946441ab51d3a6cc0ae518055c0ff017324ab76cdefb327a
+    build libdrm --default-library=static -Dtests=false
+    fetch libdisplay-info https://deb.debian.org/debian/pool/main/libd/libdisplay-info/libdisplay-info_0.2.0.orig.tar.bz2 f6cf2ddbba3753ae38de5113d1fcb8fab977dfaf5fb07b38cd68d8482765e208
+    build libdisplay-info --default-library=static
+    fetch pipewire https://codeload.github.com/PipeWire/pipewire/tar.gz/refs/tags/0.3.65 bb76f938136d0ce8c35bffa99e002dc2dbaeab5e14c6c34154e7f750013d1d6b
+    "${meson[@]}" setup pipewire-build pipewire --prefix=/usr --buildtype=release -Ddebug=false \
+        -Dauto_features=disabled -Ddbus=disabled -Dexamples=disabled -Dtests=disabled '-Dsession-managers=[]'
+    "${meson[@]}" compile -C pipewire-build pipewire-0.3
+    cp -L pipewire-build/src/pipewire/libpipewire-0.3.so.0 ../build/
+    strip --strip-unneeded ../build/libpipewire-0.3.so.0
+    export PKG_CONFIG_PATH="$PWD/pipewire-build/meson-uninstalled:$PKG_CONFIG_PATH"
+fi
+export LDFLAGS="${LDFLAGS:-} $link_flags"
+build mpv -Dlua=disabled -Dlibmpv=true -Dcplayer=false -Db_lundef=true -Dbuild-date=false -Diconv=enabled \
+    -Dvector=enabled -Dlcms2=enabled -Dzimg=enabled -Dzlib=enabled -Dgl=enabled -Dplain-gl=enabled "${mpv[@]}"
+cp -L "deps/$library" ../build/
+if [[ $OSTYPE == linux* ]]; then
+    patchelf --set-rpath "\$ORIGIN" ../build/libmpv.so.2
+elif [[ $library == bin/* ]]; then
+    copy_dependencies() {
+        local dll
+        while read -r dll; do
+            if [[ -f /mingw64/bin/$dll && ! -f ../build/$dll ]]; then
+                cp "/mingw64/bin/$dll" ../build/
+                copy_dependencies "../build/$dll"
+            fi
+        done < <(objdump -p "$1" | awk '/DLL Name:/ {sub(/\r$/, ""); print $3}')
+    }
+    copy_dependencies "../build/${library##*/}"
+fi

@@ -6,16 +6,16 @@ mod mpv;
 mod process;
 mod store;
 
-use std::{env, path::Path};
+use std::{env, fs, path::Path};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
         [operation, rest @ ..] if operation == "aur" => aur::run(rest),
         [operation, rest @ ..] if operation == "bundle" => bundle::run(rest),
-        [operation, dir] if operation == "build-libmpv" => mpv::build_mpv(Path::new(dir)).map(drop),
+        [operation, dir] if operation == "build-libmpv" => build_mpv(Path::new(dir)),
         [operation, binary, source, target] if operation == "pack-rife" => {
             interpolation::pack(Path::new(binary), Path::new(source), Path::new(target))
         }
@@ -32,4 +32,18 @@ fn main() -> Result<()> {
             "Usage: xtask stage <repository> <branch> <commit> <destination> | xtask store | xtask aur ... | xtask bundle ... | xtask build-libmpv <directory>"
         ),
     }
+}
+
+fn build_mpv(directory: &Path) -> Result<()> {
+    fs::create_dir_all(directory)?;
+    let build = directory.join("build");
+    ensure!(!build.try_exists()?, "Use a fresh libmpv build directory");
+    let library = mpv::cached_library()?;
+    let staging = tempfile::tempdir_in(directory)?;
+    for entry in fs::read_dir(library.parent().context("Missing cache directory")?)? {
+        let entry = entry?;
+        fs::copy(entry.path(), staging.path().join(entry.file_name()))?;
+    }
+    fs::rename(staging.path(), build)?;
+    Ok(())
 }

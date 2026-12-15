@@ -333,3 +333,12 @@ index a4fb7e6..6624c4b 100644
      mpctx->next_frames[mpctx->num_next_frames++] = frame;
      if (mpctx->num_next_frames == 1)
          handle_new_frame(mpctx);
+diff --git a/video/out/mac/view.swift b/video/out/mac/view.swift
+--- a/video/out/mac/view.swift
++++ b/video/out/mac/view.swift
+@@ -31,4 +31,4 @@
+     override var isOpaque: Bool {
+-        if let metalLayer = layer as? MetalLayer {
++        if let metalLayer = layer as? CAMetalLayer {
+             return !metalLayer.isOpaque
+         }

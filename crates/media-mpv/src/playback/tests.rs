@@ -255,6 +255,27 @@ fn solid_video(luma: u8) -> tempfile::NamedTempFile {
 }
 
 #[test]
+fn local_video_formats_decode_both_picture_and_audio() {
+    let backend = MpvBackend::default();
+    for (suffix, data) in [
+        (".avi", include_bytes!("tests/mpeg4.avi").as_slice()),
+        (".mpg", include_bytes!("tests/mpeg2.mpg").as_slice()),
+        (".wmv", include_bytes!("tests/wmv2.wmv").as_slice()),
+        (".mkv", include_bytes!("tests/dts.mkv").as_slice()),
+        (".mov", include_bytes!("tests/qtrle.mov").as_slice()),
+    ] {
+        let mut file = tempfile::Builder::new().suffix(suffix).tempfile().unwrap();
+        file.write_all(data).unwrap();
+        let (player, mut updates) = start(&backend, file.path(), true);
+        let update = next_matching(&mut updates, |update| update.frame.is_some());
+        let info = update.status.unwrap().info.unwrap();
+        assert!(info.audio.is_some(), "missing audio for {suffix}");
+        drop(player);
+        backend.wait_for_stopped_players();
+    }
+}
+
+#[test]
 fn split_audio_recovery_keeps_the_first_frame_paused_until_audio_is_selected() {
     let backend = MpvBackend::default();
     let video = video();

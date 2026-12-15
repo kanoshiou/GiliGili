@@ -55,8 +55,10 @@ fn playback_libraries(mpv: &Path) -> Result<Vec<PathBuf>> {
 }
 
 pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
-    let libdir = read(Command::new("pkg-config").args(["--variable=libdir", "mpv"]))?;
-    let library = Path::new(libdir.trim()).join("libmpv.so.2");
+    let library = match std::env::var_os("MPV_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("libmpv.so.2"),
+        None => crate::mpv::cached_library()?,
+    };
     ensure!(library.is_file(), "Missing {}", library.display());
     let libraries = playback_libraries(&library)?;
     let temp = tempfile::tempdir()?;

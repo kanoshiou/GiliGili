@@ -87,9 +87,17 @@ pub(super) fn bundle(bundle: Bundle<'_>, mpv: &Path, mingw: &Path, msix: Option<
     let stage = tempfile::tempdir()?;
     let payload = stage.path();
     fs::copy(bundle.binary, payload.join("giligili.exe"))?;
-    for (dir, file) in [(mpv, "libmpv-2.dll"), (mingw, "vulkan-1.dll")] {
-        fs::copy(dir.join(file), payload.join(file)).with_context(|| format!("copy {file}"))?;
+    for entry in fs::read_dir(mpv)? {
+        let entry = entry?;
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+        {
+            fs::copy(entry.path(), payload.join(entry.file_name()))?;
+        }
     }
+    fs::copy(mingw.join("vulkan-1.dll"), payload.join("vulkan-1.dll"))?;
     unsafe { libmpv2_sys::verify(&payload.join("libmpv-2.dll")) }
         .context("Cannot load packaged libmpv-2.dll with vulkan-1.dll")?;
     execute(

@@ -44,11 +44,7 @@ fn strip_command(path: &Path, bundled: &Path) -> Option<Command> {
 fn frameworks(contents: &Path, binary: &Path) -> Result<()> {
     let source = match mpv::configured_library()? {
         Some(path) => path,
-        None => {
-            let path = mpv::cache_path()?;
-            mpv::ensure_cached(&path)?;
-            path
-        }
+        None => mpv::cached_library()?,
     };
     let dir = contents.join("Frameworks");
     fs::create_dir(&dir)?;
