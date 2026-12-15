@@ -76,12 +76,30 @@ impl Interop {
                 display: display.handle,
                 gl,
                 import_feedback: Arc::default(),
-                create_image: std::mem::transmute(procedure(display.api, "eglCreateImageKHR")?),
-                destroy_image: std::mem::transmute(procedure(display.api, "eglDestroyImageKHR")?),
-                bind_image: std::mem::transmute(procedure(display.api, "glEGLImageTargetTexture2DOES")?),
-                create_sync: std::mem::transmute(procedure(display.api, "eglCreateSyncKHR")?),
-                destroy_sync: std::mem::transmute(procedure(display.api, "eglDestroySyncKHR")?),
-                dup_fence: std::mem::transmute(procedure(display.api, "eglDupNativeFenceFDANDROID")?),
+                create_image: std::mem::transmute::<extern "system" fn(), CreateImage>(procedure(
+                    display.api,
+                    "eglCreateImageKHR",
+                )?),
+                destroy_image: std::mem::transmute::<extern "system" fn(), DestroyImage>(procedure(
+                    display.api,
+                    "eglDestroyImageKHR",
+                )?),
+                bind_image: std::mem::transmute::<extern "system" fn(), BindImage>(procedure(
+                    display.api,
+                    "glEGLImageTargetTexture2DOES",
+                )?),
+                create_sync: std::mem::transmute::<extern "system" fn(), CreateSync>(procedure(
+                    display.api,
+                    "eglCreateSyncKHR",
+                )?),
+                destroy_sync: std::mem::transmute::<extern "system" fn(), DestroySync>(procedure(
+                    display.api,
+                    "eglDestroySyncKHR",
+                )?),
+                dup_fence: std::mem::transmute::<extern "system" fn(), DupFence>(procedure(
+                    display.api,
+                    "eglDupNativeFenceFDANDROID",
+                )?),
             }
         })
     }
@@ -253,7 +271,7 @@ impl Slot {
             .readback(CAPTURE_TIMEOUT, || read_pixels(&slot.interop.gl, slot.fbo, size))
             .ok_or("等待共享视频帧超时")??;
         if frame.range == VideoRange::Pq {
-            for pixel in pixels.chunks_exact_mut(4) {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 let rgb = [pixel[2], pixel[1], pixel[0]].map(|n| f32::from(n) / 255.);
                 pixel.copy_from_slice(&video_frame::pq_to_bgra(rgb));
             }

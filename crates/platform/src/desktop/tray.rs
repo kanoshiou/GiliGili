@@ -396,7 +396,7 @@ mod linux {
 
     fn make_icon(size: u32) -> io::Result<Icon> {
         let mut data = icon_rgba(size)?;
-        for pixel in data.chunks_exact_mut(4) {
+        for pixel in data.as_chunks_mut::<4>().0 {
             pixel.rotate_right(1);
         }
         Ok(Icon { width: size as i32, height: size as i32, data })

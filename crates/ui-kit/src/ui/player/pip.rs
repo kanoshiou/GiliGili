@@ -752,10 +752,13 @@ impl<T: PipSource> MiniPlayer<T> {
 
     fn accepts_input(&self) -> bool {
         #[cfg(any(target_os = "linux", windows))]
-        if matches!(self.fade, PipFade::WaitingForParent(_) | PipFade::Returning { .. }) {
-            return false;
+        {
+            !matches!(self.fade, PipFade::WaitingForParent(_) | PipFade::Returning { .. })
         }
-        true
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            true
+        }
     }
 
     #[cfg(any(target_os = "linux", windows))]

@@ -356,7 +356,7 @@ fn read_pixels(
         context.Unmap(staging, 0);
     }
     if pq {
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             let value = u32::from_le_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]);
             let rgb = [0, 10, 20].map(|shift| ((value >> shift) & 1023_u32) as f32 / 1023.);
             pixel.copy_from_slice(&video_frame::pq_to_bgra(rgb));

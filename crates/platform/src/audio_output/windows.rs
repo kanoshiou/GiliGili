@@ -133,7 +133,7 @@ fn jack(device: &IMMDevice) -> Option<bool> {
 
 fn part_interface<T: Interface>(part: &IPart) -> Option<T> {
     let mut raw = ptr::null_mut();
-    unsafe { part.Activate(CLSCTX_ALL.0 as u32, &T::IID, Some(&mut raw)) }.ok()?;
+    unsafe { part.Activate(CLSCTX_ALL.0, &T::IID, Some(&mut raw)) }.ok()?;
     (!raw.is_null()).then(|| unsafe { T::from_raw(raw) })
 }
 

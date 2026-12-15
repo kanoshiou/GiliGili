@@ -369,13 +369,11 @@ fn x11_work_area(
 
     let read = |name: &[u8], offset: u32, len: u32| {
         let atom = connection.intern_atom(true, name).ok()?.reply().ok()?.atom;
-        Some(
-            connection
-                .get_property(false, root, atom, AtomEnum::CARDINAL, offset, len)
-                .ok()?
-                .reply()
-                .ok()?,
-        )
+        connection
+            .get_property(false, root, atom, AtomEnum::CARDINAL, offset, len)
+            .ok()?
+            .reply()
+            .ok()
     };
     let desktop = read(b"_NET_CURRENT_DESKTOP", 0, 1)
         .and_then(|reply| reply.value32()?.next())
