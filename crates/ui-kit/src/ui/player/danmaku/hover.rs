@@ -355,6 +355,108 @@ pub(super) fn controls(state: Rc<RefCell<State>>, actions: HoverActions) -> impl
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn scaled_hover_freezes_motion_keeps_the_menu_reachable_and_jumps_once() {
+        use super::super::*;
+        use gpui::{AppContext, Render, ViewElement, Modifiers};
+        use std::cell::Cell;
+
+        struct Player {
+            overlay: Entity<Overlay>,
+            cues: Arc<Vec<Cue>>,
+            jumps: Rc<Cell<usize>>,
+        }
+        impl Render for Player {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let jumps = self.jumps.clone();
+                div()
+                    .size_full()
+                    .font_family("PingFang SC")
+                    .child(ViewElement::new(VideoOverlay {
+                        overlay: self.overlay.clone(),
+                        cues: self.cues.clone(),
+                        style: Style {
+                            outline: 1.5,
+                            font_size: 21.,
+                            font_weight: 600,
+                            ..tests::layout().style
+                        },
+                        timeline: Timeline::Video {
+                            picture: size(px(500.), px(200.)),
+                            seek_revision: 0,
+                            mask: None,
+                            interaction: Some(VideoInteraction {
+                                duration: 120.,
+                                actions: Rc::new(|_, _| {
+                                    Some(div().w(px(200.)).h(px(30.)).into_any_element())
+                                }),
+                                jump: Rc::new(move |id, seconds, _, _| {
+                                    assert_eq!((id, seconds), (NonZeroU64::MIN, 12));
+                                    jumps.set(jumps.get() + 1);
+                                }),
+                            }),
+                        },
+                    }))
+            }
+        }
+        for scale in [1., 2.] {
+            let mut app = tests::apple_app();
+            let jumps = Rc::new(Cell::new(0));
+            let (player, cx) = app.add_window_view(|_, cx| Player {
+                jumps: jumps.clone(),
+                overlay: cx.new(|_| {
+                    let overlay = Overlay::default();
+                    overlay.state.borrow_mut().clock.observe(3., false, 1., Instant::now());
+                    overlay
+                }),
+                cues: Arc::new(vec![Cue {
+                    occurrences: smallvec::smallvec![Occurrence {
+                        id: NonZeroU64::MIN,
+                        delay: Duration::ZERO
+                    }],
+                    position: 0.,
+                    mode: Mode::Scroll,
+                    font_size: None,
+                    color: 0xffffff,
+                    colorful: true,
+                    parts: smallvec::smallvec![Part::Text("跳转 00:12".into())],
+                    advanced: None,
+                    own: false,
+                }]),
+            });
+            cx.update(|w, _| w.activate_window());
+            cx.simulate_scale_factor_change(scale);
+            cx.simulate_resize(size(px(480.), px(200.)));
+            cx.run_until_parked();
+            let state = cx.update(|_, cx| player.read(cx).overlay.read(cx).state.clone());
+            let bounds = state.borrow().interaction.drawn[0].bounds;
+            let center = bounds.center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.run_until_parked();
+            let hover = state.borrow().interaction.hover.unwrap();
+            assert_eq!(hover.target, Some(12));
+            assert_eq!(hover.id, NonZeroU64::MIN);
+            state.borrow_mut().clock.observe(4., false, 1., Instant::now());
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert_eq!(state.borrow().interaction.drawn[0].bounds, bounds);
+            assert_eq!(state.borrow().layout.as_ref().unwrap().position, 4.);
+            cx.simulate_click(center, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(jumps.get(), 1);
+            let anchor = state.borrow().interaction.menu.as_ref().unwrap().bounds.center();
+            cx.simulate_mouse_move(anchor, None, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(state.borrow().interaction.hover.unwrap().id, NonZeroU64::MIN);
+            cx.simulate_click(anchor, Modifiers::default());
+            cx.simulate_mouse_move(point(px(3.), px(170.)), None, Modifiers::default());
+            cx.run_until_parked();
+            assert!(state.borrow().interaction.hover.is_none());
+            assert_eq!(jumps.get(), 1);
+        }
+    }
+
     #[test]
     fn only_a_single_click_on_the_same_danmaku_jumps() {
         let target = Target { id: NonZeroU64::MIN, seconds: 155 };

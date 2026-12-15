@@ -575,6 +575,7 @@ mod tests {
             }))
             .unwrap()
         };
+        assert_eq!(Buffer::VOD, Buffer { mib: 16, seconds: 12 });
         let mut prefs = load(64, 30);
         assert_eq!(prefs.vod_buffer, Buffer::VOD);
         assert_eq!(load(64, 60).vod_buffer, Buffer { mib: 64, seconds: 60 });
@@ -582,8 +583,17 @@ mod tests {
         for buffer in [Buffer::VOD, Buffer { mib: 64, seconds: 30 }] {
             prefs.vod_buffer = buffer;
             let saved = serde_json::to_value(&prefs).unwrap();
-            assert_eq!(serde_json::from_value::<MediaPrefs>(saved).unwrap().vod_buffer, buffer);
+            assert_eq!(saved.get("vod_buffer").is_some(), buffer != Buffer::VOD);
+            prefs = serde_json::from_value(saved).unwrap();
+            assert_eq!(prefs.output(false, Default::default()).buffer, buffer);
+            assert_eq!(prefs.output(true, Default::default()).buffer, Buffer::LIVE);
         }
+        assert!(prefs.has_custom_buffers());
+        prefs.live_buffer = Buffer::VOD;
+        prefs.reset_buffers();
+        assert!(!prefs.has_custom_buffers());
+        assert_eq!(prefs.output(false, Default::default()).buffer, Buffer::VOD);
+        assert_eq!(prefs.output(true, Default::default()).buffer, Buffer::LIVE);
     }
 
     #[test]

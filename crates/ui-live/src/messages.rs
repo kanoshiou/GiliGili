@@ -665,13 +665,50 @@ mod tests {
 
     #[test]
     fn clearing_chat_discards_in_flight_messages_from_both_views() {
-        let mut messages = Messages::default();
-        messages.push_chat(danmaku("old".into()), Instant::now(), true, None, false);
-        assert!(messages.cues.is_empty());
-        assert!(messages.rows.is_empty());
-        messages.push_chat(danmaku("new".into()), Instant::now(), true, None, true);
-        assert_eq!(messages.cues.len(), 1);
-        assert_eq!(messages.rows.len(), 1);
+        use gpui_kit::{AppContext, TestAppContext, TestDispatcher};
+        use crate::{LiveVisit, shutdown};
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        app.add_empty_window().update(|window, cx| {
+            cx.set_global(ui_core::incognito::Incognito::Off);
+            let timer = shutdown::init(window, cx);
+            let live = cx.new(|cx| {
+                LiveView::restore_with_snapshot(
+                    LiveVisit::Open(NonZeroU64::MIN),
+                    None,
+                    Default::default(),
+                    timer,
+                    window,
+                    cx,
+                )
+            });
+            live.update(cx, |view, cx| {
+                view.messages
+                    .push_chat(danmaku("visible".into()), Instant::now(), true, None, true);
+                assert_eq!(view.messages.cues.len(), 1);
+                view.clear_chat(cx);
+                let cutoff = view.messages.cleared_at.unwrap();
+                assert!(view.messages.rows.is_empty() && view.messages.cues.is_empty());
+                let event = |text: &str| Ok(LiveEvent::Danmaku(Box::new(danmaku(text.into()))));
+                view.apply_message_batch(
+                    vec![
+                        (cutoff - Duration::from_millis(1), event("delayed")),
+                        (cutoff, event("new")),
+                    ],
+                    cx,
+                );
+                assert_eq!(view.messages.rows.len(), 1);
+                assert_eq!(view.messages.rows[0].message.text, "new");
+                view.messages
+                    .push_chat(danmaku("discarded".into()), cutoff, true, None, false);
+                assert!(view.messages.cues.is_empty());
+                view.messages
+                    .push_chat(danmaku("overlay".into()), cutoff, true, None, true);
+                view.refresh_live_cues();
+                assert_eq!(view.messages.cues.len(), 1);
+                assert_eq!(view.messages.rows.len(), 2);
+            });
+        });
     }
 
     #[test]

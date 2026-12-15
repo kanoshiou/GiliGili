@@ -32,6 +32,15 @@ fn verify(path: &Path) -> Result<()> {
     )
 }
 
+fn strip_command(path: &Path, bundled: &Path) -> Option<Command> {
+    if path == bundled {
+        return None;
+    }
+    let mut command = Command::new("strip");
+    command.arg("-x").arg(path);
+    Some(command)
+}
+
 fn frameworks(contents: &Path, binary: &Path) -> Result<()> {
     let source = match mpv::configured_library()? {
         Some(path) => path,
@@ -87,8 +96,8 @@ fn frameworks(contents: &Path, binary: &Path) -> Result<()> {
                         .arg(&path),
                 )?;
             }
-            if path != bundled {
-                execute(Command::new("strip").arg("-x").arg(&path))?;
+            if let Some(mut command) = strip_command(&path, &bundled) {
+                execute(&mut command)?;
             }
             sign(&path)?;
         }
@@ -181,12 +190,7 @@ font-family="PingFang SC, sans-serif" font-size="16" fill="#494d56">将 GiliGili
     let config = staging.join("installer.json");
     fs::write(
         &config,
-        serde_json::to_vec(&serde_json::json!({
-            "title":"GiliGili", "format":"ULMO", "filesystem":"APFS",
-            "window":{"position":{"x":200,"y":160},"size":{"width":width,"height":280}},
-            "icon-size":88,"text-size":13,"background":staging.join("installer.png"),
-            "contents":[{"path":app,"x":center-115,"y":y},{"path":"/Applications","type":"link","x":center+115,"y":y}]
-        }))?,
+        serde_json::to_vec(&installer_config(staging, app, width, center, y))?,
     )?;
     execute(
         Command::new("uvx")
@@ -197,9 +201,70 @@ font-family="PingFang SC, sans-serif" font-size="16" fill="#494d56">将 GiliGili
     )
 }
 
+fn installer_config(staging: &Path, app: &Path, width: i32, center: i32, y: i32) -> serde_json::Value {
+    serde_json::json!({
+        "title":"GiliGili", "format":"ULMO", "filesystem":"APFS",
+        "window":{"position":{"x":200,"y":160},"size":{"width":width,"height":280}},
+        "icon-size":88,"text-size":13,"background":staging.join("installer.png"),
+        "contents":[{"path":app,"x":center-115,"y":y},{"path":"/Applications","type":"link","x":center+115,"y":y}]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distribution_preserves_custom_mpv_and_compresses_the_dmg() -> Result<()> {
+        let dir = Path::new("Frameworks");
+        let mpv = dir.join(LIBRARY);
+        assert!(strip_command(&mpv, &mpv).is_none());
+        let dependency = dir.join("libavcodec.dylib");
+        let strip =
+            strip_command(&dependency, &mpv).ok_or_else(|| anyhow::anyhow!("missing strip command"))?;
+        assert_eq!(strip.get_program(), "strip");
+        assert!(
+            strip
+                .get_args()
+                .eq([std::ffi::OsStr::new("-x"), dependency.as_os_str()])
+        );
+        let config = installer_config(Path::new("stage"), Path::new("GiliGili.app"), 500, 250, 88);
+        assert_eq!(config["format"], "ULMO");
+        Ok(())
+    }
+
+    #[test]
+    fn launch_environment_enables_space_efficient_malloc() -> Result<()> {
+        let doc = roxmltree::Document::parse_with_options(
+            include_str!("../../../../scripts/macos/Info.plist"),
+            roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() },
+        )?;
+        let root = doc.root_element();
+        ensure!(root.has_tag_name("plist") && root.attribute("version") == Some("1.0"));
+        let dict = root
+            .first_element_child()
+            .ok_or_else(|| anyhow::anyhow!("missing root dict"))?;
+        ensure!(dict.has_tag_name("dict") && dict.next_sibling_element().is_none());
+        for node in doc.descendants().filter(|node| node.has_tag_name("dict")) {
+            let mut children = node.children().filter(|node| node.is_element());
+            let mut keys = HashSet::new();
+            while let Some(key) = children.next() {
+                ensure!(key.has_tag_name("key") && keys.insert(key.text()));
+                ensure!(children.next().is_some_and(|value| !value.has_tag_name("key")));
+            }
+        }
+        let mut value = dict;
+        for name in ["LSEnvironment", "MallocSpaceEfficient"] {
+            ensure!(value.has_tag_name("dict"));
+            value = value
+                .children()
+                .find(|node| node.has_tag_name("key") && node.text() == Some(name))
+                .and_then(|node| node.next_sibling_element())
+                .ok_or_else(|| anyhow::anyhow!("missing {name}"))?;
+        }
+        ensure!(value.has_tag_name("string") && value.text() == Some("1"));
+        Ok(())
+    }
+
     #[test]
     fn only_duplicate_rpaths_are_removed() {
         let data = "cmd LC_RPATH\n path a b (offset 12)\ncmd LC_OTHER\n path a b (offset 12)\ncmd LC_RPATH\n path a b (offset 12)";

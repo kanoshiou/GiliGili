@@ -1,3 +1,5 @@
+pub(super) mod network;
+
 use std::{
     future::Future,
     pin::pin,
@@ -16,11 +18,14 @@ fn ffmpeg_network_is_limited_to_direct_vod() {
     assert!(!use_ffmpeg_network(true, true, |_| false));
     assert!(!use_ffmpeg_network(false, false, |_| false));
     for key in [
-        "https_proxy",
+        "http_proxy",
         "HTTP_PROXY",
+        "https_proxy",
+        "HTTPS_PROXY",
         "ALL_PROXY",
         "all_proxy",
         "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
         "CURL_CA_BUNDLE",
     ] {
         assert!(!use_ffmpeg_network(true, false, |name| name == key));

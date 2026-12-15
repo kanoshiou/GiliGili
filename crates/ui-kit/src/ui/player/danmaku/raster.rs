@@ -372,6 +372,9 @@ impl Line {
 }
 
 #[cfg(test)]
+mod regression;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::{App, Context, IntoElement, Render, Styled, TestAppContext, TestDispatcher, canvas};
@@ -462,42 +465,6 @@ mod tests {
                 assert!(pixels.iter().any(|p| p[3] > 100 && p[0] > 245 && p[2] > 245));
             }
         }
-    }
-
-    #[test]
-    fn visible_lines_keep_the_same_pixels_and_baseline_until_exit() {
-        use super::super::{Item, Mode, Motion, tests::layout};
-        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
-        app.add_empty_window().update(|window, cx| {
-            for scale in [1., 2.] {
-                for (color, vip) in [(0xffffff, false), (0x0a1130, false), (0, false), (0xffffff, true)]
-                {
-                    let mut layout = layout();
-                    layout.position = 0.;
-                    layout.scale = scale;
-                    let (face, mut text) = sample(color, vip);
-                    let motion = Motion::new(0., Mode::Scroll, &text, layout.size.width, layout.style);
-                    let end = motion.end;
-                    text.bitmap = Bitmap::Pending;
-                    layout.active.push(Item { id: None, motion, text });
-                    layout.raster = std::cell::OnceCell::from(Some(face));
-                    let mut pixels = None;
-                    for position in [0.01, 0.80, 0.82, 1.63, end - 0.7, end - 0.01] {
-                        layout.update(position, None, window, cx);
-                        let Bitmap::Visible(line) = &layout.active[0].text.bitmap else {
-                            panic!("unexpected native fallback at {position}");
-                        };
-                        let expected = pixels.get_or_insert_with(|| {
-                            (line.bounds, line.image.as_bytes(0).unwrap().to_vec())
-                        });
-                        assert_eq!(line.bounds, expected.0);
-                        assert_eq!(line.image.as_bytes(0).unwrap(), expected.1);
-                    }
-                    layout.update(end + 1., None, window, cx);
-                    assert!(layout.active.is_empty());
-                }
-            }
-        });
     }
 
     struct Scroll {

@@ -51,3 +51,26 @@ pub fn run(args: &[OsString]) -> Result<()> {
         _ => bail!("Unsupported bundle platform or arguments"),
     }
 }
+
+#[test]
+fn dist_optimizes_all_ui_packages_for_size() -> Result<()> {
+    let manifest = include_str!("../../../Cargo.toml").parse::<toml::Table>()?;
+    let profile = &manifest["profile"]["dist"];
+    assert_eq!(profile["opt-level"].as_str(), Some("z"));
+    assert_eq!(profile["strip"].as_str(), Some("symbols"));
+    let overrides = &profile["package"];
+    let dependencies = manifest["workspace"]["dependencies"]
+        .as_table()
+        .ok_or_else(|| anyhow::anyhow!("missing workspace dependencies"))?;
+    for name in dependencies
+        .keys()
+        .filter(|name| name.starts_with("ui-") || *name == "app-ui")
+    {
+        let level = overrides
+            .get(name)
+            .and_then(|package| package.get("opt-level"))
+            .and_then(toml::Value::as_str);
+        assert_eq!(level, Some("z"), "dist package {name}");
+    }
+    Ok(())
+}

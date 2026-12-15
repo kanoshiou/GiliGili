@@ -40,3 +40,6 @@ resvg = { workspace = true, features = ["text", "memmap-fonts"] }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_macos = { workspace = true, features = ["font-kit", "headless-renderer"] }

@@ -298,6 +298,65 @@ mod tests {
         });
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn fading_vip_uses_native_glyphs_after_async_raster_failure() {
+        use gpui::{Context, IntoElement, Render, Styled, canvas};
+        use std::{rc::Rc, cell::Cell};
+
+        struct Effect {
+            text: Rc<RefCell<Option<AdvancedText>>>,
+            painted: Rc<Cell<bool>>,
+        }
+        impl Render for Effect {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let text = self.text.clone();
+                let painted = self.painted.clone();
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        let mut state = text.borrow_mut();
+                        let origin = bounds.center();
+                        let text = state.get_or_insert_with(|| {
+                            let cue = super::super::tests::fading_vip();
+                            let motion = cue.advanced.as_ref().unwrap();
+                            let font = Font { family: "Helvetica".into(), ..Default::default() };
+                            let mut text = AdvancedText::new(&cue, motion, &font, window, cx);
+                            let AdvancedText::Vector(vector) = &mut text else {
+                                panic!("missing vector")
+                            };
+                            assert!(vector.fallback.parts[0].gradient_width.is_some());
+                            vector.artwork =
+                                Artwork::new("<svg".into(), vector.artwork.bounds, "Helvetica");
+                            assert!(vector.artwork.start(window, cx));
+                            assert_ne!(vector.artwork.bounds + origin, vector.fallback.bounds(origin));
+                            text
+                        });
+                        let AdvancedText::Vector(vector) = text else {
+                            unreachable!()
+                        };
+                        if vector.artwork.failed() {
+                            let expected = vector.fallback.bounds(origin);
+                            assert_eq!(text.bounds(origin), expected);
+                            let mut sprites = Vec::new();
+                            window.with_sprite_bounds(&mut sprites, |window| {
+                                text.paint(origin, 0.5, window, cx)
+                            });
+                            painted.set(sprites.iter().any(|sprite| sprite.intersects(&expected)));
+                        }
+                    },
+                )
+                .size_full()
+            }
+        }
+        let mut app = super::super::tests::apple_app();
+        let painted = Rc::new(Cell::new(false));
+        let (_, cx) =
+            app.add_window_view(|_, _| Effect { text: Default::default(), painted: painted.clone() });
+        cx.run_until_parked();
+        assert!(painted.get());
+    }
+
     #[test]
     fn rotated_and_mirrored_bounds_follow_the_text_origin() {
         let transform = TransformationMatrix::unit()

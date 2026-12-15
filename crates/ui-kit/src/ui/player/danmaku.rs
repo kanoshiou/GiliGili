@@ -589,7 +589,7 @@ impl Layout {
             for part in &mut item.text.parts {
                 if let Some(emote) = &mut part.emote {
                     let elapsed = Duration::from_secs_f64((position - item.motion.start).max(0.));
-                    self.animating_content |= emote.update(elapsed, window, cx);
+                    self.animating_content |= emote.update(elapsed, window, cx, emote::load);
                 }
             }
         }
@@ -1052,9 +1052,15 @@ impl TextPart {
 }
 
 impl Emote {
-    fn update(&mut self, elapsed: Duration, window: &mut Window, cx: &mut App) -> bool {
+    fn update(
+        &mut self,
+        elapsed: Duration,
+        window: &mut Window,
+        cx: &mut App,
+        load: impl FnOnce(&Arc<str>, &mut Window, &mut App) -> Option<Arc<RenderImage>>,
+    ) -> bool {
         if self.image.is_none() {
-            self.image = emote::load(&self.url, window, cx);
+            self.image = load(&self.url, window, cx);
         }
         self.frame = 0;
         let Some(image) = &self.image else { return false };
@@ -1335,6 +1341,44 @@ struct AdvancedEntry {
 mod tests {
     use super::*;
     use app_core::danmaku::{Coordinate, Layer, Trajectory};
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn apple_app() -> gpui::TestAppContext {
+        gpui::TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            Arc::new(gpui_platform_macos::AppleTextSystem::new()),
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn fading_vip() -> Cue {
+        let center = [Coordinate::Relative(0.5); 2];
+        Cue {
+            occurrences: Default::default(),
+            position: 0.,
+            mode: Mode::Advanced,
+            font_size: None,
+            color: 0xffffff,
+            colorful: true,
+            parts: Default::default(),
+            own: false,
+            advanced: Some(Arc::new(Advanced {
+                layer: Layer { segment: 1, order: 0 },
+                text: "VIP MWMW".into(),
+                family: None,
+                trajectory: Trajectory::Line { from: center, to: center },
+                alpha: (1., 0.),
+                duration: 6.,
+                travel: 0.,
+                delay: 0.,
+                ease_in: false,
+                outline: true,
+                rotation: 225.,
+                horizontal_scale: -0.8,
+            })),
+        }
+    }
 
     #[test]
     fn jumps_only_to_a_single_time_inside_the_video() {
@@ -1638,6 +1682,36 @@ mod tests {
         assert_eq!(layout.draw_cues(viewport, true).next().unwrap().placement.opacity, 0.125);
         layout.advance(23., None);
         assert!(layout.advanced.is_empty());
+    }
+
+    #[test]
+    fn static_emote_paints_on_load_and_reuses_the_same_image() {
+        use gpui::{TestAppContext, TestDispatcher};
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let cx = app.add_empty_window();
+        cx.draw(Default::default(), size(px(100.), px(100.)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |bounds, _, window, cx| {
+                    let mut emote = Emote { url: "local".into(), bounds, image: None, frame: 0 };
+                    let image = Arc::new(RenderImage::new([image::Frame::new(
+                        image::RgbaImage::from_pixel(8, 8, image::Rgba([255; 4])),
+                    )]));
+                    assert!(!emote.update(Duration::ZERO, window, cx, |_, _, _| None));
+                    assert!(!emote.paint(Default::default(), window));
+                    assert!(!emote.update(Duration::ZERO, window, cx, |_, _, _| Some(image.clone())));
+                    assert!(emote.paint(Default::default(), window));
+                    assert!(window.has_image_atlas_entry(&image));
+                    assert!(
+                        !emote.update(Duration::from_secs(1), window, cx, |_, _, _| panic!(
+                            "loaded twice"
+                        ))
+                    );
+                    assert!(Arc::ptr_eq(emote.image.as_ref().unwrap(), &image));
+                },
+            )
+            .size_full()
+        });
     }
 
     #[test]

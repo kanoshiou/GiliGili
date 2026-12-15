@@ -584,6 +584,7 @@ mod tests {
         struct Strip {
             views: ProgressViews,
             renders: usize,
+            track_updates: usize,
         }
 
         impl Render for Strip {
@@ -612,7 +613,9 @@ mod tests {
                 window,
                 cx,
             );
-            Strip { views, renders: 0 }
+            cx.observe(&views.track, |strip: &mut Strip, _, _| strip.track_updates += 1)
+                .detach();
+            Strip { views, renders: 0, track_updates: 0 }
         });
         cx.run_until_parked();
         let renders = cx.update(|_, cx| strip.read(cx).renders);
@@ -621,7 +624,8 @@ mod tests {
                 cx.simulate_accessibility_activation();
                 cx.run_until_parked();
             }
-            let previous = cx.update(|_, cx| strip.read(cx).renders);
+            let (previous, updates) =
+                cx.update(|_, cx| (strip.read(cx).renders, strip.read(cx).track_updates));
             cx.update(|window, cx| {
                 strip.update(cx, |strip, cx| {
                     strip.views.sync(
@@ -647,6 +651,7 @@ mod tests {
                 assert_eq!(strip.views.time.read(cx).label.position, position as u64);
                 if position >= 99.5 {
                     assert!(window.is_a11y_active());
+                    assert_eq!(strip.track_updates > updates, position == 100.);
                     if position < 100. {
                         assert_eq!(strip.renders, previous);
                     }
@@ -655,6 +660,23 @@ mod tests {
                 }
                 assert_eq!(window.simulate_next_frame(cx), 0);
             });
+        }
+        for dragging in [true, false] {
+            cx.update(|window, cx| {
+                strip.update(cx, |strip, cx| {
+                    let sample = Sample {
+                        position: 25.,
+                        duration: 100.,
+                        seekable: true,
+                        dragging,
+                    };
+                    strip.views.sync(sample, true, false, 0x123456, window, cx);
+                    let track = strip.views.track.read(cx);
+                    assert_eq!(track.slider.read(cx).percentage().end, if dragging { 1. } else { 0.25 });
+                    assert_eq!(strip.views.time.read(cx).label.position, 25);
+                })
+            });
+            cx.run_until_parked();
         }
     }
 

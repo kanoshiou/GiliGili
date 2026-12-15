@@ -491,6 +491,10 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
                 }
             }
         }
+        #[cfg(test)]
+        if let Some(ca) = tests::network::TEST_CA.get() {
+            init.set_option("tls-ca-file", ca.as_str())?;
+        }
         init.set_property("network-timeout", 8.0_f64)?;
         init.set_property("audio-client-name", "GiliGili")?;
         init.set_property("user-agent", user_agent)?;

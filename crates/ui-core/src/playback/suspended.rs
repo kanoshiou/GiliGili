@@ -145,3 +145,74 @@ impl SuspendedPlayback {
         cx.global_mut::<Self>().entry.take()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+    use gpui_kit::{AppContext, Entity, TestAppContext, TestDispatcher};
+    use crate::services::CurrentSettings;
+    use super::*;
+
+    struct Visit(Entity<()>, Rc<Cell<usize>>);
+
+    impl SuspendedVisit for Visit {
+        fn entity_id(&self) -> EntityId {
+            self.0.entity_id()
+        }
+        fn can_resume(&self, _: &App) -> bool {
+            true
+        }
+        fn stop(self: Box<Self>, _: &mut App) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    #[test]
+    fn replacement_survives_old_timeout_and_resume_requires_same_scope() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let executor = app.executor();
+        let cx = app.add_empty_window();
+        let stops = Rc::new(Cell::new(0));
+        let retain = |key, cx: &mut App| {
+            let visit = Visit(cx.new(|_| ()), stops.clone());
+            SuspendedPlayback::retain(key, visit, cx);
+        };
+        let key = cx.update(|window, cx| {
+            cx.set_global(CurrentSettings(Default::default()));
+            cx.set_global(Incognito::Off);
+            watch_sync::init(cx);
+            SuspendedPlayback::init(|_, _| {}, cx);
+            let key = VisitKey::new(window, 1);
+            retain(key, cx);
+            key
+        });
+        cx.run_until_parked();
+        executor.advance_clock(Duration::from_secs(3));
+        cx.update(|_, cx| retain(key, cx));
+        cx.run_until_parked();
+        assert_eq!(stops.get(), 1);
+        executor.advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| SuspendedPlayback::has_entry(cx)));
+        executor.advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(!cx.update(|_, cx| SuspendedPlayback::has_entry(cx)));
+        assert_eq!(stops.get(), 2);
+        cx.update(|_, cx| {
+            retain(key, cx);
+            assert!(SuspendedPlayback::take::<Visit>(key, cx).is_some());
+            assert_eq!(stops.get(), 2);
+            retain(key, cx);
+            AccountChanges::notify(cx, Some(Purpose::Playback));
+            assert!(SuspendedPlayback::take::<Visit>(key, cx).is_none());
+            assert_eq!(stops.get(), 3);
+            retain(key, cx);
+            assert!(SuspendedPlayback::take::<Visit>(VisitKey { id: 2, ..key }, cx).is_none());
+            assert_eq!(stops.get(), 4);
+            retain(key, cx);
+            cx.set_global(Incognito::Off.toggled());
+            assert!(SuspendedPlayback::take::<Visit>(key, cx).is_none());
+            assert_eq!(stops.get(), 5);
+        });
+    }
+}
