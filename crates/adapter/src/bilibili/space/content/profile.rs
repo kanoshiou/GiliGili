@@ -6,7 +6,8 @@ use chrono::{DateTime, Local};
 use serde::Deserialize;
 
 use super::{
-    APP_PARAMS, CollectionId, ContentItem, ContentKind, LinkTarget, RequestError, SpaceClient,
+    APP_PARAMS, CollectionId, ContentItem, ContentKind, ContentPage, LinkTarget, RequestError,
+    SpaceClient,
     entries::{
         ArticleCollectionEntry, ArticleEntry, AudioEntry, CourseEntry, FavoriteEntry, Number,
         VideoCollectionEntry, VideoEntry, article_collection, comic, favorite, image, season, video,
@@ -291,7 +292,7 @@ fn preview_items<T>(list: Option<PreviewList<T>>) -> Vec<T> {
 }
 
 fn push_preview<T>(
-    previews: &mut Vec<(ContentKind, Vec<ContentItem>)>,
+    previews: &mut Vec<(ContentKind, ContentPage)>,
     kind: ContentKind,
     list: Option<PreviewList<T>>,
     map: impl Fn(T) -> ContentItem,
@@ -300,12 +301,12 @@ fn push_preview<T>(
 }
 
 fn push_items(
-    previews: &mut Vec<(ContentKind, Vec<ContentItem>)>,
+    previews: &mut Vec<(ContentKind, ContentPage)>,
     kind: ContentKind,
     items: Vec<ContentItem>,
 ) {
     if !items.is_empty() {
-        previews.push((kind, items));
+        previews.push((kind, ContentPage::done(items)));
     }
 }
 

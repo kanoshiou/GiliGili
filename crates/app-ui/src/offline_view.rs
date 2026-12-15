@@ -249,6 +249,31 @@ impl OfflineTab {
     }
 }
 
+#[derive(Default)]
+pub(super) struct OfflinePreview {
+    scroll: ScrollHandle,
+    indices: RefCell<Option<Rc<[usize]>>>,
+}
+
+impl OfflinePreview {
+    pub(super) fn invalidate(&self) {
+        self.indices.borrow_mut().take();
+    }
+
+    fn items(&self, entries: &[Entry]) -> Rc<[usize]> {
+        self.indices
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| OfflineTab::Cached.includes(entry).then_some(index))
+                    .collect()
+            })
+            .clone()
+    }
+}
+
 impl MainView {
     pub(crate) fn open_offline_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_page_with_subpage(
@@ -281,7 +306,7 @@ impl MainView {
 
     pub(super) fn offline_preview(
         &self,
-        scroll: &ScrollHandle,
+        preview: &OfflinePreview,
         width: f32,
         palette: Palette,
         cx: &Context<Self>,
@@ -289,14 +314,8 @@ impl MainView {
         let downloads = downloads::global(cx);
         let queue = downloads.read(cx);
         let entries = queue.entries();
-        let items = entries
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| OfflineTab::Cached.includes(entry).then_some(index))
-            .take(page::MediaRail::LIMIT)
-            .collect::<Vec<_>>();
-        let rail = page::MediaRail::new(width, &self.settings, scroll, items.len());
+        let items = preview.items(entries.unwrap_or_default());
+        let rail = page::MediaRail::new(width, &self.settings, &preview.scroll, items.len());
         let more = Button::new("manage-downloads").label("下载管理").on_click(cx.listener(
             |view, _, window, cx| {
                 view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx)

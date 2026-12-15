@@ -11,7 +11,7 @@ use app_core::{
     Application, Episode, RequestError,
     accounts::Purpose,
     favorites::SubscriptionId,
-    links::{LinkTarget, SpaceLink, SpaceSection, VideoLink},
+    links::{LinkTarget, SpaceLink, SpaceSection, VideoId, VideoLink},
     list::ListAction,
     snapshots::{self, SnapshotStore},
     space::{
@@ -251,6 +251,34 @@ struct ProfileRelations {
     _subscriptions: [Subscription; 2],
 }
 
+const REACTIONS: [ContentKind; 2] = [ContentKind::RecentCoins, ContentKind::RecentLikes];
+
+#[derive(Default)]
+struct ReactionRail {
+    scroll: ScrollHandle,
+    request: Read<()>,
+    seen: HashSet<VideoId>,
+}
+
+impl ReactionRail {
+    fn append(&mut self, current: &mut ContentPage, page: ContentPage) {
+        if self.seen.is_empty() {
+            self.seen
+                .extend(current.items.iter().filter_map(video_link).map(|link| link.id.clone()));
+        }
+        let start = current.items.len();
+        current.items.extend(
+            page.items
+                .into_iter()
+                .filter(|item| video_link(item).is_none_or(|link| self.seen.insert(link.id.clone()))),
+        );
+        current.next = page.next.filter(|next| {
+            current.items.len() > start
+                && current.next.as_ref().is_some_and(|cursor| next.page > cursor.page)
+        });
+    }
+}
+
 pub struct SpaceView {
     composer_chrome: ResolveComposerChrome,
     link: SpaceLink,
@@ -270,7 +298,7 @@ pub struct SpaceView {
     search_trigger: gpui_kit::FocusHandle,
     search_open: bool,
     scroll: ScrollHandle,
-    rails: [ScrollHandle; 2],
+    rails: [ReactionRail; REACTIONS.len()],
     reaction: ContentKind,
     profile_notice: Option<RequestError>,
     unavailable_tab: bool,
@@ -545,13 +573,15 @@ impl SpaceView {
                         let mut expanded = value.clone();
                         let executor = background.clone();
                         let previews = background.spawn(async move {
-                            expand_previews(&mut expanded, &client, &executor).await;
+                            let errors = expand_previews(&mut expanded, &client, &executor).await;
                             expanded.banner = banner.await.unwrap_or_else(|_| {
                                 eprintln!("无法读取用户空间横幅（UID {uid}）");
                                 None
                             });
-                            profile.write_at(api.snapshots(), revision, &expanded);
-                            (expanded.previews, expanded.banner)
+                            if errors.is_empty() {
+                                profile.write_at(api.snapshots(), revision, &expanded);
+                            }
+                            (expanded.previews, expanded.banner, errors)
                         });
                         Ok((value, previews))
                     })
@@ -564,7 +594,9 @@ impl SpaceView {
             let (cached, dynamic_count, requests) = load.await;
             if cached.is_some() || dynamic_count.is_some() {
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if let Some(value) = cached {
+                    if let Some(value) = cached
+                        && !matches!(view.profile, Load::Ready(_))
+                    {
                         view.profile_notice = None;
                         view.install_profile(value, window, cx);
                     }
@@ -611,15 +643,77 @@ impl SpaceView {
             let _ = view.update(cx, |view, cx| {
                 view.profile_request = None;
                 if let Load::Ready(profile) = &mut view.profile {
-                    if let Some((previews, banner)) = expanded {
+                    if let Some((previews, banner, mut errors)) = expanded {
                         profile.banner = banner;
                         profile.previews = previews;
+                        for (kind, rail) in REACTIONS.into_iter().zip(&mut view.rails) {
+                            rail.seen.clear();
+                            rail.request = errors.remove(&kind).map_or(Read::Idle, Read::Failed);
+                        }
                     }
                     view.mine_checked = Some(std::time::Instant::now());
                 }
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    fn append_reaction(&mut self, index: usize, cx: &mut Context<Self>) {
+        let kind = REACTIONS[index];
+        let revision = self.account_revision;
+        if self.refreshing() || revision != AccountChanges::revision(cx, Purpose::Main) {
+            return;
+        }
+        let Load::Ready(profile) = &self.profile else {
+            return;
+        };
+        let Some((_, page)) = profile.previews.iter().find(|(key, _)| *key == kind) else {
+            return;
+        };
+        let rail = &mut self.rails[index];
+        if matches!(rail.request, Read::Loading { .. })
+            || (page.next.is_none() && !matches!(rail.request, Read::Failed(_)))
+        {
+            return;
+        }
+        let uid = profile.uid;
+        let cursor = page.next.clone();
+        let api = ui_core::services::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        current_client(api, Some(uid))?.content(uid, kind, "", cursor.as_ref())
+                    })
+                    .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, Purpose::Main) {
+                    return;
+                }
+                let Load::Ready(profile) = &mut view.profile else {
+                    return;
+                };
+                let Some((_, current)) = profile.previews.iter_mut().find(|(key, _)| *key == kind)
+                else {
+                    return;
+                };
+                let rail = &mut view.rails[index];
+                rail.request = match result {
+                    Ok(page) => {
+                        if current.next.is_some() {
+                            rail.append(current, page);
+                        } else {
+                            *current = page;
+                        }
+                        Read::Idle
+                    }
+                    Err(error) => Read::Failed(error),
+                };
+                cx.notify();
+            });
+        });
+        rail.request = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -1108,36 +1202,28 @@ async fn expand_previews(
     profile: &mut Profile,
     client: &SpaceClient,
     executor: &gpui_kit::BackgroundExecutor,
-) {
+) -> HashMap<ContentKind, RequestError> {
     let uid = profile.uid;
     let mut requests = Vec::new();
-    for (kind, items) in &mut profile.previews {
+    for (kind, preview) in &mut profile.previews {
         let kind = *kind;
-        let Some(limit) = rail_limit(kind) else { continue };
-        items.truncate(limit);
-        if items.len() < limit {
+        if REACTIONS.contains(&kind) {
             let client = client.clone();
             let task = executor.spawn(async move { client.content(uid, kind, "", None) });
-            requests.push((kind, items, limit, task));
+            requests.push((kind, preview, task));
         }
     }
-    for (kind, items, limit, task) in requests {
+    let mut errors = HashMap::new();
+    for (kind, preview, task) in requests {
         match task.await {
-            Ok(mut page) if page.items.len() > items.len() => {
-                page.items.truncate(limit);
-                *items = page.items;
+            Ok(page) => *preview = page,
+            Err(error) => {
+                eprintln!("无法补全空间预览（UID {uid}，{}）", kind.label());
+                errors.insert(kind, error);
             }
-            Ok(_) => {}
-            Err(_) => eprintln!("无法补全空间预览（UID {uid}，{}）", kind.label()),
         }
     }
-}
-
-fn rail_limit(kind: ContentKind) -> Option<usize> {
-    match kind {
-        ContentKind::RecentCoins | ContentKind::RecentLikes => Some(ui_kit::ui::page::MediaRail::LIMIT),
-        _ => None,
-    }
+    errors
 }
 
 fn mine_profile_plan(
@@ -1146,9 +1232,15 @@ fn mine_profile_plan(
     mode: LoadMode,
 ) -> (Option<Profile>, bool) {
     mode.plan(|| {
-        snapshots::mine_profile(uid)
-            .read(store)
-            .and_then(|value| (value.uid == uid).then_some(value))
+        snapshots::mine_profile(uid).read(store).and_then(|value| {
+            let valid = value.uid == uid
+                && value.previews.iter().all(|(kind, page)| {
+                    page.next
+                        .as_ref()
+                        .is_none_or(|next| REACTIONS.contains(kind) && *next == Cursor::next(1, None))
+                });
+            valid.then_some(value)
+        })
     })
 }
 
@@ -1236,15 +1328,41 @@ mod tests {
         }
     }
 
+    fn reaction_item(id: u64) -> ContentItem {
+        ContentItem {
+            article_id: None,
+            title: id.to_string(),
+            description: String::new(),
+            image: None,
+            target: ItemTarget::Link(LinkTarget::Video(VideoLink {
+                id: VideoId::Av(NonZeroU64::new(id).unwrap()),
+                part: None,
+                start: None,
+            })),
+            video_metadata: None,
+        }
+    }
+
+    #[test]
+    fn reactions_keep_each_video_once_and_stop_on_a_repeated_page() {
+        let mut rail = ReactionRail::default();
+        let mut page = ContentPage::numbered((1..=20).map(reaction_item).collect(), 1, true);
+        let more = |number| ContentPage::numbered((20..=39).map(reaction_item).collect(), number, true);
+        rail.append(&mut page, more(2));
+        assert_eq!(page.items.len(), 39);
+        assert_eq!(page.items[20].title, "21");
+        assert_eq!(page.next, Some(Cursor::next(2, None)));
+        rail.append(&mut page, more(3));
+        assert_eq!(page.items.len(), 39);
+        assert!(page.next.is_none());
+    }
+
     #[test]
     fn mine_snapshot_preserves_preview_links_and_revalidates_only_when_needed() {
         let uid = NonZeroU64::MIN;
         let other = uid.checked_add(1).unwrap();
-        let link = VideoLink {
-            id: app_core::links::VideoId::Av(other),
-            part: None,
-            start: None,
-        };
+        let item = reaction_item(other.get());
+        let link = video_link(&item).unwrap().clone();
         let profile = Profile {
             uid,
             name: "昵称".into(),
@@ -1256,17 +1374,7 @@ mod tests {
             followers: Some(3),
             tabs: Vec::new(),
             default_tab: Some(SpaceTab::Home),
-            previews: vec![(
-                ContentKind::Videos,
-                vec![ContentItem {
-                    article_id: None,
-                    title: "视频".into(),
-                    description: String::new(),
-                    image: None,
-                    target: ItemTarget::Link(LinkTarget::Video(link.clone())),
-                    video_metadata: None,
-                }],
-            )],
+            previews: vec![(ContentKind::RecentCoins, ContentPage::numbered(vec![item], 1, true))],
             live: None,
             reservations: Vec::new(),
             medals_visible: false,
@@ -1278,9 +1386,8 @@ mod tests {
             let (cached, fetch) = mine_profile_plan(&store, uid, LoadMode::Open);
             assert_eq!(fetch, stale);
             let cached = cached.unwrap();
-            assert!(
-                matches!(&cached.previews[0].1[0].target, ItemTarget::Link(LinkTarget::Video(video)) if video == &link)
-            );
+            assert_eq!(cached.previews[0].1.next, Some(Cursor::next(1, None)));
+            assert_eq!(video_link(&cached.previews[0].1.items[0]), Some(&link));
             assert_eq!(snapshots::mine_dynamic_count(uid).read(&store).into_value(), Some(1));
             assert!(snapshots::mine_dynamic_count(other).read(&store).into_value().is_none());
             assert!(matches!(mine_profile_plan(&store, uid, LoadMode::Refresh), (None, true)));

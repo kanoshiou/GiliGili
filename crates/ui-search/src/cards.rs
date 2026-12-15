@@ -50,12 +50,14 @@ struct ResultGroup<'a> {
     items: Vec<(usize, &'a SearchItem)>,
 }
 
+pub(super) const LIVE_PREVIEW_LIMIT: usize = 15;
+
 pub(super) fn live_preview(
     items: &mut Vec<(usize, &SearchItem)>,
     followed: impl Fn(&SearchItem) -> bool,
 ) {
     items.sort_by_key(|(_, item)| !followed(item));
-    items.truncate(MediaRail::LIMIT);
+    items.truncate(LIVE_PREVIEW_LIMIT);
 }
 
 impl SearchView {

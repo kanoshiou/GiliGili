@@ -123,6 +123,8 @@ enum Append {
 }
 
 struct Entries {
+    preview: Option<LibraryList>,
+    empty_pages: usize,
     items: Vec<ListItem>,
     keys: BTreeSet<ListKey>,
     has_completed: bool,
@@ -133,8 +135,12 @@ struct Entries {
 }
 
 impl Entries {
-    fn new(page: ListPage, removed: Vec<NonZeroU64>) -> Self {
+    const MAX_EMPTY_PREVIEW_PAGES: usize = 3;
+
+    fn new(page: ListPage, removed: Vec<NonZeroU64>, preview: Option<LibraryList>) -> Self {
         let mut entries = Self {
+            preview,
+            empty_pages: 0,
             items: Vec::new(),
             keys: BTreeSet::new(),
             has_completed: false,
@@ -147,13 +153,25 @@ impl Entries {
         entries
     }
 
+    fn prefetch(&self) -> bool {
+        matches!(self.next, Append::Ready(_)) && self.empty_pages < Self::MAX_EMPTY_PREVIEW_PAGES
+    }
+
     fn append(&mut self, page: ListPage) {
         let start = self.items.len();
-        self.items.extend(page.items.into_iter().filter(|item| match &item.key {
-            Some(ListKey::WatchLater(aid)) if self.removed.contains(aid) => false,
-            Some(key) => self.keys.insert(key.clone()),
-            None => true,
+        self.items.extend(page.items.into_iter().filter(|item| {
+            let fresh = match &item.key {
+                Some(ListKey::WatchLater(aid)) if self.removed.contains(aid) => false,
+                Some(key) => self.keys.insert(key.clone()),
+                None => true,
+            };
+            fresh && self.preview.is_none_or(|list| list.preview_item(item))
         }));
+        if self.preview.is_some() && start == self.items.len() {
+            self.empty_pages += 1;
+        } else {
+            self.empty_pages = 0;
+        }
         self.has_completed |= self.items[start..].iter().any(|item| {
             matches!(item.key, Some(ListKey::History(_))) && item.progress == Some(Progress::Completed)
         });
@@ -437,12 +455,7 @@ impl LibraryView {
                                 view.history_categories = categories;
                             }
                             let removed = if current == previous { removed } else { Vec::new() };
-                            let mut entries = Entries::new(page, removed);
-                            if view.preview {
-                                entries.items.retain(|item| list.preview_item(item));
-                                entries.items.truncate(ui_kit::ui::page::MediaRail::LIMIT);
-                            }
-                            Contents::Entries(entries)
+                            Contents::Entries(Entries::new(page, removed, view.preview.then_some(list)))
                         })
                         .into()
                     }
@@ -476,7 +489,10 @@ impl LibraryView {
 
     fn append(&mut self, cx: &mut Context<Self>) {
         let revision = self.account_revision;
-        if revision != AccountChanges::revision(cx, self.list.purpose()) || self.actions.working() {
+        if revision != AccountChanges::revision(cx, self.list.purpose())
+            || self.actions.working()
+            || self.preview_refresh.is_some()
+        {
             return;
         }
         let (Some(account), Read::Ready(Contents::Entries(entries))) =
@@ -529,10 +545,11 @@ impl LibraryView {
     }
 
     fn retry_append(&mut self, cx: &mut Context<Self>) {
-        if let Read::Ready(Contents::Entries(entries)) = &mut self.contents
-            && let Append::Failed { cursor, .. } = &entries.next
-        {
-            entries.next = Append::Ready(cursor.clone());
+        if let Read::Ready(Contents::Entries(entries)) = &mut self.contents {
+            if let Append::Failed { cursor, .. } = &entries.next {
+                entries.next = Append::Ready(cursor.clone());
+            }
+            entries.empty_pages = 0;
             self.append(cx);
         }
     }
@@ -549,4 +566,75 @@ fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>
         cookie: session.cookie_header(buvid.as_ref()),
         csrf: session.csrf().map(str::to_owned),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{num::NonZeroU32, time::Duration};
+
+    fn page(ids: std::ops::RangeInclusive<u64>, next: u32) -> ListPage {
+        let items = ids
+            .map(|id| ListItem {
+                title: id.to_string(),
+                subtitle: String::new(),
+                owner_id: None,
+                cover: None,
+                target: LinkTarget::parse(&format!("av{id}")),
+                key: Some(ListKey::WatchLater(NonZeroU64::new(id).unwrap())),
+                progress: Some(Progress::Elapsed(Duration::from_secs(1))),
+                duration: None,
+                viewed_at: None,
+                queueable: true,
+            })
+            .collect();
+        ListPage {
+            items,
+            next: NonZeroU32::new(next).map(Cursor::Page),
+            categories: None,
+        }
+    }
+
+    #[test]
+    fn watch_later_preview_keeps_full_pages_and_skips_overlap_and_unavailable_items() {
+        let mut entries = Entries::new(page(1..=20, 2), vec![], Some(LibraryList::WatchLater));
+        let mut more = page(20..=40, 0);
+        more.items[1].target = None;
+        entries.append(more);
+        assert_eq!(entries.items.len(), 39);
+        assert_eq!(entries.items[19].title, "20");
+        assert_eq!(entries.items[20].title, "22");
+        assert!(matches!(entries.next, Append::Finished));
+    }
+
+    #[test]
+    fn continue_watching_filters_every_page_and_pauses_after_consecutive_empty_pages() {
+        let history = |id, progress| {
+            let mut page = page(id..=id, 0);
+            let kid = NonZeroU64::new(id).unwrap();
+            page.items[0].key = Some(ListKey::History(app_core::list::HistoryKey {
+                business: "archive".into(),
+                kid,
+            }));
+            page.items[0].progress = Some(progress);
+            page.next = Some(Cursor::History(app_core::list::HistoryPosition {
+                item_id: id,
+                viewed_at: kid,
+                business: Some(app_core::list::HistoryBusiness::Video),
+            }));
+            page
+        };
+        let mut entries =
+            Entries::new(history(1, Progress::Completed), vec![], Some(LibraryList::History));
+        assert!(entries.prefetch());
+        entries.append(history(2, Progress::Completed));
+        assert!(entries.prefetch());
+        entries.append(history(3, Progress::Completed));
+        assert!(entries.items.is_empty());
+        assert!(!entries.prefetch());
+        assert!(matches!(entries.next, Append::Ready(_)));
+        entries.append(history(4, Progress::Elapsed(Duration::from_secs(3))));
+        assert_eq!(entries.items[0].title, "4");
+        assert!(entries.prefetch());
+    }
 }

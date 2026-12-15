@@ -624,7 +624,7 @@ impl SpaceView {
                     .child(div().w_full().h_3().rounded_sm().bg(fill)),
             )
         };
-        let kinds = [ContentKind::RecentCoins, ContentKind::RecentLikes];
+        let kinds = super::REACTIONS;
         let available = |kind| profile?.previews.iter().find(|(key, _)| *key == kind);
         let selected = available(self.reaction).or_else(|| kinds.into_iter().find_map(available));
         if profile.is_some() && selected.is_none() {
@@ -640,11 +640,12 @@ impl SpaceView {
         let kind = selected.map_or(self.reaction, |(kind, _)| *kind);
         let index = usize::from(kind == ContentKind::RecentLikes);
         let settings = &cx.global::<ui_core::services::CurrentSettings>().0;
+        let activity = &self.rails[index];
         let rail = MediaRail::preview(
             self.layout.width,
             settings,
-            &self.rails[index],
-            selected.map_or(0, |(_, items)| items.len()),
+            &activity.scroll,
+            selected.map_or(0, |(_, page)| page.items.len()),
         );
         let tabs = segmented_filter("activity-kind")
             .children(kinds.map(|kind| {
@@ -667,22 +668,40 @@ impl SpaceView {
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content { tab: SpaceTab::Home, kind }));
             }));
-        let section =
-            div()
-                .id("activity")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(rail.heading(tabs, div(), all));
-        if selected.is_none() {
+        let actions = div().when(matches!(activity.request, Read::Failed(_)), |row| {
+            row.child(
+                Button::new("retry-activity")
+                    .ghost()
+                    .small()
+                    .disabled(self.refreshing())
+                    .label("加载失败，重试")
+                    .on_click(cx.listener(move |view, _, _, cx| view.append_reaction(index, cx))),
+            )
+        });
+        let prefetch = !self.refreshing()
+            && matches!(activity.request, Read::Idle)
+            && selected.is_some_and(|(_, page)| page.next.is_some());
+        let section = div()
+            .when(prefetch, |section| {
+                rail.on_near_end(section, cx, move |view, cx| view.append_reaction(index, cx))
+            })
+            .id("activity")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(rail.heading(tabs, actions, all));
+        let Some((_, page)) = selected else {
             return (header, Some(div().child(section.child(rail.placeholder(cx)))));
+        };
+        if page.items.is_empty() {
+            return (header, Some(div().child(section.child(self.muted("暂无内容")))));
         }
         let section = section.child(rail.items(cx, move |view, index, width, cx| {
             let Load::Ready(profile) = &view.profile else {
                 return None;
             };
-            let (_, items) = profile.previews.iter().find(|(key, _)| *key == kind)?;
-            let item = items.get(index)?;
+            let (_, page) = profile.previews.iter().find(|(key, _)| *key == kind)?;
+            let item = page.items.get(index)?;
             let metadata = item.video_metadata.as_ref();
             let cover = thumbnail(
                 ui::cover(item.image.as_ref(), ObjectFit::Cover),
@@ -728,7 +747,8 @@ impl SpaceView {
             .flex_col()
             .gap_5()
             .children(self.live_info(profile, own, cx))
-            .children(profile.previews.iter().map(|(kind, items)| {
+            .children(profile.previews.iter().map(|(kind, page)| {
+                let items = &page.items;
                 let kind = *kind;
                 let tab = profile
                     .tabs

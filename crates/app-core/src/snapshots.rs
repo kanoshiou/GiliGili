@@ -437,7 +437,7 @@ pub const fn watch_later(uid: NonZeroU64) -> Snapshot<crate::list::ListPage> {
 const MINE: SnapshotPolicy = SnapshotPolicy::new(Duration::from_mins(5), DAY);
 
 pub const fn mine_profile(uid: NonZeroU64) -> Snapshot<crate::space::content::Profile> {
-    Snapshot::new(SnapshotScope::Account(uid), "mine-profile", 3, MINE)
+    Snapshot::new(SnapshotScope::Account(uid), "mine-profile", 4, MINE)
 }
 
 pub const fn mine_dynamic_count(uid: NonZeroU64) -> Snapshot<u64> {

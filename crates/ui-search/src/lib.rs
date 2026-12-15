@@ -1083,7 +1083,7 @@ mod tests {
         );
         let mut items: Vec<_> = results.ready.items.iter().enumerate().collect();
         cards::live_preview(&mut items, |item| matches!(item.uid.map(NonZeroU64::get), Some(3 | 19)));
-        assert_eq!(items.len(), ui_kit::ui::page::MediaRail::LIMIT);
+        assert_eq!(items.len(), cards::LIVE_PREVIEW_LIMIT);
         assert_eq!(
             items.iter().take(5).map(|(index, _)| *index).collect::<Vec<_>>(),
             [2, 18, 0, 1, 3]

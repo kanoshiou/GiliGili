@@ -55,7 +55,7 @@ pub enum CollectionId {
     SubscribedSeason(NonZeroU64),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cursor {
     pub page: u64,
     pub offset: Option<String>,
@@ -68,6 +68,7 @@ impl Cursor {
     }
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct ContentPage {
     pub items: Vec<ContentItem>,
     pub next: Option<Cursor>,

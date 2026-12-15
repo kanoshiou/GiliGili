@@ -358,7 +358,8 @@ impl LibraryView {
         } else {
             self.list.label()
         };
-        let items = self.entries().map_or(&[][..], |entries| &entries.items[..]);
+        let entries = self.entries();
+        let items = entries.map_or(&[][..], |entries| &entries.items[..]);
         let settings = &cx.global::<CurrentSettings>().0;
         let loading = matches!(self.contents, Read::Idle | Read::Loading { .. });
         let rail = MediaRail::preview(self.width, settings, &self.scroll, items.len());
@@ -372,6 +373,24 @@ impl LibraryView {
                 Self::play_list,
             ))
         });
+        let can_load = self.preview_refresh.is_none() && !self.actions.working();
+        let prefetch = entries.is_some_and(|entries| entries.prefetch());
+        let next = entries.map(|entries| &entries.next);
+        let load_label = match next {
+            Some(Append::Failed { .. }) => Some("加载失败，重试"),
+            Some(Append::Ready(_)) if !prefetch => Some("继续加载"),
+            _ => None,
+        };
+        let actions = actions.when_some(load_label, |row, label| {
+            row.child(
+                Button::new("more-preview")
+                    .small()
+                    .ghost()
+                    .disabled(!can_load)
+                    .label(label)
+                    .on_click(cx.listener(|view, _, _, cx| view.retry_append(cx))),
+            )
+        });
         let more = Button::new("view-all")
             .label("查看全部")
             .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::ViewAll)));
@@ -380,6 +399,7 @@ impl LibraryView {
             .flex_col()
             .gap_1()
             .min_w_0()
+            .when(can_load && prefetch, |section| rail.on_near_end(section, cx, Self::append))
             .child(rail.heading(
                 title,
                 actions.when(self.preview_failed, |row| {
@@ -394,11 +414,18 @@ impl LibraryView {
                     .map(|notice| ui::caption(self.palette).child(notice.clone())),
             );
         if items.is_empty() {
+            if prefetch || matches!(next, Some(Append::Loading { .. })) {
+                return section.child(rail.placeholder(cx));
+            }
             let message = match &self.contents {
                 Read::Idle | Read::Loading { .. } => return section.child(rail.placeholder(cx)),
                 Read::Failed(error) if error.needs_sign_in() => "登录后查看",
                 Read::Failed(_) => "暂时无法加载",
                 Read::Ready(Contents::Guest) => "登录后查看",
+                Read::Ready(_) if matches!(next, Some(Append::Failed { .. })) => "暂时无法加载更多内容",
+                Read::Ready(_) if matches!(next, Some(Append::Ready(_))) => {
+                    "最近的记录中没有符合条件的视频"
+                }
                 Read::Ready(_) if history => "暂无未看完的视频",
                 Read::Ready(_) => "暂无稍后再看",
             };

@@ -21,7 +21,6 @@ pub struct MediaRail<'a> {
 }
 
 impl<'a> MediaRail<'a> {
-    pub const LIMIT: usize = 15;
     pub fn new(width: f32, settings: &Settings, scroll: &'a ScrollHandle, count: usize) -> Self {
         let grid = CardGrid::media_rail(width, settings);
         Self::from_grid(grid, settings.scale(), scroll, count)
@@ -108,6 +107,30 @@ impl<'a> MediaRail<'a> {
         self.row([grid.horizontal_items(self.count, height, cx, move |view, index, cx| {
             item(view, index, width, cx)
         })])
+    }
+
+    pub fn on_near_end<V: 'static>(
+        &self,
+        section: Div,
+        cx: &Context<V>,
+        append: impl Fn(&mut V, &mut Context<V>) + Clone + 'static,
+    ) -> Div {
+        let view = cx.weak_entity();
+        let scroll = self.scroll.clone();
+        let empty = self.count == 0;
+        section.on_children_prepainted(move |children, window, cx| {
+            let Some(row) = children.last() else { return };
+            if row.is_empty() || !row.intersects(&window.content_mask().bounds) {
+                return;
+            }
+            if empty || scroll.max_offset().x + scroll.offset().x <= row.size.width {
+                let view = view.clone();
+                let append = append.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = view.update(cx, append);
+                });
+            }
+        })
     }
 
     pub fn reveal(&self, position: usize) {
@@ -290,6 +313,74 @@ mod tests {
     }
 
     #[test]
+    fn trackpad_and_arrows_prefetch_before_the_end_without_moving_existing_cards() {
+        use gpui_kit::{
+            Modifiers, ScrollDelta, ScrollEvent, ScrollSource, TestAppContext, TestDispatcher,
+            TouchPhase, Window, component::Root, point,
+        };
+        use std::{cell::Cell, rc::Rc};
+
+        struct Page {
+            scroll: ScrollHandle,
+            count: usize,
+            next: Rc<Cell<gpui_kit::Point<gpui_kit::Pixels>>>,
+        }
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let rail =
+                    MediaRail::from_grid(CardGrid::fit(650., 16., 2), 1., &self.scroll, self.count);
+                let next = self.next.clone();
+                let controls = rail.controls(div()).on_children_prepainted(move |buttons, _, _| {
+                    next.set(buttons.last().unwrap().center());
+                });
+                let section =
+                    div()
+                        .w(px(650.))
+                        .child(controls)
+                        .child(rail.items(cx, |_, _, width, _| {
+                            Some(div().w(px(width)).flex_none().into_any_element())
+                        }));
+                rail.on_near_end(section, cx, |page, cx| {
+                    page.count += 6;
+                    cx.notify();
+                })
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let scroll = ScrollHandle::new();
+        let next = Rc::new(Cell::default());
+        let page = app.update(|cx| {
+            cx.new(|_| Page {
+                scroll: scroll.clone(),
+                count: 6,
+                next: next.clone(),
+            })
+        });
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(page.clone(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| page.read(cx).count), 6);
+        let target = scroll.max_offset().x - px(400.);
+        cx.simulate_event(ScrollEvent {
+            position: scroll.bounds().center(),
+            source: ScrollSource::Trackpad,
+            delta: ScrollDelta::Pixels(point(-target, px(0.))),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| page.read(cx).count), 12);
+        assert_eq!(scroll.offset().x, -target);
+        for expected in [12, 12, 18] {
+            cx.simulate_click(next.get(), Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.update(|_, cx| page.read(cx).count), expected);
+        }
+    }
+
+    #[test]
     fn preview_keeps_card_width_and_following_section_position_while_loading() {
         use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root};
 
@@ -344,7 +435,7 @@ mod tests {
         let entity = entity.unwrap();
         for width in [340., 650., 1574.] {
             let mut baseline = None;
-            for count in [0, 1, 3, MediaRail::LIMIT] {
+            for count in [0, 1, 3, 40] {
                 cx.update(|_, cx| {
                     entity.update(cx, |view, cx| {
                         view.width = width;

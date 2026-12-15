@@ -1,4 +1,4 @@
-use super::{CollectionId, ContentItem, ContentKind};
+use super::{CollectionId, ContentKind, ContentPage};
 use std::num::NonZeroU64;
 use url::Url;
 
@@ -14,7 +14,7 @@ pub struct Profile {
     pub followers: Option<u64>,
     pub tabs: Vec<Tab>,
     pub default_tab: Option<SpaceTab>,
-    pub previews: Vec<(ContentKind, Vec<ContentItem>)>,
+    pub previews: Vec<(ContentKind, ContentPage)>,
     pub live: Option<Live>,
     pub reservations: Vec<Reservation>,
     pub medals_visible: bool,

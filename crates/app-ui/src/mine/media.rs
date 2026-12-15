@@ -1,6 +1,6 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, ScrollHandle, Subscription, Window,
+    AnyElement, Context, Entity, FontWeight, Subscription, Window,
     assets::IconName,
     component::{
         Sizable,
@@ -18,6 +18,7 @@ use super::AccountPage;
 use crate::{
     MainView, PageContent, PageState, downloads,
     navigation::{MineTab, Page, Subpage},
+    offline_view::OfflinePreview,
     ui::{self, Palette},
 };
 
@@ -25,7 +26,7 @@ pub(crate) struct MediaPage {
     account: RefCell<Option<AccountPage>>,
     pub(super) history: Entity<LibraryView>,
     pub(super) later: Entity<LibraryView>,
-    offline: ScrollHandle,
+    offline: Rc<OfflinePreview>,
     _events: [Subscription; 3],
 }
 
@@ -43,10 +44,13 @@ impl MediaPage {
     pub(super) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let history = cx.new(|cx| LibraryView::preview(LibraryList::History, window, cx));
         let later = cx.new(|cx| LibraryView::preview(LibraryList::WatchLater, window, cx));
+        let offline = Rc::new(OfflinePreview::default());
+        let preview = offline.clone();
         let events = [
             MainView::subscribe_library(&history, true, window, cx),
             MainView::subscribe_library(&later, false, window, cx),
-            cx.observe(&downloads::global(cx), |view, _, cx| {
+            cx.observe(&downloads::global(cx), move |view, _, cx| {
+                preview.invalidate();
                 if view.history.current().mine_tab() == Some(MineTab::Media) {
                     cx.notify();
                 }
@@ -56,7 +60,7 @@ impl MediaPage {
             account: RefCell::default(),
             history,
             later,
-            offline: ScrollHandle::new(),
+            offline,
             _events: events,
         }
     }
