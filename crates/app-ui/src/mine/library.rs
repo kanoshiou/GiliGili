@@ -13,7 +13,7 @@ use ui_library::{
 };
 
 use crate::{
-    MainView, PageContent,
+    MainView, PageContent, VideoOpen,
     navigation::{Library, MineTab, Page, Route},
 };
 
@@ -82,7 +82,7 @@ impl MainView {
     ) -> (Entity<FavoritesView>, Subscription) {
         let events =
             cx.subscribe_in(&favorites, window, |view, entity, event: &FavoritesEvent, window, cx| {
-                if view.current_favorites() != Some(&entity) {
+                if view.current_favorites() != Some(entity) {
                     return;
                 }
                 match event {
@@ -90,10 +90,11 @@ impl MainView {
                     FavoritesEvent::Video { link, card, play_now } => {
                         view.open_detail(
                             link.clone(),
-                            Some(card.clone().into()),
-                            None,
-                            None,
-                            *play_now,
+                            VideoOpen {
+                                card: Some(card.clone()),
+                                play_now: *play_now,
+                                ..Default::default()
+                            },
                             window,
                             cx,
                         );
@@ -166,16 +167,25 @@ impl MainView {
                     LinkTarget::Video(link) => {
                         view.open_detail(
                             link.clone(),
-                            None,
-                            None,
-                            None,
-                            history || *play_now,
+                            VideoOpen {
+                                play_now: history || *play_now,
+                                ..Default::default()
+                            },
                             window,
                             cx,
                         );
                     }
                     LinkTarget::VideoComment(link, anchor) => {
-                        view.open_detail(link.clone(), None, None, Some(*anchor), *play_now, window, cx);
+                        view.open_detail(
+                            link.clone(),
+                            VideoOpen {
+                                anchor: Some(*anchor),
+                                play_now: *play_now,
+                                ..Default::default()
+                            },
+                            window,
+                            cx,
+                        );
                     }
                     LinkTarget::Page(_) | LinkTarget::Short(_) => {
                         view.open_link_target_with_playback(

@@ -14,7 +14,7 @@ use app_core::{
     pgc_browse::FollowChange,
     streams::{PreviewTarget, PreviewProgress},
     accounts::Purpose,
-    links::{Bvid, CommentAnchor, SpaceLink, VideoId, VideoLink},
+    links::{Bvid, CommentAnchor, SpaceLink, VideoLink},
     original_image_url,
 };
 use gpui_kit::{
@@ -139,10 +139,7 @@ impl VideoCover {
     }
 
     fn bvid(&self) -> Option<Bvid> {
-        match &self.video()?.id {
-            VideoId::Bv(id) => Some(id.clone()),
-            VideoId::Av(id) => Bvid::from_aid(*id),
-        }
+        Some(self.video()?.id.bvid()?.into_owned())
     }
 }
 

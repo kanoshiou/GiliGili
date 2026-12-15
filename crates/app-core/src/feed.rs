@@ -88,8 +88,7 @@ pub struct Card {
 impl Card {
     pub fn bvid(&self) -> Option<Bvid> {
         match &self.target {
-            CardTarget::Video(VideoId::Bv(bvid)) => Some(bvid.clone()),
-            CardTarget::Video(VideoId::Av(aid)) => Bvid::from_aid(*aid),
+            CardTarget::Video(id) => Some(id.bvid()?.into_owned()),
             _ => None,
         }
     }

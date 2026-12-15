@@ -26,13 +26,14 @@ use app_core::{
     Episode, RequestError, VideoCard,
     accounts::Purpose,
     history::SearchHint,
-    links::{CommentAnchor, LinkTarget, VideoLink},
+    links::{LinkTarget, VideoLink},
     search::{Category, Filters, SearchDefaultAction, SearchItem, SearchKind, SearchPage},
 };
 
 use ui_core::accounts::AccountChanges;
 use ui_core::{
     incognito::Incognito,
+    playback::VideoOpen,
     preferences::{
         Settings,
         changes::{DataRestored, SearchSettingsChanged},
@@ -55,17 +56,8 @@ const HISTORY_LIMIT: u32 = 30;
 const SEARCH_WAIT_DELAY: Duration = Duration::from_millis(150);
 
 pub enum OpenContent {
-    Video {
-        link: VideoLink,
-        card: Option<VideoCard>,
-        playlist: Option<Playlist<Episode>>,
-        anchor: Option<CommentAnchor>,
-        play_now: bool,
-    },
-    Link {
-        target: LinkTarget,
-        play_now: bool,
-    },
+    Video(VideoLink, VideoOpen),
+    Link { target: LinkTarget, play_now: bool },
     NewWindow(LinkTarget),
     Category(Category),
     CancelPendingLink,
@@ -963,21 +955,14 @@ impl SearchView {
     ) {
         self.back_on_escape = false;
         self.clear_input_feedback(cx);
-        match target {
-            LinkTarget::Video(link) => {
-                cx.emit(OpenContent::Video { link, card, playlist, anchor: None, play_now })
+        let open = VideoOpen { card, playlist, play_now, ..Default::default() };
+        cx.emit(match target {
+            LinkTarget::Video(link) => OpenContent::Video(link, open),
+            LinkTarget::VideoComment(link, anchor) => {
+                OpenContent::Video(link, VideoOpen { anchor: Some(anchor), ..open })
             }
-            LinkTarget::VideoComment(link, anchor) => cx.emit(OpenContent::Video {
-                link,
-                card,
-                playlist,
-                anchor: Some(anchor),
-                play_now,
-            }),
-            LinkTarget::Page(_) | LinkTarget::Short(_) => {
-                cx.emit(OpenContent::Link { target, play_now });
-            }
-        }
+            LinkTarget::Page(_) | LinkTarget::Short(_) => OpenContent::Link { target, play_now },
+        });
         cx.notify();
     }
 

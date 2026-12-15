@@ -29,7 +29,7 @@ use ui_core::{
     snapshot::{LoadMode, Read, SnapshotRead},
 };
 use crate::{
-    MainView, PageContent, PageState,
+    MainView, PageContent, PageState, VideoOpen,
     navigation::{HomeTab, Page, Route},
     preferences::{
         Settings,
@@ -1271,17 +1271,16 @@ impl MainView {
         };
         let entries = cards.iter().map(|(card, id)| video_episode(card, id)).collect();
         if let Some(playlist) = Playlist::new(entries, index, Order::Forward) {
-            let (card, _) = cards[index];
-            let preview = card
-                .preview()
-                .map(|video| crate::detail::DetailPreview { card: video, cid: card.cid });
+            let card = cards[index].0.preview();
             drop(feed_state);
             self.open_detail(
                 playlist.current().playback_link(false),
-                preview,
-                Some(playlist),
-                None,
-                play_now,
+                VideoOpen {
+                    card,
+                    playlist: Some(playlist),
+                    play_now,
+                    ..Default::default()
+                },
                 window,
                 cx,
             );
@@ -1307,7 +1306,7 @@ impl MainView {
 fn video_episode(card: &Card, id: &VideoId) -> Episode {
     Episode {
         cover: card.cover.clone(),
-        cid: None,
+        cid: card.cid,
         link: VideoLink { id: id.clone(), part: None, start: None },
         title: card.title.clone(),
         duration: card.duration.filter(|&seconds| seconds > 0).map(Duration::from_secs),

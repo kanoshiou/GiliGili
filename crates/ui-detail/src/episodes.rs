@@ -46,7 +46,7 @@ use media_core::playback::Phase;
 
 use super::{
     DetailView, MediaCommand, OpenRelated, Playback, PlaybackKind, PlaybackMode, RelatedAction,
-    SeasonEvent, DetailPreview,
+    SeasonEvent, detail_preview,
     startup::{NextEpisode, EpisodeMedia},
 };
 
@@ -954,19 +954,16 @@ impl DetailView {
                 self.reset_session_controls();
             }
         }
-        let preview = self
+        let episode = self
             .episode_queue
             .source
             .and_then(|source| self.episode_queue.list(source))
-            .and_then(|list| DetailPreview::episode(&link, list.current()))
-            .or_else(|| {
-                let VideoId::Bv(bvid) = &link.id else { return None };
-                self.related_cards()
-                    .iter()
-                    .find(|card| &card.bvid == bvid)
-                    .cloned()
-                    .map(Into::into)
-            });
+            .map(|list| list.current());
+        let (card, hint) = detail_preview(&link, episode, None);
+        let card = card.or_else(|| {
+            let VideoId::Bv(bvid) = &link.id else { return None };
+            self.related_cards().iter().find(|card| &card.bvid == bvid).cloned()
+        });
         self.stop_for_episode_switch(!changing_episode, window, cx);
         let Some(selected) = self.mode.video_link_mut() else {
             return;
@@ -978,10 +975,7 @@ impl DetailView {
             self.opening_cover = self.player_cover().and_then(|url| ui::decoded_poster(url, cx));
             self.play(window, cx);
         } else {
-            let hint = preview
-                .as_ref()
-                .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
-            self.card = preview.map(|preview| preview.card);
+            self.card = card;
             self.opening_cover = self
                 .card
                 .as_ref()
@@ -1885,10 +1879,11 @@ impl DetailView {
         let Some(list) = queue.list(source) else {
             return;
         };
-        if list.entries().iter().any(|entry| match &entry.link.id {
-            VideoId::Bv(bvid) => *bvid == card.bvid,
-            VideoId::Av(aid) => Bvid::from_aid(*aid).as_ref() == Some(&card.bvid),
-        }) {
+        if list
+            .entries()
+            .iter()
+            .any(|entry| entry.link.id.bvid().as_deref() == Some(&card.bvid))
+        {
             queue.related_notice = Some("此视频已在播放列表中。".into());
             return;
         }
@@ -2371,8 +2366,7 @@ impl DetailView {
                                 view.media_prefs.playlist_covers = !show;
                                 let after = view.row_style(source, in_player).height();
                                 let mut offset = scroll.offset();
-                                offset.y =
-                                    offset.y * ((after + EPISODE_ROW_GAP) / (before + EPISODE_ROW_GAP));
+                                offset.y *= (after + EPISODE_ROW_GAP) / (before + EPISODE_ROW_GAP);
                                 scroll.set_offset(offset);
                                 cx.emit(MediaChange::PlaylistCovers(!show));
                                 cx.notify();

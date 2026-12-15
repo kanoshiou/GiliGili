@@ -361,25 +361,24 @@ impl MainView {
 
     fn title_bar_spec(&self, palette: Palette, window: &Window, cx: &Context<Self>) -> TitleBarSpec {
         let mut spec = self.title_bar_page(cx);
-        let mode = match &self.theater_view {
-            Some(view) => TitleBarMode::Theater {
-                live_chat: match view {
-                    TheaterView::Live(live) => Some(theater::live_chat_button(
-                        live,
-                        self.guide.player_sidebar.clone(),
-                        palette,
-                        window,
-                        cx,
-                    )),
-                    TheaterView::Detail(_) => None,
-                },
-                pin: theater::pin_button(view, self.guide.hints.get(Shortcut::PinWindow), palette, cx),
-            },
-            None => TitleBarMode::Page,
-        };
-        spec.configure_actions(mode, |action, refresh| {
-            self.title_bar_button(action, refresh, palette, cx)
-        });
+        let refresh = spec.refresh;
+        let button = |action| self.title_bar_button(action, refresh, palette, cx);
+        if let Some(view) = &self.theater_view {
+            let live_chat = match view {
+                TheaterView::Live(live) => Some(theater::live_chat_button(
+                    live,
+                    self.guide.player_sidebar.clone(),
+                    palette,
+                    window,
+                    cx,
+                )),
+                TheaterView::Detail(_) => None,
+            };
+            let pin = theater::pin_button(view, self.guide.hints.get(Shortcut::PinWindow), palette, cx);
+            spec.theater_actions(button(TitleBarAction::Incognito), live_chat, pin);
+        } else {
+            spec.page_actions(button);
+        }
         spec
     }
 
@@ -598,14 +597,6 @@ struct RefreshState {
     refreshing: bool,
 }
 
-enum TitleBarMode {
-    Page,
-    Theater {
-        live_chat: Option<ToolbarButton>,
-        pin: ToolbarButton,
-    },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TitleBarAction {
     Search,
@@ -630,37 +621,32 @@ impl TitleBarAction {
 }
 
 impl TitleBarSpec {
-    fn configure_actions(
+    fn page_actions(&mut self, mut button: impl FnMut(TitleBarAction) -> ToolbarButton) {
+        let search = match &self.center {
+            TitleBarCenter::SearchInput(_) => TitleBarAction::SearchSettings,
+            TitleBarCenter::Settings { search: None, .. } => TitleBarAction::FindSettings,
+            TitleBarCenter::Settings { search: Some(_), .. } => TitleBarAction::CloseSettingsSearch,
+            _ => TitleBarAction::Search,
+        };
+        self.actions.extend(PAGE_ACTIONS.map(|action| {
+            button(if action == TitleBarAction::Search {
+                search
+            } else {
+                action
+            })
+        }));
+    }
+
+    fn theater_actions(
         &mut self,
-        mode: TitleBarMode,
-        mut build: impl FnMut(TitleBarAction, RefreshState) -> ToolbarButton,
+        incognito: ToolbarButton,
+        live_chat: Option<ToolbarButton>,
+        pin: ToolbarButton,
     ) {
-        let mut button = |action| build(action, self.refresh);
-        match mode {
-            TitleBarMode::Page => {
-                let search = match &self.center {
-                    TitleBarCenter::SearchInput(_) => TitleBarAction::SearchSettings,
-                    TitleBarCenter::Settings { search: None, .. } => TitleBarAction::FindSettings,
-                    TitleBarCenter::Settings { search: Some(_), .. } => {
-                        TitleBarAction::CloseSettingsSearch
-                    }
-                    _ => TitleBarAction::Search,
-                };
-                self.actions.extend(PAGE_ACTIONS.map(|action| {
-                    button(if action == TitleBarAction::Search {
-                        search
-                    } else {
-                        action
-                    })
-                }));
-            }
-            TitleBarMode::Theater { live_chat, pin } => {
-                self.actions = std::iter::once(button(TitleBarAction::Incognito))
-                    .chain(live_chat)
-                    .chain([pin])
-                    .collect();
-            }
-        }
+        self.actions.clear();
+        self.actions.push(incognito);
+        self.actions.extend(live_chat);
+        self.actions.push(pin);
     }
 
     fn render(
@@ -941,8 +927,12 @@ mod tests {
         ToolbarButton::labeled(Button::new(label), label, TOOLBAR_BUTTON)
     }
 
-    fn actions(spec: &mut TitleBarSpec, mode: TitleBarMode) -> Vec<&'static str> {
-        spec.configure_actions(mode, |action, _| test_button(action.id()));
+    fn page_actions(spec: &mut TitleBarSpec) -> Vec<&'static str> {
+        spec.page_actions(|action| test_button(action.id()));
+        labels(spec)
+    }
+
+    fn labels(spec: &TitleBarSpec) -> Vec<&'static str> {
         spec.actions.iter().map(|button| button.label().unwrap()).collect()
     }
 
@@ -971,7 +961,7 @@ mod tests {
                 || test_button("live-room-entry-trigger"),
             );
             assert!(matches!(&spec.center, TitleBarCenter::Tabs(tabs) if tabs[0].is_selected()));
-            assert_eq!(actions(&mut spec, TitleBarMode::Page), expected);
+            assert_eq!(page_actions(&mut spec), expected);
         }
     }
 
@@ -981,10 +971,7 @@ mod tests {
             [(None, "find-settings"), (Some(search_input()), "close-settings-search")]
         {
             let mut settings = spec(TitleBarCenter::Settings { tabs: Vec::new(), search }, Vec::new());
-            assert_eq!(
-                actions(&mut settings, TitleBarMode::Page),
-                [expected, "global-refresh", "global-incognito"]
-            );
+            assert_eq!(page_actions(&mut settings), [expected, "global-refresh", "global-incognito"]);
         }
     }
 
@@ -1009,14 +996,14 @@ mod tests {
         let mut search = spec(TitleBarCenter::SearchInput(search_input()), vec![]);
         assert!(search.center.is_search());
         assert_eq!(
-            actions(&mut search, TitleBarMode::Page),
+            page_actions(&mut search),
             ["search-settings", "global-refresh", "global-incognito"],
         );
         let mut topics = spec(TitleBarCenter::dynamics(None, Some(search_input()), Vec::new), vec![]);
         assert!(matches!(topics.center, TitleBarCenter::TopicSearch(_)));
         assert!(topics.center.is_search());
         assert_eq!(
-            actions(&mut topics, TitleBarMode::Page),
+            page_actions(&mut topics),
             ["global-search", "global-refresh", "global-incognito"],
         );
     }
@@ -1032,7 +1019,7 @@ mod tests {
         let mut feed = spec(feed, ["dynamic-topics", "dynamic-compose"].map(test_button).into());
         assert!(matches!(&feed.center, TitleBarCenter::Tabs(tabs) if tabs.len() == 2));
         assert_eq!(
-            actions(&mut feed, TitleBarMode::Page),
+            page_actions(&mut feed),
             [
                 "dynamic-topics",
                 "dynamic-compose",
@@ -1061,16 +1048,15 @@ mod tests {
         ] {
             let mut spec = spec(TitleBarCenter::PlaybackTitle(title), vec![]);
             assert_eq!(
-                actions(&mut spec, TitleBarMode::Page),
+                page_actions(&mut spec),
                 ["global-search", "global-refresh", "global-incognito"],
             );
-            assert_eq!(
-                actions(
-                    &mut spec,
-                    TitleBarMode::Theater { live_chat, pin: test_button("theater-pin") }
-                ),
-                theater_actions,
+            spec.theater_actions(
+                test_button(TitleBarAction::Incognito.id()),
+                live_chat,
+                test_button("theater-pin"),
             );
+            assert_eq!(labels(&spec), theater_actions);
             assert!(matches!(spec.center, TitleBarCenter::PlaybackTitle(_)));
         }
     }

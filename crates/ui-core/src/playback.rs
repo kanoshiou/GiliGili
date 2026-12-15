@@ -1,6 +1,11 @@
 use std::num::NonZeroU64;
 
-use app_core::{Episode, links::Bvid, pgc::PlaybackEpisode, streams::Codec};
+use app_core::{
+    Episode, VideoCard,
+    links::{Bvid, CommentAnchor},
+    pgc::PlaybackEpisode,
+    streams::Codec,
+};
 use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
 use media_core::{
     playback::{Phase, PictureFit},
@@ -135,6 +140,14 @@ pub enum PlaybackTitlePlacement {
 pub enum FrameOutput<'a> {
     Window(&'a Window),
     Preserve(&'a Window),
+}
+
+#[derive(Clone, Default)]
+pub struct VideoOpen {
+    pub card: Option<VideoCard>,
+    pub playlist: Option<Playlist<Episode>>,
+    pub anchor: Option<CommentAnchor>,
+    pub play_now: bool,
 }
 
 #[derive(Clone)]

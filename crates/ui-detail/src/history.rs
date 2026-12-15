@@ -365,12 +365,12 @@ impl DetailView {
                 });
                 let mut view = Self::build(
                     mode,
-                    snapshot
-                        .and_then(|snapshot| snapshot.card.clone())
-                        .or_else(|| visit.saved.card.clone()),
-                    None,
-                    None,
-                    false,
+                    super::VideoOpen {
+                        card: snapshot
+                            .and_then(|snapshot| snapshot.card.clone())
+                            .or_else(|| visit.saved.card.clone()),
+                        ..Default::default()
+                    },
                     timer,
                     window,
                     cx,
@@ -391,10 +391,7 @@ impl DetailView {
             }
             VisitSource::File(path) => Self::build(
                 PlaybackMode::LocalFile { path: path.clone(), info: LocalInfo::new(cx) },
-                None,
-                None,
-                None,
-                false,
+                Default::default(),
                 timer,
                 window,
                 cx,

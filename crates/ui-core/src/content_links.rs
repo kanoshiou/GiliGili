@@ -5,9 +5,7 @@ use app_core::{
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::AlbumId,
-    links::{
-        Bvid, VideoId, CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, VideoLink,
-    },
+    links::{CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, VideoLink},
     pgc::SeasonLink,
     pgc_browse::FollowResume,
 };
@@ -88,12 +86,8 @@ pub fn video_card_preview(
     owner_id: Option<NonZeroU64>,
     cover: Option<&str>,
 ) -> Option<VideoCard> {
-    let bvid = match &link.id {
-        VideoId::Bv(bvid) => bvid.clone(),
-        VideoId::Av(aid) => Bvid::from_aid(*aid)?,
-    };
     Some(VideoCard {
-        bvid,
+        bvid: link.id.bvid()?.into_owned(),
         title: title.to_owned(),
         owner: owner.to_owned(),
         owner_id,

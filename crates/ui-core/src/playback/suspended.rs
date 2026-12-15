@@ -6,7 +6,7 @@ use std::{
 use app_core::accounts::Purpose;
 use gpui_kit::{App, EntityId, Global, Task, WindowId};
 
-use crate::services::CachePolicy;
+use crate::services::{CachePolicy, ReclaimCaches};
 use crate::{accounts::AccountChanges, incognito::Incognito, navigation::VisitKey, watch_sync};
 
 const RETENTION: Duration = Duration::from_secs(28);
@@ -39,7 +39,7 @@ pub trait SuspendedVisit: Any {
 pub struct SuspendedPlayback {
     entry: Option<Entry>,
     reclaim_images: fn(VisitKey, &mut App),
-    _pressure: gpui_kit::Subscription,
+    _reclaim: gpui_kit::Subscription,
 }
 
 struct Entry {
@@ -64,12 +64,8 @@ impl Entry {
 
 impl SuspendedPlayback {
     pub fn init(reclaim_images: fn(VisitKey, &mut App), cx: &mut App) {
-        let pressure = cx.observe_global::<CachePolicy>(|cx| {
-            if CachePolicy::constrained(cx) {
-                Self::release_if(true, |_| true, cx);
-            }
-        });
-        cx.set_global(Self { entry: None, reclaim_images, _pressure: pressure });
+        let reclaim = cx.observe_global::<ReclaimCaches>(|cx| Self::release_if(true, |_| true, cx));
+        cx.set_global(Self { entry: None, reclaim_images, _reclaim: reclaim });
     }
 
     pub fn can_retain(cx: &App) -> bool {
@@ -87,7 +83,7 @@ impl SuspendedPlayback {
             cx.background_executor()
                 .timer(deadline.saturating_duration_since(Instant::now()))
                 .await;
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 Self::release_if(true, |entry| entry.key == key && entry.deadline == deadline, cx)
             });
         });

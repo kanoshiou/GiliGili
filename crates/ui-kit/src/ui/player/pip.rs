@@ -1393,7 +1393,11 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             || self.scrubbing && !self.locked
             || window.is_window_active() && (self.keyboard_reveal || descendant_focused);
         let presence = Presence::new("pip-tools", show_tools)
-            .transition(Transition::new(if show_tools { Duration::ZERO } else { ui::motion::MENU }))
+            .transition(Transition::new(if show_tools {
+                Duration::ZERO
+            } else {
+                ui::motion::MENU
+            }))
             .sample(window, cx);
         if presence.should_render() && !show_tools && !window.is_window_active() {
             window.request_animation_frame_while_inactive();

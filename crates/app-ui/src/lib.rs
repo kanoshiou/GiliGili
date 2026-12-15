@@ -39,7 +39,7 @@ use gpui_kit::{
 };
 
 use app_core::{
-    Application, Episode,
+    Application,
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::{DetailTarget, DynamicId},
@@ -88,11 +88,12 @@ use ui_core::{
     browser, diagnostics, incognito, media_session, preferences, shortcuts, sponsor,
     content_links::{LinkPlayback, PlaybackLink, SeasonOpen},
     navigation::SettingsSection,
-    playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback},
+    playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback, VideoOpen},
     snapshot::FollowSnapshotChanged,
     watch_sync,
     services::{
-        CurrentSettings, DataWork, LocalHistory, Services, application, local_data, playback_backend,
+        CurrentSettings, DataWork, LocalHistory, ReclaimCaches, Services, application, local_data,
+        playback_backend,
     },
 };
 pub use ui_core::playback::ListPlayback;
@@ -527,13 +528,8 @@ impl MainView {
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
-        cx.observe_global::<ui_core::services::CachePolicy>(|view, cx| {
-            if ui_core::services::CachePolicy::constrained(cx) {
-                view.history.discard_recent(cx);
-                ui_core::feed::VideoIntent::clear(cx);
-            }
-        })
-        .detach();
+        cx.observe_global::<ReclaimCaches>(|view, cx| view.history.discard_recent(cx))
+            .detach();
         cx.observe_global::<ui_core::feed::PlatformBlocksChanged>(Self::reload_platform_blocks)
             .detach();
         view.apply_theme(window, cx);
@@ -829,20 +825,12 @@ impl MainView {
                 let search = cx.new(|cx| SearchView::new(window, settings, cx));
                 let events =
                     cx.subscribe_in(&search, window, |view, search, event: &OpenContent, window, cx| {
-                        if view.current_search() != Some(&search) {
+                        if view.current_search() != Some(search) {
                             return;
                         }
                         match event {
-                            OpenContent::Video { link, card, playlist, anchor, play_now } => {
-                                view.open_detail(
-                                    link.clone(),
-                                    card.clone().map(Into::into),
-                                    playlist.clone(),
-                                    *anchor,
-                                    *play_now,
-                                    window,
-                                    cx,
-                                );
+                            OpenContent::Video(link, open) => {
+                                view.open_detail(link.clone(), open.clone(), window, cx);
                             }
                             OpenContent::Link { target, play_now } => {
                                 view.open_link_target_with_playback(
@@ -876,11 +864,11 @@ impl MainView {
                                 view.messages.update(cx, |monitor, cx| monitor.set_unread(counts, cx));
                             }
                         }
-                        _ if view.current_messages() != Some(&messages) => {}
+                        _ if view.current_messages() != Some(messages) => {}
                         MessageEvent::Open(url) => view.open_content_url(url, window, cx),
                         MessageEvent::OpenContent(target) => view.open_link_target(target, window, cx),
                         MessageEvent::SelectTab(tab) => {
-                            view.open_message_tab(*tab, &messages, window, cx)
+                            view.open_message_tab(*tab, messages, window, cx)
                         }
                     },
                 );
@@ -1123,10 +1111,11 @@ impl MainView {
     ) {
         self.open_detail(
             playback.playlist().current().playback_link(playback.from_beginning()),
-            None,
-            Some(playback.playlist().clone()),
-            None,
-            true,
+            VideoOpen {
+                playlist: Some(playback.playlist().clone()),
+                play_now: true,
+                ..Default::default()
+            },
             window,
             cx,
         );
@@ -1135,23 +1124,17 @@ impl MainView {
     fn open_detail(
         &mut self,
         link: VideoLink,
-        preview: Option<detail::DetailPreview>,
-        playlist: Option<Playlist<Episode>>,
-        anchor: Option<CommentAnchor>,
-        play_now: bool,
+        open: VideoOpen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_detail_with_presentation(link, preview, playlist, anchor, play_now, None, window, cx);
+        self.open_detail_with_presentation(link, open, None, window, cx);
     }
 
     fn open_detail_with_presentation(
         &mut self,
         link: VideoLink,
-        preview: Option<detail::DetailPreview>,
-        playlist: Option<Playlist<Episode>>,
-        anchor: Option<CommentAnchor>,
-        play_now: bool,
+        open: VideoOpen,
         continuation: Option<PlayerContinuation>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1163,16 +1146,7 @@ impl MainView {
         };
         let detail = self.push_detail(departure, window, cx, |view, window, cx| {
             cx.new(|cx| {
-                let mut detail = DetailView::new(
-                    link,
-                    preview,
-                    playlist,
-                    anchor,
-                    play_now,
-                    view.timer.clone(),
-                    window,
-                    cx,
-                );
+                let mut detail = DetailView::new(link, open, view.timer.clone(), window, cx);
                 detail.set_danmaku_preferences(view.settings.danmaku.clone(), None, cx);
                 detail
             })
@@ -1447,7 +1421,7 @@ impl MainView {
                     };
                     let play_now = !matches!(event.action, RelatedAction::Open);
                     view.open_detail_with_presentation(
-                        link, Some(card.into()), None, None, play_now, continuation, window, cx,
+                        link, VideoOpen { card: Some(card), play_now, ..Default::default() }, continuation, window, cx,
                     );
                 }
             },
@@ -2706,10 +2680,9 @@ fn run_with(
         application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());
         cx.set_global(incognito);
         SuspendedPlayback::init(ui::release_visit_images, cx);
-        cx.observe_global::<ui_core::services::CachePolicy>(|cx| {
-            if ui_core::services::CachePolicy::constrained(cx) {
-                navigation::PageSnapshotCache::clear(cx);
-            }
+        cx.observe_global::<ReclaimCaches>(|cx| {
+            navigation::PageSnapshotCache::clear(cx);
+            ui_core::feed::VideoIntent::clear(cx);
         })
         .detach();
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);

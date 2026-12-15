@@ -72,7 +72,6 @@ use media_core::{
     playback::{
         Command, Phase, Player, PlayerOptions, Start, StartupStage, StartupTrace, Status, Update,
     },
-    playlist::Playlist,
     source::Source,
 };
 use ui_comments::{CommentsPresentation, CommentsView, HistoryComments};
@@ -86,7 +85,7 @@ use ui_core::{
     },
     playback::{
         Departure, FrameOutput, PlaybackSurface, PlaybackTitlePlacement, Presentation, ResumeScope,
-        SuspendedPlayback, update_in_owner_window,
+        SuspendedPlayback, VideoOpen, update_in_owner_window,
     },
     preferences::{
         CommentPrefs, FeedWidth, InteractionPrefs, Settings, VideoPrefs,
@@ -413,27 +412,27 @@ pub enum RelatedAction {
 
 const COVER_FADE: Duration = Duration::from_millis(130);
 
-pub struct DetailPreview {
-    pub card: VideoCard,
-    pub cid: Option<NonZeroU64>,
-}
-
-impl DetailPreview {
-    fn episode(link: &VideoLink, episode: &Episode) -> Option<Self> {
-        if episode.link.id != link.id || episode.link.part != link.part {
-            return None;
-        }
-        let mut card =
-            content_links::video_card_preview(link, &episode.title, "", None, episode.cover.as_deref())?;
-        card.duration = episode.duration;
-        Some(Self { card, cid: episode.cid })
-    }
-}
-
-impl From<VideoCard> for DetailPreview {
-    fn from(card: VideoCard) -> Self {
-        Self { card, cid: None }
-    }
+fn detail_preview(
+    link: &VideoLink,
+    episode: Option<&Episode>,
+    card: Option<VideoCard>,
+) -> (Option<VideoCard>, Option<NonZeroU64>) {
+    let episode = episode.filter(|episode| episode.link.id == link.id && episode.link.part == link.part);
+    let card = card
+        .filter(|card| link.id.bvid().as_deref() == Some(&card.bvid))
+        .or_else(|| {
+            let episode = episode?;
+            let mut card = content_links::video_card_preview(
+                link,
+                &episode.title,
+                "",
+                None,
+                episode.cover.as_deref(),
+            )?;
+            card.duration = episode.duration;
+            Some(card)
+        });
+    (card, episode.and_then(|episode| episode.cid))
 }
 
 enum DetailMetadata {
@@ -564,30 +563,18 @@ impl EventEmitter<SeasonEvent> for DetailView {}
 impl DetailView {
     pub fn new(
         link: VideoLink,
-        preview: Option<DetailPreview>,
-        playlist: Option<Playlist<Episode>>,
-        anchor: Option<CommentAnchor>,
-        play_now: bool,
+        mut open: VideoOpen,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let preview =
-            preview.or_else(|| ui_core::feed::VideoIntent::card(&link.id, window, cx).map(Into::into));
-        let preview = preview.or_else(|| DetailPreview::episode(&link, playlist.as_ref()?.current()));
-        let hint = preview
-            .as_ref()
-            .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
-        let mut view = Self::build(
-            PlaybackMode::vod(link),
-            preview.map(|preview| preview.card),
-            playlist,
-            anchor,
-            play_now,
-            timer,
-            window,
-            cx,
-        );
+        let card = open
+            .card
+            .or_else(|| ui_core::feed::VideoIntent::card(&link.id, window, cx));
+        let (card, hint) =
+            detail_preview(&link, open.playlist.as_ref().map(|list| list.current()), card);
+        open.card = card;
+        let mut view = Self::build(PlaybackMode::vod(link), open, timer, window, cx);
         view.play_on_load |= view.options.autoplay;
         view.fetch_detail_with_hint(hint, window, cx);
         view
@@ -601,10 +588,7 @@ impl DetailView {
     ) -> Self {
         let view = Self::build(
             PlaybackMode::LocalFile { path, info: LocalInfo::new(cx) },
-            None,
-            None,
-            None,
-            true,
+            VideoOpen { play_now: true, ..Default::default() },
             timer,
             window,
             cx,
@@ -628,10 +612,10 @@ impl DetailView {
         link.start = start;
         let mut view = Self::build(
             PlaybackMode::Season { link, playback: season },
-            None,
-            None,
-            None,
-            start.is_some() || matches!(open, ui_core::content_links::SeasonOpen::Resume(_)),
+            VideoOpen {
+                play_now: start.is_some() || matches!(open, content_links::SeasonOpen::Resume(_)),
+                ..Default::default()
+            },
             timer,
             window,
             cx,
@@ -660,10 +644,7 @@ impl DetailView {
 
     fn build(
         mode: PlaybackMode,
-        card: Option<VideoCard>,
-        playlist: Option<Playlist<Episode>>,
-        anchor: Option<CommentAnchor>,
-        play_now: bool,
+        VideoOpen { card, playlist, anchor, play_now }: VideoOpen,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -736,11 +717,7 @@ impl DetailView {
                 view.reset_related_videos();
                 cx.notify();
             }),
-            cx.observe_global::<ui_core::services::CachePolicy>(|view, cx| {
-                if ui_core::services::CachePolicy::constrained(cx) {
-                    view.next_episode = None;
-                }
-            }),
+            cx.observe_global::<ui_core::services::ReclaimCaches>(|view, _| view.next_episode = None),
             cx.observe_global::<Incognito>(Self::browse_context_changed),
             cx.observe_global::<AccountChanges>(Self::browse_context_changed),
             cx.observe_global::<WatchedCleared>(Self::watched_context_changed),
@@ -874,7 +851,7 @@ impl DetailView {
 
     fn fetch_detail_with_hint(
         &mut self,
-        hint: Option<(Bvid, NonZeroU64)>,
+        hint: Option<NonZeroU64>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -907,7 +884,8 @@ impl DetailView {
                 self.play_on_load
                     && (start.is_some() || link.part.is_some() || !cx.global::<Incognito>().is_enabled())
             })
-            .and_then(|(bvid, cid)| {
+            .and_then(|cid| {
+                let bvid = self.card.as_ref()?.bvid.clone();
                 let cid = if start.is_some() || link.part.is_some() {
                     cid
                 } else {
@@ -3049,6 +3027,35 @@ fn timestamp(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{ContentAccess, NarrowContentTab};
+
+    #[test]
+    fn playlist_hint_requires_the_requested_video_and_part_even_with_a_card() {
+        use super::*;
+        let link = VideoLink {
+            id: VideoId::Av(NonZeroU64::MIN),
+            part: None,
+            start: None,
+        };
+        let mut episode = Episode {
+            link: link.clone(),
+            title: "列表标题".into(),
+            cid: Some(NonZeroU64::MIN),
+            duration: None,
+            cover: None,
+        };
+        let card = content_links::video_card_preview(&link, "卡片标题", "作者", None, None);
+        let (card, cid) = detail_preview(&link, Some(&episode), card);
+        assert_eq!(card.unwrap().owner, "作者");
+        assert_eq!(cid, episode.cid);
+        episode.link.part = Some(std::num::NonZeroU32::MIN);
+        let (card, cid) = detail_preview(&link, Some(&episode), None);
+        assert!(card.is_none() && cid.is_none());
+        episode.link.part = None;
+        episode.link.id = VideoId::Av(NonZeroU64::new(2).unwrap());
+        let wrong = content_links::video_card_preview(&episode.link, "错误标题", "", None, None);
+        let (card, cid) = detail_preview(&link, Some(&episode), wrong);
+        assert!(card.is_none() && cid.is_none());
+    }
 
     #[test]
     fn playback_clock_and_volume_acknowledgements_leave_the_page_unchanged() {

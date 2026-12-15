@@ -42,6 +42,14 @@ impl CardKind {
     }
 }
 
+pub(super) struct ResultCard<'a> {
+    pub index: usize,
+    pub item: &'a SearchItem,
+    pub keyword: &'a str,
+    pub focus: Option<FocusHandle>,
+    pub selected: bool,
+}
+
 struct ResultGroup<'a> {
     kind: CardKind,
     grid: CardGrid,
@@ -76,11 +84,7 @@ impl SearchView {
             let columns = ((width + gap) / (minimum * scale + gap))
                 .floor()
                 .clamp(1., f32::from(maximum)) as u16;
-            CardGrid {
-                columns,
-                gap,
-                width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
-            }
+            CardGrid::fit(width, gap, columns)
         };
         let mut by_kind = BTreeMap::new();
         for (index, item) in results.ready.visible_items(self.visibility()) {
@@ -194,16 +198,21 @@ impl SearchView {
                         }
                     })
                     .children(group.items.into_iter().map(|(index, item)| {
-                        let focus = interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
-                        let keyword = &results.key.keyword;
-                        let selected = active == Some(index);
-                        let tile = VideoTile::new(width, scale, window);
+                        let result = ResultCard {
+                            index,
+                            item,
+                            keyword: &results.key.keyword,
+                            focus: interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx)),
+                            selected: active == Some(index),
+                        };
                         let card = match &item.kind {
-                            SearchKind::Article { subtitle } => {
-                                self.result_row(index, item, subtitle, keyword, focus, selected, cx)
-                            }
+                            SearchKind::Article { subtitle } => self.result_row(result, subtitle, cx),
                             _ => self.distinct_card(
-                                index, item, tile, keyword, focus, selected, combined, window, cx,
+                                result,
+                                VideoTile::new(width, scale, window),
+                                combined,
+                                window,
+                                cx,
                             ),
                         };
                         if rail.is_some() {
@@ -297,17 +306,14 @@ impl SearchView {
                         let Some(video) = item.video() else {
                             return div().into_any_element();
                         };
-                        let focus = interactive.then(|| keys.borrow_mut().card_focus(&index, cx));
-                        view.video_result(
+                        let result = ResultCard {
                             index,
                             item,
-                            video,
-                            tile,
-                            &keyword,
-                            focus,
-                            active == Some(index),
-                            cx,
-                        )
+                            keyword: &keyword,
+                            focus: interactive.then(|| keys.borrow_mut().card_focus(&index, cx)),
+                            selected: active == Some(index),
+                        };
+                        view.video_result(result, video, tile, cx)
                     })
                 })
                 .unwrap_or_default()
@@ -331,9 +337,7 @@ impl SearchView {
     pub(super) fn open_card(
         &self,
         card: Stateful<Div>,
-        index: usize,
-        item: &SearchItem,
-        focus: Option<FocusHandle>,
+        ResultCard { index, item, focus, .. }: ResultCard<'_>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let palette = self.palette;
@@ -360,16 +364,13 @@ impl SearchView {
 
     fn distinct_card(
         &self,
-        index: usize,
-        item: &SearchItem,
+        result: ResultCard<'_>,
         tile: VideoTile,
-        keyword: &str,
-        focus: Option<FocusHandle>,
-        selected: bool,
         combined: bool,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ResultCard { index, item, keyword, ref focus, selected } = result;
         let palette = self.palette;
         let title = || {
             div()
@@ -565,7 +566,7 @@ impl SearchView {
             .min_w_0()
             .w_full()
             .when(selected, |card| card.child(selection_outline(palette)));
-        self.open_card(card, index, item, focus, cx).into_any_element()
+        self.open_card(card, result, cx).into_any_element()
     }
 
     fn card_metadata(&self, values: impl IntoIterator<Item = String>) -> Div {

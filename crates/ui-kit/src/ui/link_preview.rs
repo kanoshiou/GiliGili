@@ -43,8 +43,15 @@ struct Cache(VecDeque<(Url, Entity<State>)>);
 
 impl Global for Cache {}
 
+pub(super) fn clear(cx: &mut App) {
+    if cx.has_global::<Cache>() {
+        cx.global_mut::<Cache>().0.clear();
+    }
+}
+
 fn cacheable(cx: &App) -> bool {
-    !cx.try_global::<Incognito>().is_some_and(|mode| mode.is_enabled())
+    !super::ImageCache::pressured(cx)
+        && !cx.try_global::<Incognito>().is_some_and(|mode| mode.is_enabled())
 }
 
 fn entry(url: &Url, cx: &mut App) -> Entity<State> {
@@ -58,7 +65,17 @@ fn entry(url: &Url, cx: &mut App) -> Entity<State> {
             _ => {}
         }
     }
-    cx.new(|_| State::Idle)
+    cx.new(|cx| {
+        cx.on_release(|state, cx| {
+            if let State::Finished(_, Some(preview)) = state
+                && let Some(image) = preview.image.take()
+            {
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+        })
+        .detach();
+        State::Idle
+    })
 }
 
 struct Card {
@@ -456,6 +473,32 @@ mod tests {
             let trigger = div().debug_selector(|| "link".into()).w(px(150.)).h(px(24.));
             card(1, self.0.clone(), Palette::LIGHT, Bounds::default(), trigger, window)
         }
+    }
+
+    #[test]
+    fn reclaiming_previews_keeps_the_open_card_alive_but_forgets_the_cached_page() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let url = Url::parse("https://example.org/article").unwrap();
+        let (_, cx) = app.add_window_view(|window, cx| {
+            crate::ui::begin_image_cache_frame(window, 1, crate::ui::ImageClaimScope::Visit, cx);
+            Link(url.clone())
+        });
+        let open = cx.update(|_, cx| {
+            let state = entry(&url, cx);
+            state.update(cx, |state, _| {
+                *state = State::Finished(Instant::now() + Duration::from_secs(60), None)
+            });
+            cx.default_global::<Cache>().0.push_back((url.clone(), state.clone()));
+            assert_eq!(entry(&url, cx), state);
+            cx.set_global(services::ReclaimCaches);
+            state
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(open.read(cx), State::Finished(..)));
+            assert!(matches!(entry(&url, cx).read(cx), State::Idle));
+        });
     }
 
     #[test]

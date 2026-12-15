@@ -7,8 +7,8 @@ use app_core::{
     streams::{LiveQuality, LiveStream},
 };
 use gpui_kit::{
-    AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task,
-    Window, div, prelude::*, px,
+    AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task, Window,
+    div, prelude::*, px,
 };
 use media_core::{
     playback::{Mode, Phase, PictureFit, Player},

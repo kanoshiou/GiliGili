@@ -30,7 +30,7 @@ impl Glide {
             .filter(|period| elapsed.abs_diff(*period) <= *period / 4)
             .unwrap_or(elapsed);
         self.last += step;
-        self.remaining = self.remaining * (-step.as_secs_f32() / DECAY_SECONDS).exp();
+        self.remaining *= (-step.as_secs_f32() / DECAY_SECONDS).exp();
         self.position = if self.remaining.abs() <= SETTLED {
             self.target
         } else {

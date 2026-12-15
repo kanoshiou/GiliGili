@@ -1,4 +1,4 @@
-use ui_core::services::DataWork;
+use ui_core::services::{DataWork, ReclaimCaches, WatchedCleared};
 
 use app_core::NetworkPrefs;
 use gpui_kit::{
@@ -12,8 +12,6 @@ use gpui_kit::{
     prelude::*,
     rems,
 };
-
-use ui_core::services::WatchedCleared;
 
 use crate::{
     Incognito, LocalHistory, SettingsView, local_data, cache_path::CachePathEditor,
@@ -206,6 +204,7 @@ impl SettingsView {
                     api.catalog().clear_cache();
                     api.snapshots().clear();
                     ui::clear_cover_assets(window, cx);
+                    cx.set_global(ReclaimCaches);
                     view.maintenance.cache_cleared = true;
                     cx.notify();
                 })),

@@ -15,7 +15,7 @@ use media_core::{
 
 use crate::{
     CommentSource, Destination, DynamicsScreen, MainView, Page, PageContent, Route, Settings,
-    SuspendedPlayback, VideoId, VideoLink, application, navigation::PageSnapshotCache, ui,
+    SuspendedPlayback, VideoId, VideoLink, VideoOpen, application, navigation::PageSnapshotCache, ui,
 };
 
 pub const VIDEOS: usize = 100;
@@ -150,7 +150,7 @@ impl<F: Fn(Sample)> Session<F> {
                 cx,
                 |main, window, cx| {
                     let link = VideoLink { id: VideoId::Av(id), part: None, start: None };
-                    main.open_detail(link, None, None, None, true, window, cx);
+                    main.open_detail(link, VideoOpen { play_now: true, ..Default::default() }, window, cx);
                 },
                 |route, cx| matches!(route, Route::Detail { view, .. } if view.read(cx).playing_sample(id, cx)),
             ).await?;

@@ -16,7 +16,7 @@ use ui_kit::{
     ui::{self, feedback::Feedback},
 };
 
-use crate::{MainView, account_view::offer_login, navigation::Route};
+use crate::{MainView, VideoOpen, account_view::offer_login, navigation::Route};
 
 impl MainView {
     pub(crate) fn run_video_card_action(
@@ -27,7 +27,16 @@ impl MainView {
     ) {
         match action {
             VideoCardAction::Play(link, anchor) => {
-                self.open_detail(link.clone(), None, None, *anchor, true, window, cx);
+                self.open_detail(
+                    link.clone(),
+                    VideoOpen {
+                        anchor: *anchor,
+                        play_now: true,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
             }
             VideoCardAction::Write(action, revision, feedback) => {
                 if video_card_account_current(*revision, window, cx) {

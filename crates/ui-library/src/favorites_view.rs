@@ -468,6 +468,14 @@ impl FavoritesView {
             }
             _ => {}
         });
+        if options.directory.is_some() {
+            cx.observe_global::<ui_core::services::ReclaimCaches>(|view, _| {
+                if let Some(directory) = &mut view.directory {
+                    directory.recent.clear();
+                }
+            })
+            .detach();
+        }
         let mut view = Self {
             directory: options
                 .directory

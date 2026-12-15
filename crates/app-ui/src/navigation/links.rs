@@ -12,7 +12,7 @@ use gpui_kit::{Context, Window};
 use ui_core::content_links::{LinkPlayback, NativePageLink, PlaybackLink, SeasonOpen};
 
 use crate::{
-    MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view,
+    VideoOpen, MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view,
     space_view::SpaceSubpage,
 };
 
@@ -108,16 +108,25 @@ impl MainView {
                 link.start = playback.history_start.or(link.start);
                 self.open_detail(
                     link,
-                    None,
-                    None,
-                    None,
-                    playback.play_now || playback.history_start.is_some(),
+                    VideoOpen {
+                        play_now: playback.play_now || playback.history_start.is_some(),
+                        ..Default::default()
+                    },
                     window,
                     cx,
                 );
             }
             LinkTarget::VideoComment(link, anchor) => {
-                self.open_detail(link.clone(), None, None, Some(*anchor), playback.play_now, window, cx);
+                self.open_detail(
+                    link.clone(),
+                    VideoOpen {
+                        anchor: Some(*anchor),
+                        play_now: playback.play_now,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
             }
             LinkTarget::Page(url) => {
                 let Some(page) = NativePageLink::from_url(url) else {

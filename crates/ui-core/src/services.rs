@@ -33,8 +33,19 @@ impl Services {
     ) {
         cx.set_global(Self { application, local_data, playback_backend });
         CachePolicy::install(cx);
+        cx.observe_global::<ReclaimCaches>(|cx| {
+            let api = cx.global::<Self>().application.clone();
+            cx.background_executor()
+                .spawn(async move { api.catalog().release_disk_backed_cache() })
+                .detach();
+        })
+        .detach();
     }
 }
+
+pub struct ReclaimCaches;
+
+impl Global for ReclaimCaches {}
 
 pub struct CachePolicy {
     pressure: bool,
@@ -53,9 +64,9 @@ impl CachePolicy {
 
             let monitor = Monitor::start();
             while let Ok(pressure) = monitor.recv().await {
-                cx.update(|cx| cx.global_mut::<Self>().pressure = pressure == Pressure::Elevated);
+                cx.update(|cx| Self::set_pressure(pressure == Pressure::Elevated, cx));
             }
-            cx.update(|cx| cx.global_mut::<Self>().pressure = false);
+            cx.update(|cx| Self::set_pressure(false, cx));
         });
         cx.set_global(Self {
             pressure: false,
@@ -63,6 +74,13 @@ impl CachePolicy {
             _monitor: monitor,
         });
         Self::record_activity(cx);
+    }
+
+    fn set_pressure(pressure: bool, cx: &mut App) {
+        let state = cx.global_mut::<Self>();
+        if !std::mem::replace(&mut state.pressure, pressure) && pressure {
+            cx.set_global(ReclaimCaches);
+        }
     }
 
     pub fn constrained(cx: &App) -> bool {
@@ -88,7 +106,8 @@ impl CachePolicy {
                     if deadline > cx.background_executor().now() {
                         return Some(deadline);
                     }
-                    cx.global_mut::<Self>().deadline.set(None);
+                    cx.global::<Self>().deadline.set(None);
+                    cx.set_global(ReclaimCaches);
                     None
                 }) else {
                     break;
@@ -211,7 +230,11 @@ mod tests {
     #[test]
     fn activity_delays_one_idle_trim_and_does_not_override_system_pressure() {
         let app = TestAppContext::build(TestDispatcher::new(0), None);
+        let reclaims = std::rc::Rc::new(Cell::new(0));
         app.update(|cx| {
+            let observed = reclaims.clone();
+            cx.observe_global::<ReclaimCaches>(move |_| observed.set(observed.get() + 1))
+                .detach();
             cx.set_global(CachePolicy {
                 pressure: false,
                 deadline: Cell::default(),
@@ -229,15 +252,21 @@ mod tests {
         assert!(!advance(half));
         app.update(|cx| CachePolicy::record_activity(cx));
         assert!(!advance(half));
+        assert_eq!(reclaims.get(), 0);
         assert!(advance(half));
+        assert_eq!(reclaims.get(), 1);
         assert!(!app.dispatcher.advance_clock_to_next_timer());
         app.update(|cx| {
-            cx.global_mut::<CachePolicy>().pressure = true;
+            CachePolicy::set_pressure(true, cx);
             CachePolicy::record_activity(cx);
             assert!(CachePolicy::constrained(cx));
-            cx.global_mut::<CachePolicy>().pressure = false;
-            assert!(!CachePolicy::constrained(cx));
         });
-        assert!(advance(CachePolicy::IDLE_DELAY));
+        assert_eq!(reclaims.get(), 2);
+        app.update(|cx| CachePolicy::set_pressure(true, cx));
+        app.update(|cx| CachePolicy::set_pressure(false, cx));
+        assert_eq!(reclaims.get(), 2);
+        assert!(!advance(half));
+        assert!(advance(half));
+        assert_eq!(reclaims.get(), 3);
     }
 }

@@ -307,7 +307,7 @@ fn check(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
             passed &= end <= middle + MAX_GROWTH;
         }
     }
-    let final_row = checkpoints.last().ok_or("缺少结束采样")?;
+    let final_row = checkpoints.next_back().ok_or("缺少结束采样")?;
     let peak = rows
         .iter()
         .filter_map(|s| s["peak_rss"].as_u64())

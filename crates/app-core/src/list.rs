@@ -450,15 +450,9 @@ impl EpisodeHistory {
         history: &dyn PlaybackHistory,
         remote: &[RemotePlaybackActivity],
     ) -> HistoryResult<Self> {
-        let videos: Vec<_> = episodes
-            .iter()
-            .map(|episode| match &episode.link.id {
-                VideoId::Bv(bvid) => Some(bvid.clone()),
-                VideoId::Av(aid) => Bvid::from_aid(*aid),
-            })
-            .collect();
+        let videos: Vec<_> = episodes.iter().map(|episode| episode.link.id.bvid()).collect();
         let mut occurrences = HashMap::<_, usize>::new();
-        for bvid in videos.iter().flatten() {
+        for bvid in videos.iter().flatten().map(|id| id.as_ref()) {
             *occurrences.entry(bvid).or_default() += 1;
         }
         let bvids: Vec<_> = occurrences.keys().map(|&bvid| bvid.clone()).collect();
@@ -475,7 +469,7 @@ impl EpisodeHistory {
             .zip(&videos)
             .enumerate()
             .map(|(index, (episode, bvid))| {
-                let bvid = bvid.as_ref()?;
+                let bvid = bvid.as_deref()?;
                 let local = activity.get(bvid).into_iter().flatten().filter_map(|entry| {
                     let matched = match_episode(episode, Some(entry.part), entry.cid).or_else(|| {
                         (entry.cid.is_none()
@@ -566,10 +560,7 @@ impl ListAction {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, episode)| {
-                    let VideoId::Bv(bvid) = &episode.link.id else {
-                        return None;
-                    };
-                    let (recency, point) = resume_with_recency(bvid)?;
+                    let (recency, point) = resume_with_recency(episode.link.id.bvid()?.as_ref())?;
                     episode.link.part.is_none_or(|part| part == point.part).then_some((
                         recency,
                         episode.link.part.is_some(),
@@ -596,6 +587,30 @@ impl ListAction {
 mod tests {
     use super::*;
     use crate::links::VideoLink;
+
+    #[test]
+    fn continue_matches_av_links_to_history_stored_by_bvid() {
+        let episode = Episode {
+            cover: None,
+            link: VideoLink::parse("av170001").unwrap(),
+            cid: None,
+            title: String::new(),
+            duration: None,
+        };
+        let start = ListAction::Continue
+            .start(&[episode], |bvid| {
+                (bvid.as_str() == "BV17x411w7KC").then_some((
+                    1,
+                    ResumePoint {
+                        cid: NonZeroU64::MIN,
+                        part: NonZeroU32::MIN,
+                        position: Duration::from_secs(30),
+                    },
+                ))
+            })
+            .unwrap();
+        assert!(!start.from_beginning);
+    }
 
     #[test]
     fn reverse_starts_at_the_beginning_of_the_last_episode_without_resuming() {

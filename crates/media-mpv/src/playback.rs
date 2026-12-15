@@ -142,27 +142,6 @@ struct MpvPlayer {
     session: Arc<SessionSlot>,
 }
 
-struct PlayerMute {
-    background: OutputGate,
-    segment: bool,
-    applied: bool,
-}
-
-impl PlayerMute {
-    fn desired(&self) -> bool {
-        self.segment || self.background.muted()
-    }
-
-    fn update(&mut self, mpv: &Mpv) -> libmpv2::Result<()> {
-        let muted = self.desired();
-        if muted != self.applied {
-            mpv.set_property("mute", muted)?;
-            self.applied = muted;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 struct PlaybackPause {
     paused: bool,
@@ -560,10 +539,10 @@ fn play<'a>(
         title,
         reporter,
         commands,
-        gate: background_gate,
+        gate,
     } = job;
     let reporter = reporter.as_ref();
-    let Options { start, video, output, mut startup_trace, .. } = options;
+    let Options { start, video, output, startup_trace, .. } = options;
     let (candidates, referer) = match media {
         Source::Online(media) => (media.candidates, Some(media.referer)),
         Source::Local(media) => {
@@ -600,25 +579,29 @@ fn play<'a>(
         Ok(())
     };
     configure().map_err(|error| format!("无法配置播放器（{error}）。"))?;
-    let mut interpolation = interpolation::Session::new(mpv, output.interpolation);
     if let Some(renderer) = renderer.as_mut() {
         renderer.super_resolution.hdr = output.hdr;
         renderer.set_super_resolution(output.super_resolution);
     }
     let mut last_error = "没有可用的播放地址。".to_string();
-    let mut subtitle = SubtitlePlayback::default();
-    let mut mute = PlayerMute {
-        background: background_gate.clone(),
-        segment: false,
-        applied: false,
+    let mut playback = Playback {
+        mpv,
+        commands,
+        reporter,
+        online: referer.is_some(),
+        startup_trace,
+        interpolation: interpolation::Session::new(mpv, output.interpolation),
+        subtitle: SubtitlePlayback::default(),
+        gate,
+        segment_muted: false,
+        muted: false,
+        geometry: VideoOutput {
+            viewport: [0, 0],
+            mirrored: video.mirrored,
+            pacer: FramePacer::default(),
+        },
+        pause: PlaybackPause::new(mpv, start.paused, initial_read_ahead),
     };
-    let mut geometry = VideoOutput {
-        gate: background_gate,
-        viewport: [0, 0],
-        mirrored: video.mirrored,
-        pacer: FramePacer::default(),
-    };
-    let mut pause = PlaybackPause::new(mpv, start.paused, initial_read_ahead);
     let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
     'candidates: while let Some(candidate) = candidates.next() {
@@ -639,47 +622,31 @@ fn play<'a>(
             if reporter.is_closed() {
                 return Ok(());
             }
-            if let Some(trace) = startup_trace {
+            if let Some(trace) = playback.startup_trace {
                 trace.mark(StartupStage::CandidateStarted);
             }
             reporter.begin_attempt();
-            let result = play_url(
-                mpv,
-                renderer,
-                &mut interpolation,
-                &commands,
-                wake,
-                reporter,
-                &candidate,
-                referer.is_some(),
-                &mut subtitle,
-                position,
-                &mut geometry,
-                &mut stream,
-                &mut mute,
-                &mut pause,
-                &mut startup_trace,
-            );
+            let result = play_url(&mut playback, renderer, wake, &candidate, position, &mut stream);
             if (reporter.is_closed() || result.is_err())
-                && let Some(cache) = &pause.suspended
+                && let Some(cache) = &playback.pause.suspended
             {
                 cache.restore(mpv);
             }
             if reporter.is_closed() {
-                for command in commands.try_iter() {
+                for command in playback.commands.try_iter() {
                     capture_frame(renderer.as_ref(), command);
                 }
                 return Ok(());
             }
             if result.is_err()
-                && let Some(trace) = startup_trace
+                && let Some(trace) = playback.startup_trace
             {
                 trace.mark(StartupStage::CandidateFailed);
             }
             match result {
                 Ok(()) => return Ok(()),
                 Err(PlayFailure::Render(error))
-                    if !pause.is_suspended()
+                    if !playback.pause.is_suspended()
                         && renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
                 {
                     position = stream.reopen().or_else(|| playback_position(mpv));
@@ -695,7 +662,7 @@ fn play<'a>(
                     if let Some(renderer) = renderer.as_mut() {
                         renderer.set_wake(Some(wake.clone()));
                     }
-                    if let Some(trace) = startup_trace {
+                    if let Some(trace) = playback.startup_trace {
                         trace.mark(StartupStage::RendererFallbackReady);
                     }
                     eprintln!("GPU 视频输出失败（{error}），正在使用软件输出恢复播放");
@@ -709,7 +676,7 @@ fn play<'a>(
                             StreamError::MissingAudio.to_string()
                         }
                     };
-                    if pause.is_suspended() {
+                    if playback.pause.is_suspended() {
                         break 'candidates;
                     }
                     match stream.retry() {
@@ -799,7 +766,6 @@ fn local_video(parts: &[(PathBuf, u64)]) -> Result<String, String> {
 }
 
 struct VideoOutput {
-    gate: OutputGate,
     viewport: [u32; 2],
     mirrored: bool,
     pacer: FramePacer,
@@ -811,47 +777,226 @@ struct ScheduledFrame {
     deadline: Instant,
 }
 
-fn play_url(
-    mpv: &Mpv,
-    renderer: &mut Option<Renderer<'_>>,
-    interpolation: &mut interpolation::Session<'_>,
-    commands: &mpsc::Receiver<Command>,
-    wake: &Arc<Wake>,
-    reporter: &Reporter,
-    candidate: &MediaCandidate,
+struct Playback<'a> {
+    mpv: &'a Mpv,
+    commands: mpsc::Receiver<Command>,
+    reporter: &'a Reporter,
     online: bool,
-    subtitle: &mut SubtitlePlayback,
+    startup_trace: Option<StartupTrace>,
+    interpolation: interpolation::Session<'a>,
+    subtitle: SubtitlePlayback,
+    geometry: VideoOutput,
+    gate: OutputGate,
+    segment_muted: bool,
+    muted: bool,
+    pause: PlaybackPause,
+}
+
+#[derive(Default)]
+struct FrameQueue {
+    pending: Option<Frame>,
+    scheduled: Option<ScheduledFrame>,
+    retry: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Changes {
+    status: bool,
+    redraw: bool,
+}
+
+impl Playback<'_> {
+    fn desired_mute(&self) -> bool {
+        self.segment_muted || self.gate.muted()
+    }
+
+    fn update_mute(&mut self) -> libmpv2::Result<()> {
+        let muted = self.desired_mute();
+        if muted != self.muted {
+            self.mpv.set_property("mute", muted)?;
+            self.muted = muted;
+        }
+        Ok(())
+    }
+
+    fn reset_timing(&mut self, measurements: &mut Measurements) {
+        self.interpolation.reset();
+        self.geometry.pacer.reset();
+        measurements.reset_render();
+    }
+
+    fn discard_frames(&mut self, frames: &mut FrameQueue, measurements: &mut Measurements) {
+        *frames = FrameQueue::default();
+        self.reporter.discard_frame();
+        self.reset_timing(measurements);
+    }
+
+    fn control(
+        &mut self,
+        command: Command,
+        renderer: &mut Option<Renderer<'_>>,
+        stream: &mut StreamState,
+        frames: &mut FrameQueue,
+        measurements: &mut Measurements,
+        phase: &Phase,
+    ) -> libmpv2::Result<Changes> {
+        let mut changes = Changes::default();
+        let mpv = self.mpv;
+        match command {
+            Command::SetDisplay(display) => {
+                self.geometry.pacer.set_display(display);
+                if let Some(output) = &mut frames.scheduled {
+                    output.deadline = self.geometry.pacer.deadline(output.target).min(output.target);
+                }
+                measurements.reset_timings();
+            }
+            Command::Resize(size) => {
+                self.geometry.viewport = size;
+                #[cfg(not(target_os = "macos"))]
+                self.interpolation.discard();
+                measurements.reset_timings();
+                changes.redraw = *phase != Phase::Playing;
+            }
+            Command::SetMirror(mirrored) => {
+                self.geometry.mirrored = mirrored;
+                #[cfg(not(target_os = "macos"))]
+                self.interpolation.discard();
+                measurements.reset_timings();
+                changes.redraw = true;
+            }
+            command @ Command::CaptureFrame { .. } => capture_frame(renderer.as_ref(), command),
+            Command::SetInterpolation(settings) => {
+                if let Some(renderer) = renderer {
+                    renderer.redraw();
+                    changes.redraw = true;
+                }
+                self.interpolation.prefs = settings;
+                self.interpolation.reset();
+                measurements.reset_render();
+                changes.status = true;
+            }
+            Command::SetHdrOutput(hdr) => {
+                if let Some(renderer) = renderer {
+                    renderer.super_resolution.hdr = hdr;
+                    renderer.redraw();
+                }
+                changes.redraw = true;
+                changes.status = true;
+            }
+            Command::SetSuperResolution(mode) => {
+                if let Some(renderer) = renderer {
+                    renderer.set_super_resolution(mode);
+                }
+                changes.redraw = true;
+                changes.status = true;
+            }
+            Command::SetSubtitle { file, revision } => {
+                self.subtitle = SubtitlePlayback { file, revision, error: None };
+                if stream.ready() {
+                    self.subtitle.apply(mpv);
+                }
+                changes.status = true;
+            }
+            Command::Suspend => {
+                if self.pause.suspend(mpv)? {
+                    self.discard_frames(frames, measurements);
+                    if let Some(renderer) = renderer {
+                        renderer.trim();
+                        renderer.super_resolution.monitor = Default::default();
+                    }
+                    changes.status = true;
+                }
+            }
+            Command::Resume { paused } => {
+                let was_suspended = self.pause.is_suspended();
+                self.pause.resume(mpv, paused)?;
+                if was_suspended && let Some(renderer) = renderer {
+                    renderer.redraw();
+                    changes.redraw = true;
+                }
+                changes.status = true;
+            }
+            Command::SetSegmentMute(muted) => self.segment_muted = muted,
+            Command::SetVolume(volume) => {
+                mpv.set_property("volume", f64::from(volume))?;
+                changes.status = true;
+            }
+            Command::Rotate(degrees) => {
+                self.interpolation.reset();
+                measurements.reset_render();
+                mpv.set_property("video-rotate", i64::from(degrees))?;
+                changes.status = true;
+            }
+            Command::SetSpeed(speed) => {
+                self.reset_timing(measurements);
+                mpv.set_property("speed", speed)?;
+                changes.status = true;
+            }
+            Command::TogglePause | Command::SetPaused(_) => {
+                self.reset_timing(measurements);
+                self.pause.paused = if let Command::SetPaused(paused) = command {
+                    paused
+                } else {
+                    !self.pause.paused
+                };
+                self.pause.apply(mpv)?;
+                changes.status = true;
+            }
+            Command::SeekTo { .. } | Command::Replay { .. } => {
+                stream.command(&command);
+                self.discard_frames(frames, measurements);
+                if let Command::SeekTo { position, .. } = command {
+                    mpv.command("seek", &[&position.to_string(), "absolute+exact"])?;
+                } else {
+                    mpv.command("seek", &["0", "absolute+exact"])?;
+                    self.pause.paused = false;
+                    self.pause.apply(mpv)?;
+                }
+                changes.status = true;
+            }
+        }
+        Ok(changes)
+    }
+}
+
+fn play_url(
+    playback: &mut Playback<'_>,
+    renderer: &mut Option<Renderer<'_>>,
+    wake: &Wake,
+    candidate: &MediaCandidate,
     start: Option<Duration>,
-    geometry: &mut VideoOutput,
     stream: &mut StreamState,
-    mute: &mut PlayerMute,
-    pause: &mut PlaybackPause,
-    startup_trace: &mut Option<StartupTrace>,
 ) -> Result<(), PlayFailure> {
+    let mpv = playback.mpv;
+    let reporter = playback.reporter;
+    let online = playback.online;
     let stream_error = |error| format!("无法播放媒体流（{error}）。");
     let split_audio = candidate.audio.as_ref().filter(|_| online && renderer.is_some());
     let mut audio_backups = split_audio.into_iter().flat_map(|audio| &audio.backups);
     let mut audio_add: Option<AudioAdd<'_>> = None;
     let mut opening = true;
     let mut check_audio = split_audio.is_some_and(|audio| !audio.backups.is_empty());
-    mute.update(mpv).map_err(stream_error)?;
-    pause.set_startup_hold(mpv, renderer.is_some()).map_err(stream_error)?;
+    playback.update_mute().map_err(stream_error)?;
+    playback
+        .pause
+        .set_startup_hold(mpv, renderer.is_some())
+        .map_err(stream_error)?;
     let started = Instant::now();
-    interpolation.reset();
+    playback.interpolation.reset();
     load_file::replace(mpv, candidate, start).map_err(stream_error)?;
     wake.request_events();
     #[cfg(target_os = "macos")]
     if let Some(renderer) = renderer {
         renderer.discard_pending_frame();
     }
-    if let Some(trace) = *startup_trace {
+    if let Some(trace) = playback.startup_trace {
         trace.mark(StartupStage::LoadfileSent);
     }
     let mut status = Status::default();
     let mut next_status = started;
     let mut next_position = started;
     let mut position_sample = PositionSample::default();
-    let mut pending_frame = None;
+    let mut frames = FrameQueue::default();
     let mut display_size = None;
     let mut rotation = 0;
     let mut info = None;
@@ -859,15 +1004,11 @@ fn play_url(
     if let Some(renderer) = renderer {
         renderer.super_resolution.invalidate();
     }
-    let mut render_retry = None;
-    let mut scheduled: Option<ScheduledFrame> = None;
     let mut video_visible = true;
-    geometry.pacer.reset();
+    playback.geometry.pacer.reset();
     while !reporter.is_closed() {
-        let mut status_changed = false;
-        let mut redraw = false;
         let running = !matches!(status.phase, Phase::Paused | Phase::Ended);
-        let deadline = if pause.is_suspended() {
+        let deadline = if playback.pause.is_suspended() {
             None
         } else {
             let poll = if !stream.ready() {
@@ -880,16 +1021,16 @@ fn play_url(
                 Some(next_status)
             };
             poll.into_iter()
-                .chain(render_retry)
-                .chain(scheduled.as_ref().map(|output| output.deadline))
+                .chain(frames.retry)
+                .chain(frames.scheduled.as_ref().map(|output| output.deadline))
                 .min()
         };
         #[cfg(not(target_os = "macos"))]
-        let deadline = deadline.into_iter().chain(interpolation.deadline()).min();
-        let command = wake.wait(commands, deadline, || {
+        let deadline = deadline.into_iter().chain(playback.interpolation.deadline()).min();
+        let command = wake.wait(&playback.commands, deadline, || {
             reporter.is_closed()
-                || mute.desired() != mute.applied
-                || stream.ready() && geometry.gate.video_visible() != video_visible
+                || playback.desired_mute() != playback.muted
+                || stream.ready() && playback.gate.video_visible() != video_visible
         });
         if reporter.is_closed() {
             if let Ok(Some(command)) = command {
@@ -897,143 +1038,25 @@ fn play_url(
             }
             break;
         }
-        match command {
-            Ok(Some(command)) => match command {
-                Command::SetDisplay(display) => {
-                    geometry.pacer.set_display(display);
-                    if let Some(output) = &mut scheduled {
-                        output.deadline = geometry.pacer.deadline(output.target).min(output.target);
-                    }
-                    measurements.reset_timings();
-                }
-                Command::Resize(size) => {
-                    geometry.viewport = size;
-                    #[cfg(not(target_os = "macos"))]
-                    interpolation.discard();
-                    measurements.reset_timings();
-                    redraw = status.phase != Phase::Playing;
-                }
-                Command::SetMirror(mirrored) => {
-                    geometry.mirrored = mirrored;
-                    #[cfg(not(target_os = "macos"))]
-                    interpolation.discard();
-                    measurements.reset_timings();
-                    redraw = true;
-                }
-                command @ Command::CaptureFrame { .. } => {
-                    capture_frame(renderer.as_ref(), command);
-                }
-                Command::SetInterpolation(settings) => {
-                    if let Some(renderer) = renderer {
-                        renderer.redraw();
-                        redraw = true;
-                    }
-                    interpolation.prefs = settings;
-                    interpolation.reset();
-                    measurements.reset_render();
-                    status_changed = true;
-                }
-                Command::SetHdrOutput(hdr) => {
-                    if let Some(renderer) = renderer {
-                        renderer.super_resolution.hdr = hdr;
-                        renderer.redraw();
-                    }
-                    redraw = true;
-                    status_changed = true;
-                }
-                Command::SetSuperResolution(mode) => {
-                    if let Some(renderer) = renderer {
-                        renderer.set_super_resolution(mode);
-                    }
-                    redraw = true;
-                    status_changed = true;
-                }
-                Command::SetSubtitle { file, revision } => {
-                    subtitle.file = file;
-                    subtitle.revision = revision;
-                    subtitle.error = None;
-                    if stream.ready() {
-                        subtitle.apply(mpv);
-                    }
-                    status_changed = true;
-                }
-                Command::Suspend => {
-                    if pause.suspend(mpv).map_err(stream_error)? {
-                        interpolation.reset();
-                        pending_frame = None;
-                        scheduled = None;
-                        geometry.pacer.reset();
-                        reporter.discard_frame();
-                        render_retry = None;
-                        measurements.reset_render();
-                        if let Some(renderer) = renderer {
-                            renderer.trim();
-                            renderer.super_resolution.monitor = Default::default();
-                        }
-                        status_changed = true;
-                    }
-                }
-                Command::Resume { paused } => {
-                    let was_suspended = pause.is_suspended();
-                    pause.resume(mpv, paused).map_err(stream_error)?;
-                    if was_suspended && let Some(renderer) = renderer {
-                        renderer.redraw();
-                        redraw = true;
-                    }
-                    status_changed = true;
-                }
-                command => {
-                    stream.command(&command);
-                    if matches!(command, Command::SeekTo { .. } | Command::Replay { .. }) {
-                        scheduled = None;
-                        reporter.discard_frame();
-                    }
-                    if matches!(
-                        command,
-                        Command::TogglePause | Command::SetPaused(_) | Command::SetSpeed(_)
-                    ) {
-                        geometry.pacer.reset();
-                    }
-                    if matches!(
-                        command,
-                        Command::SeekTo { .. }
-                            | Command::Replay { .. }
-                            | Command::SetSpeed(_)
-                            | Command::Rotate(_)
-                            | Command::SetPaused(_)
-                            | Command::TogglePause
-                    ) {
-                        interpolation.reset();
-                        measurements.reset_render();
-                    }
-                    status_changed = matches!(
-                        command,
-                        Command::TogglePause
-                            | Command::SetPaused(_)
-                            | Command::SetSpeed(_)
-                            | Command::SetVolume(_)
-                            | Command::Rotate(_)
-                            | Command::SeekTo { .. }
-                            | Command::Replay { .. }
-                    );
-                    control(mpv, command, mute, pause).map_err(stream_error)?;
-                }
-            },
+        let Changes { status: mut status_changed, mut redraw } = match command {
+            Ok(Some(command)) => playback
+                .control(command, renderer, stream, &mut frames, &mut measurements, &status.phase)
+                .map_err(stream_error)?,
             Err(mpsc::RecvError) => {
                 drop(audio_add.take());
                 let _ = mpv.command("stop", &[]);
                 return Ok(());
             }
-            Ok(None) => {}
-        }
+            Ok(None) => Changes::default(),
+        };
         if reporter.is_closed() {
             break;
         }
-        mute.update(mpv).map_err(stream_error)?;
+        playback.update_mute().map_err(stream_error)?;
 
         stream.begin_poll();
         let mut reconfigured = false;
-        let active = !pause.is_suspended();
+        let active = !playback.pause.is_suspended();
         let render_requested = wake.take_render();
         let read_events = wake.take_events();
         while let Some(event) = read_events.then(|| mpv.wait_event(0.0)).flatten() {
@@ -1054,14 +1077,14 @@ fn play_url(
             })?;
             match event {
                 Event::FileLoaded => {
-                    if let Some(trace) = *startup_trace {
+                    if let Some(trace) = playback.startup_trace {
                         trace.mark(StartupStage::MpvFileLoaded);
                     }
                     stream.observe(StreamEvent::Loaded);
                     reconfigured = true;
                 }
                 Event::VideoReconfig => {
-                    interpolation.reset();
+                    playback.interpolation.reset();
                     measurements.reset_render();
                     if let Some(renderer) = renderer {
                         renderer.super_resolution.invalidate();
@@ -1070,12 +1093,7 @@ fn play_url(
                 }
                 Event::AudioReconfig => reconfigured = true,
                 Event::Seek => {
-                    interpolation.reset();
-                    pending_frame = None;
-                    scheduled = None;
-                    geometry.pacer.reset();
-                    reporter.discard_frame();
-                    render_retry = None;
+                    playback.discard_frames(&mut frames, &mut measurements);
                     #[cfg(target_os = "macos")]
                     if let Some(renderer) = renderer {
                         renderer.discard_pending_frame();
@@ -1084,7 +1102,6 @@ fn play_url(
                     if let Some(renderer) = renderer {
                         renderer.super_resolution.monitor = Default::default();
                     }
-                    measurements.reset_render();
                     status_changed = true;
                 }
                 Event::PlaybackRestart => {
@@ -1099,22 +1116,17 @@ fn play_url(
                 _ => {}
             }
         }
-        let visible = !stream.ready() || geometry.gate.video_visible();
+        let visible = !stream.ready() || playback.gate.video_visible();
         let visibility_changed = visible != video_visible;
         if visibility_changed {
             video_visible = visible;
-            interpolation.reset();
-            scheduled = None;
-            render_retry = None;
-            geometry.pacer.reset();
-            measurements.reset_render();
+            playback.discard_frames(&mut frames, &mut measurements);
             if let Some(renderer) = renderer {
                 renderer.super_resolution.monitor = Default::default();
                 if visible {
                     renderer.redraw();
                     redraw = true;
                 } else {
-                    reporter.discard_frame();
                     renderer.trim();
                 }
             }
@@ -1148,7 +1160,9 @@ fn play_url(
             display_size = size;
             rotation = angle;
         }
-        let delivered = scheduled.take_if(|output| now >= output.deadline || pause.paused);
+        let delivered = frames
+            .scheduled
+            .take_if(|output| now >= output.deadline || playback.pause.paused);
         let advanced = delivered.is_some();
         if let Some(output) = delivered {
             measurements.frame();
@@ -1156,19 +1170,19 @@ fn play_url(
         }
         let render_due = can_render
             && (render_requested
-                || (stream.waiting_for_playback() && pending_frame.is_none())
+                || (stream.waiting_for_playback() && frames.pending.is_none())
                 || reconfigured
                 || redraw
-                || render_retry.is_some_and(|retry| now >= retry || status_changed)
+                || frames.retry.is_some_and(|retry| now >= retry || status_changed)
                 || renderer.as_ref().is_some_and(Renderer::import_failed));
         #[cfg(not(target_os = "macos"))]
-        let mut frame = interpolation.due();
+        let mut frame = playback.interpolation.due();
         #[cfg(target_os = "macos")]
         let mut frame = None;
         #[cfg(not(target_os = "macos"))]
-        let render_due = if frame.is_some() || interpolation.deadline().is_some() {
+        let render_due = if frame.is_some() || playback.interpolation.deadline().is_some() {
             if render_due {
-                render_retry = Some(interpolation.deadline().unwrap_or(now));
+                frames.retry = Some(playback.interpolation.deadline().unwrap_or(now));
             }
             false
         } else {
@@ -1183,48 +1197,52 @@ fn play_url(
                 .info
                 .as_ref()
                 .and_then(|info| info.video.as_ref()?.source_fps)
-                .zip(geometry.pacer.refresh_rate())
+                .zip(playback.geometry.pacer.refresh_rate())
                 .is_some_and(|(fps, hz)| fps * status.speed > hz + 0.01);
             if faster_than_display
                 && render_requested
-                && !pause.paused
+                && !playback.pause.paused
                 && !redraw
                 && !reconfigured
-                && render_retry.is_none()
+                && frames.retry.is_none()
                 && !renderer.import_failed()
             {
-                renderer.skip_covered(&geometry.pacer).map_err(PlayFailure::Render)?;
+                renderer
+                    .skip_covered(&playback.geometry.pacer)
+                    .map_err(PlayFailure::Render)?;
             }
             #[cfg(not(target_os = "macos"))]
-            let timing = interpolation.timing(renderer);
+            let timing = playback.interpolation.timing(renderer);
             frame = renderer
-                .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
+                .frame(display_size, rotation, playback.geometry.viewport, playback.geometry.mirrored)
                 .map_err(PlayFailure::Render)?;
             if let Some(elapsed) = renderer.take_render_time() {
                 measurements.render_call(elapsed);
             }
-            render_retry = renderer.needs_retry().then(|| Instant::now() + RENDER_RETRY);
+            frames.retry = renderer.needs_retry().then(|| Instant::now() + RENDER_RETRY);
             #[cfg(target_os = "macos")]
             if renderer.has_deferred_submission() {
                 wake.request_render();
             }
             if frame.is_some() {
-                scheduled = None;
+                frames.scheduled = None;
                 let target = renderer.take_target();
                 #[cfg(not(target_os = "macos"))]
-                let target = if timing.is_some() && stream.ready() && !pause.paused {
-                    frame = frame.and_then(|frame| interpolation.schedule(renderer, timing, frame));
+                let target = if timing.is_some() && stream.ready() && !playback.pause.paused {
+                    frame =
+                        frame.and_then(|frame| playback.interpolation.schedule(renderer, timing, frame));
                     None
                 } else {
                     target
                 };
                 if stream.ready()
-                    && !pause.paused
+                    && !playback.pause.paused
                     && let Some(target) = target
                 {
-                    let deadline = geometry.pacer.deadline(target).min(target);
+                    let deadline = playback.geometry.pacer.deadline(target).min(target);
                     if deadline > Instant::now() {
-                        scheduled = frame.take().map(|frame| ScheduledFrame { frame, target, deadline });
+                        frames.scheduled =
+                            frame.take().map(|frame| ScheduledFrame { frame, target, deadline });
                     }
                 }
             }
@@ -1236,12 +1254,12 @@ fn play_url(
             status_changed = true;
         }
         if stream.waiting_for_playback() && frame.is_some() {
-            if pending_frame.is_none()
-                && let Some(trace) = *startup_trace
+            if frames.pending.is_none()
+                && let Some(trace) = playback.startup_trace
             {
                 trace.mark(StartupStage::FirstFrameProduced);
             }
-            pending_frame = frame.take();
+            frames.pending = frame.take();
         }
         let elapsed = now.duration_since(started);
         let audio_available = || {
@@ -1256,7 +1274,7 @@ fn play_url(
                 Some(attached) => {
                     audio_add = None;
                     check_audio = !attached;
-                    if let Some(trace) = *startup_trace {
+                    if let Some(trace) = playback.startup_trace {
                         trace.mark(if attached && audio_available() {
                             StartupStage::AudioFallbackAttached
                         } else {
@@ -1279,16 +1297,16 @@ fn play_url(
         {
             Err(StreamError::MissingAudio)
         } else {
-            stream.prepare(elapsed, pending_frame.is_some(), audio_available)
+            stream.prepare(elapsed, frames.pending.is_some(), audio_available)
         };
         let (became_ready, trace_to_release) = match prepared {
             Ok(true) => {
-                if subtitle.file.is_some() {
-                    subtitle.apply(mpv);
+                if playback.subtitle.file.is_some() {
+                    playback.subtitle.apply(mpv);
                 }
-                pause.set_startup_hold(mpv, false).map_err(stream_error)?;
-                frame = pending_frame.take();
-                (true, startup_trace.take())
+                playback.pause.set_startup_hold(mpv, false).map_err(stream_error)?;
+                frame = frames.pending.take();
+                (true, playback.startup_trace.take())
             }
             Ok(false) => (false, None),
             Err(StreamError::MissingAudio) if let Some(audio) = split_audio => {
@@ -1306,7 +1324,7 @@ fn play_url(
                     AudioAdd::start(mpv, url)
                         .ok_or_else(|| PlayFailure::Stream(StreamError::MissingAudio.to_string()))?,
                 );
-                if let Some(trace) = *startup_trace {
+                if let Some(trace) = playback.startup_trace {
                     trace.mark(StartupStage::AudioFallbackStarted);
                 }
                 continue;
@@ -1346,12 +1364,13 @@ fn play_url(
                     }
                 });
                 current.info = info.clone();
-                current.subtitle_revision = subtitle.revision;
-                current.subtitle_error = subtitle.error.clone();
-                current.subtitle_text = (subtitle.file.is_some() && subtitle.error.is_none())
-                    .then(|| mpv.get_property::<String>("sub-text").ok())
-                    .flatten()
-                    .filter(|text| !text.trim().is_empty());
+                current.subtitle_revision = playback.subtitle.revision;
+                current.subtitle_error = playback.subtitle.error.clone();
+                current.subtitle_text = (playback.subtitle.file.is_some()
+                    && playback.subtitle.error.is_none())
+                .then(|| mpv.get_property::<String>("sub-text").ok())
+                .flatten()
+                .filter(|text| !text.trim().is_empty());
                 if let Some(renderer) = renderer {
                     current.super_resolution = renderer.enhancement();
                     current.supports_super_resolution = renderer.super_resolution.available;
@@ -1374,8 +1393,12 @@ fn play_url(
             } else if refresh_status && let Some(info) = &info {
                 let playing = position_sample.seeking == Some(false) && current.phase == Phase::Playing;
                 current.stats = measurements.read(mpv, observed_at, info, playing);
-                current.interpolation =
-                    interpolation.update(info.video.as_ref(), current.speed, playing, &current.stats);
+                current.interpolation = playback.interpolation.update(
+                    info.video.as_ref(),
+                    current.speed,
+                    playing,
+                    &current.stats,
+                );
                 if let Some(renderer) = renderer {
                     let sr = &mut renderer.super_resolution;
                     let fps = info
@@ -1383,7 +1406,7 @@ fn play_url(
                         .as_ref()
                         .and_then(|v| v.source_fps)
                         .map(|fps| fps * current.speed)
-                        .map(|fps| geometry.pacer.refresh_rate().map_or(fps, |hz| fps.min(hz)));
+                        .map(|fps| playback.geometry.pacer.refresh_rate().map_or(fps, |hz| fps.min(hz)));
                     if !playing || sr.status.pipeline.is_none() || current.speed != status.speed {
                         sr.monitor = Default::default();
                     } else if sr.monitor.overloaded(observed_at, &current.stats, fps) {
@@ -1400,7 +1423,7 @@ fn play_url(
             None
         };
         if check_import && matches!(status.phase, Phase::Paused | Phase::Ended) {
-            render_retry.get_or_insert_with(|| Instant::now() + POSITION_INTERVAL);
+            frames.retry.get_or_insert_with(|| Instant::now() + POSITION_INTERVAL);
         }
         let frame = frame.filter(|_| stream.ready());
         if let Some(trace) = trace_to_release {
@@ -1459,49 +1482,6 @@ fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
 
 fn external_audio_selected(mpv: &Mpv) -> bool {
     read_flag(mpv, "current-tracks/audio/external").unwrap_or(false)
-}
-
-fn control(
-    mpv: &Mpv,
-    command: Command,
-    mute: &mut PlayerMute,
-    pause: &mut PlaybackPause,
-) -> libmpv2::Result<()> {
-    match command {
-        Command::TogglePause => {
-            pause.paused = !pause.paused;
-            pause.apply(mpv)
-        }
-        Command::SetPaused(paused) => {
-            pause.paused = paused;
-            pause.apply(mpv)
-        }
-        Command::SetSpeed(speed) => mpv.set_property("speed", speed),
-        Command::SetVolume(volume) => mpv.set_property("volume", f64::from(volume)),
-        Command::SetSegmentMute(muted) => {
-            mute.segment = muted;
-            Ok(())
-        }
-        Command::Suspend
-        | Command::Resume { .. }
-        | Command::SetSuperResolution(_)
-        | Command::SetInterpolation(_)
-        | Command::SetHdrOutput(_)
-        | Command::Resize(_)
-        | Command::SetDisplay(_)
-        | Command::SetSubtitle { .. }
-        | Command::CaptureFrame { .. } => Ok(()),
-        Command::Rotate(degrees) => mpv.set_property("video-rotate", i64::from(degrees)),
-        Command::SetMirror(_) => Ok(()),
-        Command::SeekTo { position, .. } => {
-            mpv.command("seek", &[&position.to_string(), "absolute+exact"])
-        }
-        Command::Replay { .. } => {
-            mpv.command("seek", &["0", "absolute+exact"])?;
-            pause.paused = false;
-            pause.apply(mpv)
-        }
-    }
 }
 
 #[derive(Default)]

@@ -161,29 +161,24 @@ impl ImageCache {
     fn ensure(cx: &mut App) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
-            cx.observe_global::<CachePolicy>(|cx| {
-                if CachePolicy::constrained(cx) {
-                    for claims in cx.global_mut::<Self>().windows.values_mut() {
-                        claims.nearby.clear();
-                    }
-                    Self::trim(cx, None, true);
-                    super::feed_cover::reclaim(cx);
-                    let app = ui_core::services::application(cx);
-                    cx.background_executor()
-                        .spawn(async move {
-                            app.catalog().release_disk_backed_cache();
-                            memory_allocator::collect();
-                        })
-                        .detach();
-                }
-            })
-            .detach();
+            cx.observe_global::<ui_core::services::ReclaimCaches>(Self::reclaim)
+                .detach();
             cx.on_window_closed(|cx, window| {
                 cx.global_mut::<Self>().windows.remove(&window);
                 Self::trim(cx, None, true);
             })
             .detach();
         }
+    }
+
+    fn reclaim(cx: &mut App) {
+        for claims in cx.global_mut::<Self>().windows.values_mut() {
+            claims.nearby.clear();
+        }
+        Self::trim(cx, None, true);
+        super::feed_cover::reclaim(cx);
+        super::link_preview::clear(cx);
+        Self::schedule_collect(cx);
     }
 
     pub(super) fn motion(window: &Window, cx: &App) -> Motion {
@@ -253,10 +248,7 @@ impl ImageCache {
         let was_elevated = cache.gpu_pressure;
         cache.gpu_pressure = platform::memory_pressure::gpu_elevated(was_elevated);
         if cache.gpu_pressure && !was_elevated {
-            cx.defer(|cx| {
-                Self::trim(cx, None, true);
-                super::feed_cover::reclaim(cx);
-            });
+            cx.defer(Self::reclaim);
         }
     }
 
@@ -592,10 +584,13 @@ impl ImageCache {
     pub(super) fn schedule_collect(cx: &mut App) {
         Self::ensure(cx);
         if !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true) {
-            cx.defer(|cx| {
-                cx.global_mut::<Self>().collect_scheduled = false;
-                memory_allocator::collect();
-            });
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .spawn_with_priority(gpui::Priority::Low, async { memory_allocator::collect() })
+                    .await;
+                cx.update(|cx| cx.global_mut::<Self>().collect_scheduled = false);
+            })
+            .detach();
         }
     }
 

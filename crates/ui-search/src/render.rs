@@ -1,6 +1,5 @@
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, SharedString,
-    Window,
+    Anchor, AnyElement, Context, Div, Entity, FontWeight, IntoElement, SharedString, Window,
     assets::IconName,
     base::Button as BaseButton,
     component::{
@@ -32,8 +31,11 @@ use ui_kit::{
 use chrono::Local;
 
 use super::{
-    BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::card_action,
-    filters::SearchFilters, hints::BrowseHint, numeric_uid,
+    BrowseHints, Results, ResultsState, SearchAccount, SearchView,
+    cards::{ResultCard, card_action},
+    filters::SearchFilters,
+    hints::BrowseHint,
+    numeric_uid,
 };
 
 const EMPTY_RESULTS_HEIGHT: f32 = 192.;
@@ -464,15 +466,12 @@ impl SearchView {
 
     pub(super) fn video_result(
         &self,
-        index: usize,
-        item: &SearchItem,
+        result: ResultCard<'_>,
         video: &SearchVideo,
         tile: VideoTile,
-        keyword: &str,
-        focus: Option<FocusHandle>,
-        selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ResultCard { index, item, keyword, ref focus, selected } = result;
         let palette = self.palette;
         let menu = focus.as_ref().and_then(|_| Self::video_menu(index, item, video, cx));
         let cover = tile.cover(item.cover.as_deref(), None, video.duration);
@@ -522,19 +521,16 @@ impl SearchView {
         let card = card.when_some(self.results.as_ref(), |card, results| {
             results.ready.keyboard.borrow().track_hover(card, index)
         });
-        VideoCardMenu::bind(self.open_card(card, index, item, focus, cx), menu)
+        VideoCardMenu::bind(self.open_card(card, result, cx), menu)
     }
 
     pub(super) fn result_row(
         &self,
-        index: usize,
-        item: &SearchItem,
+        result: ResultCard<'_>,
         subtitle: &str,
-        keyword: &str,
-        focus: Option<FocusHandle>,
-        selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ResultCard { index, item, keyword, ref focus, selected } = result;
         let external = matches!(&item.target, LinkTarget::Page(url)
             if NativePageLink::from_url(url).is_none());
         let width = self.layout.grid.width;
@@ -588,7 +584,7 @@ impl SearchView {
             .id(("search-result", index))
             .when(!subtitle.is_empty(), |row| row.aria_description(subtitle.to_owned()))
             .when(focus.is_some(), |row| row.hover(move |row| row.border_color(rgb(accent))));
-        self.open_card(card, index, item, focus, cx).into_any_element()
+        self.open_card(card, result, cx).into_any_element()
     }
 
     fn panel(&self) -> Div {

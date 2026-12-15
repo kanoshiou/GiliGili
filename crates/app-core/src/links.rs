@@ -96,6 +96,13 @@ pub enum VideoId {
 }
 
 impl VideoId {
+    pub fn bvid(&self) -> Option<Cow<'_, Bvid>> {
+        match self {
+            Self::Bv(bvid) => Some(Cow::Borrowed(bvid)),
+            Self::Av(aid) => Bvid::from_aid(*aid).map(Cow::Owned),
+        }
+    }
+
     fn parse(input: &str) -> Option<Self> {
         if let Some(bvid) = Bvid::parse(input) {
             return Some(Self::Bv(bvid));
