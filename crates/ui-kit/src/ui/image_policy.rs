@@ -1,6 +1,9 @@
-use std::{collections::HashSet, time::Instant};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    time::Instant,
+};
 
-use gpui_kit::{App, Bounds, Pixels, Point, Window};
+use gpui_kit::{App, AppContext, Bounds, Entity, Pixels, Point, Window};
 
 use super::image_cache::ImageCache;
 
@@ -200,34 +203,31 @@ impl Visibility {
 #[derive(Default)]
 pub(super) struct Uploads {
     frame: Option<Instant>,
-    previous: HashSet<gpui::ImageId>,
-    painted: HashSet<gpui::ImageId>,
+    resident: HashMap<gpui::ImageId, Entity<()>>,
     count: usize,
     pub redraws: HashSet<gpui_kit::EntityId>,
 }
 
 impl Uploads {
-    pub fn begin(&mut self, frame: Instant) {
+    pub fn admit(&mut self, id: gpui::ImageId, frame: Instant, busy: bool, cx: &mut App) -> bool {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
-            std::mem::swap(&mut self.previous, &mut self.painted);
-            self.painted.clear();
+            self.resident
+                .retain(|_, marker| cx.is_read_without_view(marker.entity_id()));
             self.count = 0;
             self.redraws.clear();
         }
-    }
-
-    pub fn admit(&mut self, id: gpui::ImageId, busy: bool) -> bool {
-        if self.painted.contains(&id) {
-            return true;
-        }
-        if !self.previous.contains(&id) {
-            if self.count >= if busy { FAST_UPLOADS } else { MAX_UPLOADS } {
-                return false;
+        let marker = match self.resident.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                if self.count >= if busy { FAST_UPLOADS } else { MAX_UPLOADS } {
+                    return false;
+                }
+                self.count += 1;
+                entry.insert(cx.new(|_| ()))
             }
-            self.count += 1;
-        }
-        self.painted.insert(id);
+        };
+        marker.read(cx);
         true
     }
 }
@@ -235,7 +235,7 @@ impl Uploads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{point, px, size};
+    use gpui_kit::{TestAppContext, TestDispatcher, point, px, size};
 
     #[test]
     fn preload_only_the_nearby_band_on_each_axis() {
@@ -293,21 +293,82 @@ mod tests {
     }
 
     #[test]
-    fn uploads_are_spread_across_frames_without_charging_resident_or_duplicate_images() {
+    fn uploads_are_spread_across_frames_without_charging_duplicate_images() {
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
         let mut uploads = Uploads::default();
-        let frame = Instant::now();
-        uploads.begin(frame);
-        for i in 0..FAST_UPLOADS {
-            assert!(uploads.admit(gpui::ImageId(i), true));
+        let start = Instant::now();
+        app.update(|cx| {
+            for (frame, busy, limit) in [
+                (start, true, FAST_UPLOADS),
+                (start + std::time::Duration::from_millis(16), false, MAX_UPLOADS),
+            ] {
+                for i in 0..limit {
+                    assert!(uploads.admit(gpui::ImageId(i), frame, busy, cx));
+                }
+                assert!(!uploads.admit(gpui::ImageId(limit), frame, busy, cx));
+                assert!(uploads.admit(gpui::ImageId(0), frame, busy, cx));
+            }
+        });
+    }
+
+    #[test]
+    fn cached_sidebar_images_stay_visible_when_new_avatars_use_the_upload_budget() {
+        use gpui_kit::{Context, RenderImage, StyleRefinement, canvas, div, prelude::*};
+        use std::sync::Arc;
+
+        fn image() -> Arc<RenderImage> {
+            crate::ui::render_cover(image::DynamicImage::new_rgba8(1, 1))
         }
-        uploads.begin(frame);
-        assert!(!uploads.admit(gpui::ImageId(FAST_UPLOADS), true));
-        assert!(uploads.admit(gpui::ImageId(0), true));
-        uploads.begin(frame + std::time::Duration::from_millis(16));
-        for i in 0..FAST_UPLOADS + MAX_UPLOADS {
-            assert!(uploads.admit(gpui::ImageId(i), false));
+
+        fn picture(image: Arc<RenderImage>) -> impl IntoElement {
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    ImageCache::paint(bounds, bounds, px(0.), image, window, cx);
+                },
+            )
+            .size(px(24.))
         }
-        assert!(!uploads.admit(gpui::ImageId(FAST_UPLOADS + MAX_UPLOADS), false));
+
+        struct Sidebar(Vec<Arc<RenderImage>>);
+        impl Render for Sidebar {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().children(self.0.iter().cloned().map(picture))
+            }
+        }
+
+        struct Page(Entity<Sidebar>);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .child(picture(image()))
+                    .child(self.0.clone().cached(StyleRefinement::default().w(px(24.)).h_full()))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (_, cx) = app.add_window_view(|_, cx| {
+            let covers = (0..MAX_UPLOADS).map(|_| image()).collect();
+            Page(cx.new(|_| Sidebar(covers)))
+        });
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui_kit::VisualTestContext, refresh| {
+            cx.update(|window, cx| {
+                if refresh {
+                    window.refresh();
+                }
+                window.draw(cx).clear(cx);
+                window.rendered_scene().polychrome_sprites.len()
+            })
+        };
+        for _ in 0..MAX_UPLOADS.div_ceil(FAST_UPLOADS - 1) {
+            draw(cx, true);
+        }
+        assert_eq!(draw(cx, false), MAX_UPLOADS + 1);
+        assert_eq!(draw(cx, false), MAX_UPLOADS + 1);
+        assert_eq!(draw(cx, true), MAX_UPLOADS + 1);
     }
 
     #[test]

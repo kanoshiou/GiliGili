@@ -5,6 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use gpui::BorrowAppContext;
 use gpui_kit::{
     Bounds, Pixels, App, AppContext, Asset, Entity, EntityId, Global, RenderImage, Window, WindowId,
 };
@@ -213,18 +214,17 @@ impl ImageCache {
             return;
         }
         Self::ensure(cx);
-        let claims = cx
-            .global_mut::<Self>()
-            .windows
-            .entry(window.window_handle().window_id())
-            .or_default();
-        let frame = window.frame_time();
-        claims.uploads.begin(frame);
-        let busy = claims.fast || frame.elapsed() >= Duration::from_millis(6);
-        if !claims.uploads.admit(image.id, busy) {
-            if claims.uploads.redraws.insert(window.current_view()) {
+        let admitted = cx.update_global::<Self, _>(|cache, cx| {
+            let claims = cache.windows.entry(window.window_handle().window_id()).or_default();
+            let frame = window.frame_time();
+            let busy = claims.fast || frame.elapsed() >= Duration::from_millis(6);
+            let admitted = claims.uploads.admit(image.id, frame, busy, cx);
+            if !admitted && claims.uploads.redraws.insert(window.current_view()) {
                 window.request_animation_frame();
             }
+            admitted
+        });
+        if !admitted {
             return;
         }
         #[cfg(feature = "memory-soak")]
@@ -619,7 +619,6 @@ pub fn begin_image_cache_frame(window: &Window, visit: u64, scope: ImageClaimSco
     let id = window.window_handle().window_id();
     let claims = cx.global_mut::<ImageCache>().windows.entry(id).or_default();
     claims.fast = false;
-    claims.uploads.begin(window.frame_time());
     let bytes = Budget::viewport_bytes(window);
     let shrinking = bytes < claims.viewport_bytes;
     claims.viewport_bytes = bytes;
