@@ -376,7 +376,31 @@ impl app_core::Assets for Api {
     }
 
     fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Arc<[u8]>, RequestError> {
-        self.fetch_cover(sized_cover_url(url, size.width.get(), size.height.get()), 4 * 1024 * 1024)
+        let exact = sized_cover_url(url, size.width.get(), size.height.get());
+        let standard = app_core::CoverSize::VIDEO;
+        let limit = 4 * 1024 * 1024;
+        if size.is_video()
+            && size.width < standard.width
+            && let Some(full) = cover_url(url)
+            && bili_image_host(&full)
+            && full.query().is_none()
+            && network::public_url(&full)
+        {
+            let cached = |url| {
+                let (generation, bytes) = self.cache.lookup(cache::key(Kind::Image, url, SITE));
+                bytes.filter(|data| data.len() as u64 <= limit && generation == self.cache.generation())
+            };
+            if let Some(bytes) = cached(&full) {
+                return Ok(bytes);
+            }
+            if size.width.get() >= standard.width.get() * 9 / 10 {
+                if let Some(bytes) = exact.as_ref().and_then(cached) {
+                    return Ok(bytes);
+                }
+                return self.fetch_cover(Some(full), limit);
+            }
+        }
+        self.fetch_cover(exact, limit)
     }
 
     fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Arc<[u8]>, RequestError> {

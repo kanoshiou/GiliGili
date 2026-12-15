@@ -42,9 +42,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    MouseButton, ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, SharedString, Size,
-    Subscription, Task, UniformListScrollHandle, Window, WindowVisibility,
+    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, MouseButton, ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle,
+    SharedString, Size, Subscription, Task, UniformListScrollHandle, Window, WindowVisibility,
     base::{ElementExt, SelectableText, TextSelection},
     component::{
         WindowExt,
@@ -411,6 +411,8 @@ pub enum RelatedAction {
     ContinueInPlayer,
 }
 
+const COVER_FADE: Duration = Duration::from_millis(130);
+
 pub struct DetailPreview {
     pub card: VideoCard,
     pub cid: Option<NonZeroU64>,
@@ -459,6 +461,8 @@ pub struct DetailView {
     playback_scope: Option<ResumeScope>,
     history_pending: bool,
     history_poster: Option<HistoryPoster>,
+    opening_cover: Option<Arc<gpui_kit::RenderImage>>,
+    cover_fade: Option<Task<()>>,
     history_comments: Option<Arc<HistoryComments>>,
     playback: Playback,
     watch: Option<watch::Tracking>,
@@ -555,6 +559,23 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let preview =
+            preview.or_else(|| ui_core::feed::VideoIntent::card(&link.id, window, cx).map(Into::into));
+        let preview = preview.or_else(|| {
+            let episode = playlist.as_ref()?.current();
+            if episode.link.id != link.id {
+                return None;
+            }
+            let mut card = ui_core::content_links::video_card_preview(
+                &link,
+                &episode.title,
+                "",
+                None,
+                episode.cover.as_deref(),
+            )?;
+            card.duration = episode.duration;
+            Some(DetailPreview { card, cid: episode.cid })
+        });
         let hint = preview
             .as_ref()
             .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
@@ -723,6 +744,10 @@ impl DetailView {
         let mut view = Self {
             api: application(cx),
             mode,
+            opening_cover: card
+                .as_ref()
+                .and_then(|card| ui::decoded_poster(card.cover.as_deref()?, cx)),
+            cover_fade: None,
             title_placement: PlaybackTitlePlacement::Page,
             surface: PlaybackSurface::Page,
             card,
@@ -863,6 +888,8 @@ impl DetailView {
         let id = link.id.clone();
         let start = link.start;
         let season_visit = self.mode.season_to_restore();
+        let prepared = ui_core::feed::VideoIntent::detail(&id, window, cx);
+        ui_core::feed::VideoIntent::clear(cx);
         let hint = hint
             .filter(|_| {
                 self.play_on_load
@@ -907,12 +934,21 @@ impl DetailView {
                             &executor,
                         )
                     });
+                    let prepared = match prepared {
+                        Some(task) => task
+                            .await
+                            .filter(|(reader, detail)| reader == &account && detail.matches_id(&id)),
+                        None => None,
+                    };
                     let detail = traced(
                         trace,
                         StartupStage::DetailRequested,
                         StartupStage::DetailResolved,
                         StartupStage::DetailFailed,
                         || {
+                            if let Some((_, detail)) = prepared {
+                                return Ok(detail);
+                            }
                             api.catalog().detail_for_playback(
                                 &id,
                                 account.cookie.as_ref(),
@@ -1693,6 +1729,8 @@ impl DetailView {
 
     fn stop_player(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.detach_player_surface(window.as_deref(), cx);
+        self.cover_fade = None;
+        self.opening_cover = None;
         self.clear_history_poster(window.as_deref_mut(), cx);
         self.episode_queue.cancel_related();
         self.interaction = InteractiveState::default();
@@ -1816,6 +1854,18 @@ impl DetailView {
             first_frame = self.frame.read(cx).current.is_none();
             if first_frame {
                 self.clear_history_poster(Some(window), cx);
+                if self.opening_cover.is_some() && !cx.reduce_motion() && !self.media.audio_only {
+                    self.cover_fade = Some(cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(COVER_FADE).await;
+                        let _ = view.update(cx, |view, cx| {
+                            view.opening_cover = None;
+                            view.cover_fade = None;
+                            cx.notify();
+                        });
+                    }));
+                } else {
+                    self.opening_cover = None;
+                }
             }
             let trace = self.end_startup(StartupStage::FirstFrameReceived);
             let owner = cx.entity_id();
@@ -2516,6 +2566,9 @@ impl DetailView {
                     ObjectFit::Contain
                 }));
         }
+        if let Some(image) = &self.opening_cover {
+            return player::poster(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
+        }
         player::poster(self.player_cover_image(cover))
     }
 
@@ -2734,6 +2787,14 @@ impl DetailView {
                         .then(|| self.player_poster(cover, fullscreen)),
                     )
                     .child(video)
+                    .children(self.cover_fade.as_ref().map(|_| {
+                        self.player_poster(cover, fullscreen).with_animation(
+                            "opening-cover",
+                            Animation::new(COVER_FADE)
+                                .with_easing(gpui_kit::base::animation::ease_out_cubic),
+                            |poster, progress| poster.opacity(1. - progress),
+                        )
+                    }))
                     .child(self.stage_clicks(cx))
                     .children(danmaku)
                     .child(waiting)

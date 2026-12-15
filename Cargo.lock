@@ -8598,6 +8598,7 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
+ "futures-util",
  "gpui",
  "gpui-kit",
  "http",

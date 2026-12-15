@@ -15,6 +15,7 @@ test-support = []
 app-core.workspace = true
 async-channel.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+futures-util.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 http.workspace = true

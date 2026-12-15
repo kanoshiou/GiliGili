@@ -64,15 +64,26 @@ impl MainView {
             let card = card.clone();
             cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
-                let hovered = view
-                    .update_in(cx, |_, window, _| window.is_window_hovered())
-                    .unwrap_or(false);
-                if !hovered {
+                let Ok((true, prepared)) = view.update_in(cx, |_, window, cx| {
+                    let detail = match &card.target {
+                        app_core::feed::CardTarget::Video(id) if card.cid.is_none() => {
+                            ui_core::feed::VideoIntent::detail(id, window, cx)
+                        }
+                        _ => None,
+                    };
+                    (window.is_window_hovered(), detail)
+                }) else {
                     return;
-                }
+                };
                 let source = cx
                     .background_executor()
                     .spawn(async move {
+                        let mut card = card;
+                        if let Some(prepared) = prepared
+                            && let Some((_, detail)) = prepared.await
+                        {
+                            card.cid = detail.parts.first().map(|part| part.cid);
+                        }
                         let source = preview_source(&api, &card, identity)?;
                         Ok::<_, RequestError>((source, card.title))
                     })

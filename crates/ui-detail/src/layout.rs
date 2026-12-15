@@ -397,6 +397,32 @@ impl DetailView {
                     player::frame(self.palette).child(stage).into_any_element()
                 }
             }
+            Load::Failed(error) if cover.is_some() && self.playback_kind().is_online() => {
+                let stage = player::stage(layout.player.stage()[1], !layout.is_theater())
+                    .id("player-stage")
+                    .child(self.player_poster(cover, false))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_4()
+                            .child(
+                                div()
+                                    .rounded_md()
+                                    .bg(gpui_kit::rgb(self.palette.background))
+                                    .p_3()
+                                    .child(self.detail_error(self.palette, error, cx)),
+                            ),
+                    );
+                if let Some(layout) = layout.theater() {
+                    self.expanded_stage(layout, stage, window, cx).into_any_element()
+                } else {
+                    player::frame(self.palette).child(stage).into_any_element()
+                }
+            }
             Load::Failed(error) => self.detail_error(self.palette, error, cx).into_any_element(),
             Load::Ready(video) => {
                 let notice = video.saved.as_ref().err().cloned();

@@ -17,7 +17,10 @@ use gpui_kit::{
     prelude::*,
 };
 
-use ui_core::accounts::{AccountChanges, VideoIdentity};
+use ui_core::{
+    accounts::{AccountChanges, VideoIdentity},
+    feed::VideoIntent,
+};
 
 use crate::ui::{self, feedback::Feedback};
 
@@ -145,11 +148,15 @@ impl VideoCardMenu {
     }
 
     fn bind_cover(&self, card: Stateful<Div>) -> Stateful<Div> {
-        if self.cover.is_none() {
-            return card;
-        }
+        let hover = self.clone();
         let video = self.clone();
-        card.on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
+        card.on_mouse_move(move |event, window, cx| {
+            if event.pressed_button.is_none() {
+                VideoIntent::aim(&hover.link.id, || hover.cover.as_ref()?.card(), false, window, cx);
+            }
+        })
+        .on_mouse_down(gpui_kit::MouseButton::Left, move |event, window, cx| {
+            VideoIntent::aim(&video.link.id, || video.cover.as_ref()?.card(), true, window, cx);
             if let Some(cover) = video.quick_look_cover(cx) {
                 window.dispatch_action(Box::new(CoverActivation::Hold(cover, event.position)), cx);
             }

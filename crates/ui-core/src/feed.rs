@@ -1,13 +1,17 @@
 use std::{
     collections::{BTreeMap, HashSet},
     num::NonZeroU64,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use app_core::{
-    Application, RequestError,
-    accounts::{Buvid, Purpose, Session},
+    Application, RequestError, VideoCard, VideoDetail,
+    accounts::{Buvid, PlaybackAccount, Purpose, Session},
+    links::VideoId,
 };
-use gpui_kit::{App, Global};
+use futures_util::{FutureExt, future::Shared};
+use gpui_kit::{App, Global, Pixels, Point, Task, Window, WindowId};
 use http::HeaderValue;
 
 use crate::{incognito::Incognito, services::LocalHistory};
@@ -24,6 +28,151 @@ impl PlatformBlocks {
 
     pub fn current(cx: &App) -> Self {
         cx.try_global::<Self>().cloned().unwrap_or_default()
+    }
+}
+
+pub type PreparedDetail = Shared<Task<Option<(PlaybackAccount, VideoDetail)>>>;
+
+#[derive(Default)]
+pub struct VideoIntent {
+    pending: Option<Task<()>>,
+    target: Option<IntentTarget>,
+    request: Option<PreparedDetail>,
+    slot: Arc<()>,
+}
+
+struct IntentTarget {
+    window: WindowId,
+    id: VideoId,
+    identity: BrowseIdentity,
+    origin: Point<Pixels>,
+    since: Instant,
+    card: Option<VideoCard>,
+}
+
+impl Global for VideoIntent {}
+
+impl VideoIntent {
+    fn matches(&self, id: &VideoId, window: &Window, cx: &App) -> bool {
+        self.target.as_ref().is_some_and(|target| {
+            target.window == window.window_handle().window_id()
+                && target.id == *id
+                && target.identity == BrowseIdentity::playback(cx)
+                && target.since.elapsed() < Duration::from_secs(15)
+        })
+    }
+
+    pub fn aim(
+        id: &VideoId,
+        card: impl FnOnce() -> Option<VideoCard>,
+        pressed: bool,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        if !pressed
+            && (!window.is_window_active()
+                || cx.global::<Incognito>().is_enabled()
+                || crate::services::MemoryPressure::elevated(cx))
+        {
+            return;
+        }
+        let origin = window.mouse_position();
+        if let Some(intent) = cx.try_global::<Self>()
+            && intent.matches(id, window, cx)
+            && (intent.request.is_some()
+                || (!pressed
+                    && intent.pending.is_some()
+                    && intent
+                        .target
+                        .as_ref()
+                        .is_some_and(|target| (target.origin - origin).magnitude() <= 6.)))
+        {
+            return;
+        }
+        let target = IntentTarget {
+            window: window.window_handle().window_id(),
+            id: id.clone(),
+            identity: BrowseIdentity::playback(cx),
+            origin,
+            since: Instant::now(),
+            card: card(),
+        };
+        let intent = cx.default_global::<Self>();
+        intent.target = Some(target);
+        intent.request = None;
+        intent.pending = None;
+        if cx.global::<Incognito>().is_enabled() || !window.is_window_active() {
+            return;
+        }
+        if pressed {
+            Self::prepare(gpui::Priority::High, cx);
+        } else {
+            let handle = window.window_handle();
+            let task = cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let _ = handle.update(cx, |_, window, cx| {
+                    if window.is_window_active()
+                        && window.is_window_hovered()
+                        && (window.mouse_position() - origin).magnitude() <= 6.
+                    {
+                        Self::prepare(gpui::Priority::Low, cx);
+                    }
+                });
+            });
+            cx.global_mut::<Self>().pending = Some(task);
+        }
+    }
+
+    fn prepare(priority: gpui::Priority, cx: &mut App) {
+        let api = crate::services::application(cx);
+        let intent = cx.global::<Self>();
+        let Some(target) = &intent.target else { return };
+        if Arc::strong_count(&intent.slot) != 1
+            || target.identity != BrowseIdentity::playback(cx)
+            || cx.global::<Incognito>().is_enabled()
+        {
+            return;
+        }
+        let slot = intent.slot.clone();
+        let id = target.id.clone();
+        let task = cx.background_executor().spawn_with_priority(priority, async move {
+            let _slot = slot;
+            let account = api.playback_account().ok()?;
+            let detail = api
+                .catalog()
+                .detail_for_playback(&id, account.cookie.as_ref(), account.authenticated)
+                .ok()?;
+            Some((account, detail))
+        });
+        cx.global_mut::<Self>().request = Some(task.shared());
+    }
+
+    pub fn cancel_pending(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>().pending = None;
+        }
+    }
+
+    pub fn detail(id: &VideoId, window: &Window, cx: &App) -> Option<PreparedDetail> {
+        let intent = cx.try_global::<Self>()?;
+        intent.matches(id, window, cx).then(|| intent.request.clone()).flatten()
+    }
+
+    pub fn card(id: &VideoId, window: &Window, cx: &App) -> Option<VideoCard> {
+        let intent = cx.try_global::<Self>()?;
+        intent
+            .matches(id, window, cx)
+            .then(|| intent.target.as_ref()?.card.clone())
+            .flatten()
+    }
+
+    pub fn clear(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            let intent = cx.global_mut::<Self>();
+            intent.target = None;
+            intent.pending = None;
+            intent.request = None;
+        }
     }
 }
 
