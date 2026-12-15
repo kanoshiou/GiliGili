@@ -9,7 +9,7 @@ use gpui_kit::{App, EntityId, Global, Task, WindowId};
 use crate::services::{CachePolicy, ReclaimCaches};
 use crate::{accounts::AccountChanges, incognito::Incognito, navigation::VisitKey, watch_sync};
 
-const RETENTION: Duration = Duration::from_secs(28);
+const RETENTION: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ResumeScope {

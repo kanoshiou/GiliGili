@@ -109,16 +109,25 @@ use objc2_app_kit::{
 };
 
 #[cfg(target_os = "macos")]
-fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> + use<>> {
+fn ns_view(window: &Window) -> Option<&objc2_app_kit::NSView> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
         return None;
     };
-    let view = unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
-    view.window()
+    Some(unsafe { handle.ns_view.cast::<objc2_app_kit::NSView>().as_ref() })
+}
+
+#[cfg(target_os = "macos")]
+fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> + use<>> {
+    ns_view(window)?.window()
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn present_after_draw(window: &Window, cx: &mut App) {
+    if let Some(layer) = ns_view(window).and_then(|view| view.layer())
+        && let Some(metal) = layer.downcast_ref::<objc2_quartz_core::CAMetalLayer>()
+    {
+        metal.setMaximumDrawableCount(2);
+    }
     window.defer(cx, |window, _| {
         if let Some(native) = ns_window(window) {
             native.setAnimationBehavior(NSWindowAnimationBehavior::None);

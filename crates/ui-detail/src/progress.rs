@@ -161,9 +161,13 @@ impl ProgressViews {
         let sample = self.latest;
         let visible = self.visible;
         let accent = self.accent;
+        let publish_value = window.is_a11y_active()
+            && (force || self.time.read(cx).label.position != sample.position as u64);
         self.track.update(cx, |track, cx| {
             let width = f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
-            let changed = track.paint.update(sample.fraction(), width, visible, force);
+            let changed = track
+                .paint
+                .update(sample.fraction(), width, visible, force || publish_value);
             let style_changed = track.seekable != sample.seekable || track.accent != accent;
             track.seekable = sample.seekable;
             track.accent = accent;
@@ -175,6 +179,7 @@ impl ProgressViews {
                 return;
             }
             let repaint = !style_changed
+                && !publish_value
                 && !sample.dragging
                 && !track.interactive(window)
                 && window.repaint_region(cx.entity_id());
@@ -236,7 +241,7 @@ pub(super) struct ProgressTrack {
 
 impl ProgressTrack {
     fn interactive(&self, window: &Window) -> bool {
-        self.hovered || self.focus.is_focused(window) || window.is_a11y_active()
+        self.hovered || self.focus.is_focused(window)
     }
 }
 
@@ -611,7 +616,12 @@ mod tests {
         });
         cx.run_until_parked();
         let renders = cx.update(|_, cx| strip.read(cx).renders);
-        for position in [1., 1.5, 50., 99.] {
+        for position in [1., 1.5, 50., 99., 99.5, 99.99, 100.] {
+            if position == 99.5 {
+                cx.simulate_accessibility_activation();
+                cx.run_until_parked();
+            }
+            let previous = cx.update(|_, cx| strip.read(cx).renders);
             cx.update(|window, cx| {
                 strip.update(cx, |strip, cx| {
                     strip.views.sync(
@@ -635,7 +645,14 @@ mod tests {
                 let track = strip.views.track.read(cx);
                 assert_eq!(track.slider.read(cx).percentage().end, (position / 100.) as f32);
                 assert_eq!(strip.views.time.read(cx).label.position, position as u64);
-                assert_eq!(strip.renders, renders);
+                if position >= 99.5 {
+                    assert!(window.is_a11y_active());
+                    if position < 100. {
+                        assert_eq!(strip.renders, previous);
+                    }
+                } else {
+                    assert_eq!(strip.renders, renders);
+                }
                 assert_eq!(window.simulate_next_frame(cx), 0);
             });
         }

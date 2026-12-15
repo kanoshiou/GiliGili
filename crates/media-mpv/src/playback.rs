@@ -41,8 +41,9 @@ use wake::{ClientWake, Wake};
 const RENDER_RETRY: Duration = Duration::from_millis(2);
 const VIDEO_RENDER_LEAD: Duration = Duration::from_millis(30);
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
+const POSITION_SLACK: Duration = Duration::from_millis(32);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
-const BACKWARD_CACHE_MIB: u16 = 16;
+const BACKWARD_CACHE_MIB: u16 = 8;
 const PREVIEW_READ_AHEAD: Duration = Duration::from_secs(3);
 
 const STATUS_PROPERTIES: &[(&str, Format)] = &[
@@ -391,6 +392,25 @@ impl Drop for MpvPlayer {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn use_ffmpeg_network(online: bool, live: bool, configured: impl Fn(&str) -> bool) -> bool {
+    online
+        && !live
+        && ![
+            "http_proxy",
+            "HTTP_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CURL_CA_BUNDLE",
+        ]
+        .into_iter()
+        .any(configured)
+}
+
 fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     let reusable = config.reusable();
     let WorkerConfig {
@@ -455,13 +475,38 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         init.set_property("idle", "yes")?;
         init.set_property("keep-open", if live { "no" } else { "yes" })?;
         init.set_property("tls-verify", "yes")?;
+        #[cfg(target_os = "macos")]
+        if use_ffmpeg_network(online, live, |key| {
+            std::env::var_os(key).is_some_and(|value| !value.is_empty())
+        }) {
+            const CA_FILE: &str = "/etc/ssl/cert.pem";
+            if std::fs::File::open(CA_FILE)
+                .and_then(|file| file.metadata())
+                .is_ok_and(|file| file.is_file() && file.len() > 0)
+            {
+                match init.set_option("curl-enabled", "no") {
+                    Ok(()) => init.set_option("tls-ca-file", CA_FILE)?,
+                    Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
         init.set_property("network-timeout", 8.0_f64)?;
         init.set_property("audio-client-name", "GiliGili")?;
         init.set_property("user-agent", user_agent)?;
         init.set_option("volume-max", f64::from(output.volume.limit))?;
         init.set_property("video-sync", "audio")?;
         if !audio_only {
-            init.set_option("video-timing-offset", VIDEO_RENDER_LEAD.as_secs_f64())?;
+            let lead = VIDEO_RENDER_LEAD;
+            #[cfg(target_os = "macos")]
+            let lead = if matches!(target, Some(Target::CoreVideo))
+                && output.hardware == media_core::playback::HardwareDecode::Auto
+            {
+                Duration::from_millis(8)
+            } else {
+                lead
+            };
+            init.set_option("video-timing-offset", lead.as_secs_f64())?;
         }
         let size = format!("{}MiB", output.buffer.mib);
         init.set_option("demuxer-max-bytes", size.as_str())?;
@@ -471,6 +516,13 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         init.set_option("cache-secs", f64::from(output.buffer.seconds))?;
         if online {
             init.set_option("cache", "yes")?;
+            if !live && output.buffer.seconds >= 8 {
+                let threshold = f64::from(output.buffer.seconds) * 0.75;
+                match init.set_option("demuxer-hysteresis-secs", threshold) {
+                    Ok(()) | Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
+                    Err(error) => return Err(error),
+                }
+            }
         } else if gain != 0. {
             match init.set_option("volume-gain", gain) {
                 Ok(()) => {}
@@ -1016,7 +1068,12 @@ fn play_url(
             } else if !running {
                 None
             } else if video_visible {
-                Some(next_position.min(next_status))
+                let slack = if renderer.is_some() && status.phase == Phase::Playing {
+                    POSITION_SLACK
+                } else {
+                    Duration::ZERO
+                };
+                Some((next_position + slack).min(next_status))
             } else {
                 Some(next_status)
             };
@@ -1340,10 +1397,10 @@ fn play_url(
         if stream.ready() && (reconfigured || became_ready || info.is_none()) {
             info = Some(Arc::new(playback_info(mpv, online.then_some(candidate))));
         }
+        let delivered_frame = advanced || frame.is_some();
         let position_due = active
             && video_visible
-            && ((running && now >= next_position)
-                || ((advanced || frame.is_some()) && stream.waiting_for_progress()));
+            && ((running && now >= next_position) || (delivered_frame && stream.waiting_for_progress()));
         let check_import = matches!(&frame, Some(Frame::Shared(_)));
         if stream.ready() && !became_ready && frame.is_some() {
             measurements.frame();
@@ -1351,7 +1408,12 @@ fn play_url(
         }
         let refresh_status = became_ready || status_changed || reconfigured || status_due;
         let status_update = if stream.should_report(refresh_status || position_due) {
-            next_position = now + POSITION_INTERVAL;
+            next_position =
+                if !refresh_status && now >= next_position && now < next_position + POSITION_INTERVAL {
+                    next_position + POSITION_INTERVAL
+                } else {
+                    now + POSITION_INTERVAL
+                };
             let mut current = status.clone();
             if refresh_status {
                 next_status = now + STATUS_INTERVAL;

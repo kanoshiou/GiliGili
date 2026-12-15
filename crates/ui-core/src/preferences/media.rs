@@ -219,6 +219,41 @@ fn enhancement_prefs<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+mod vod_buffer {
+    use super::*;
+
+    #[derive(Deserialize, Serialize)]
+    struct Stored {
+        #[serde(flatten)]
+        buffer: Buffer,
+        #[serde(default)]
+        custom: bool,
+    }
+
+    pub(super) fn is_default(value: &Buffer) -> bool {
+        *value == Buffer::VOD
+    }
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        value: &Buffer,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Stored { buffer: *value, custom: true }.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Buffer, D::Error> {
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored {
+                buffer: Buffer { mib: 64, seconds: 30 },
+                custom: false,
+            } => Buffer::VOD,
+            stored => stored.buffer,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MediaPrefs {
@@ -233,6 +268,7 @@ pub struct MediaPrefs {
     pub cdn_host: Option<String>,
     pub live_cdn: Option<String>,
     pub live_display: LiveDisplay,
+    #[serde(with = "vod_buffer", skip_serializing_if = "vod_buffer::is_default")]
     pub vod_buffer: Buffer,
     pub live_buffer: Buffer,
     pub volume: Volume,
@@ -527,9 +563,28 @@ impl SuperChatDisplay {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioQuality, AudioQualityPreference, CdnKind, LiveQuality, LiveQualityPreference, MediaChange,
-        MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
+        AudioQuality, AudioQualityPreference, Buffer, CdnKind, LiveQuality, LiveQualityPreference,
+        MediaChange, MediaPrefs, MiniPlayerWidth, PlaybackLayout, PlaybackLayouts, PlayerSidebarWidth,
     };
+
+    #[test]
+    fn vod_defaults_migrate_without_resetting_custom_limits() {
+        let load = |mib: u16, seconds: u16| {
+            serde_json::from_value::<MediaPrefs>(serde_json::json!({
+                "vod_buffer": { "mib": mib, "seconds": seconds }
+            }))
+            .unwrap()
+        };
+        let mut prefs = load(64, 30);
+        assert_eq!(prefs.vod_buffer, Buffer::VOD);
+        assert_eq!(load(64, 60).vod_buffer, Buffer { mib: 64, seconds: 60 });
+        assert_eq!(load(32, 30).vod_buffer, Buffer { mib: 32, seconds: 30 });
+        for buffer in [Buffer::VOD, Buffer { mib: 64, seconds: 30 }] {
+            prefs.vod_buffer = buffer;
+            let saved = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(serde_json::from_value::<MediaPrefs>(saved).unwrap().vod_buffer, buffer);
+        }
+    }
 
     #[test]
     fn enhancement_defaults_and_overrides_reach_playback() {

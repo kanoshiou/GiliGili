@@ -558,7 +558,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub const VOD: Self = Self { mib: 64, seconds: 30 };
+    pub const VOD: Self = Self { mib: 16, seconds: 12 };
     pub const LIVE: Self = Self { mib: 32, seconds: 5 };
     pub const MIB_RANGE: (u16, u16, u16) = (8, 512, 8);
     pub const SECONDS_RANGE: (u16, u16, u16) = (1, 300, 1);
