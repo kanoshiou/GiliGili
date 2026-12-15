@@ -48,9 +48,7 @@ impl<T> SnapshotRead<T> {
         lookup: impl FnOnce() -> SnapshotLookup<V>,
         hydrate: impl FnOnce(V) -> T,
     ) -> (bool, bool) {
-        if mode == LoadMode::Open
-            && (self.refresh.is_some() || matches!(self.read, Read::Loading { .. }))
-        {
+        if self.refresh.is_some() || matches!(self.read, Read::Loading { .. }) {
             return (false, false);
         }
         let (value, fetch) = mode.plan(lookup);
@@ -60,6 +58,13 @@ impl<T> SnapshotRead<T> {
             self.read = Read::Ready(hydrate(value));
         }
         (hydrated, fetch)
+    }
+
+    pub fn cancel(&mut self) {
+        self.refresh = None;
+        if matches!(self.read, Read::Loading { .. }) {
+            self.read = Read::Idle;
+        }
     }
 
     pub fn track(&mut self, task: Task<()>) -> bool {

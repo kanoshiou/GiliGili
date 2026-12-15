@@ -1283,7 +1283,7 @@ impl PipSource for LiveView {
             self.controls_locked = false;
             self.overlay.reset();
         }
-        self.sync_idle_sleep_inhibition(window, cx);
+        self.sync_playback_resources(window, cx);
         self.sync_menu_controls(window, cx);
     }
 

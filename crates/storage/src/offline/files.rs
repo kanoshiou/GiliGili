@@ -9,8 +9,9 @@ use std::{
 use app_core::{
     download::{OfflineDownloads, Quality, Track},
     offline::{
-        Entry, FetchContext, Kind, MediaAvailability, MediaContent, MediaResponse, MediaTransport,
-        Metadata, OfflineFiles, Options, Progress, QueueStore, RefreshChange, UpdateKind,
+        DownloadBandwidth, Entry, FetchContext, Kind, MediaAvailability, MediaContent, MediaResponse,
+        MediaTransport, Metadata, OfflineFiles, Options, Progress, QueueStore, RefreshChange,
+        UpdateKind,
     },
 };
 use media_core::source::{LocalMedia, LocalTracks};
@@ -221,6 +222,7 @@ impl OfflineFiles for LocalFiles {
         api: &dyn OfflineDownloads,
         entry: &Entry,
         FetchContext { cookie, sponsor_server }: FetchContext<'_>,
+        bandwidth: &DownloadBandwidth,
         cancelled: &AtomicBool,
         report: &mut dyn FnMut(Progress),
     ) -> Result<u64, String> {
@@ -252,6 +254,7 @@ impl OfflineFiles for LocalFiles {
         let remote = video.iter().chain(audio);
         let transport = Transfer {
             transport: api.media_transport(),
+            bandwidth,
             referer: &streams.referer,
             cancelled,
         };
@@ -462,6 +465,7 @@ fn missing(error: io::Error) -> io::Result<()> {
 
 struct Transfer<'a> {
     transport: Box<dyn MediaTransport>,
+    bandwidth: &'a DownloadBandwidth,
     referer: &'a str,
     cancelled: &'a AtomicBool,
 }
@@ -600,6 +604,7 @@ impl Transfer<'_> {
         let mut buffer = [0; 64 * 1024];
         loop {
             self.check()?;
+            let start = Instant::now();
             let len = response
                 .body
                 .read(&mut buffer)
@@ -614,6 +619,7 @@ impl Transfer<'_> {
             file.write_all(&buffer[..len])?;
             *offset = next;
             report(len as i128);
+            self.bandwidth.pace(start, len, self.cancelled);
         }
         if target.is_some_and(|target| *offset != target) {
             return Err(TransferError::Remote("收到的媒体数据不完整。".into()));

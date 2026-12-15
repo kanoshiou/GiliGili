@@ -11,7 +11,7 @@ use reqwest::{
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 
-use crate::bilibili::network::{HttpError, ResponseRead};
+use crate::bilibili::network::{HttpError, NetworkFailure, ResponseRead};
 use crate::bilibili::{API, Api, Envelope, SITE, https_url, signing::sign_app_query};
 
 use super::{Account, Buvid, Cookies, LoginMethod, Session};
@@ -133,8 +133,10 @@ impl Api {
             .header(header::ACCEPT, "application/json");
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
+        } else {
+            request = request.independent();
         }
-        checked_response(request.call())
+        checked_response(request.limit(256 * 1024).call())
     }
 
     fn qr_request<'a>(
@@ -255,7 +257,9 @@ fn http_error(error: HttpError) -> AuthError {
         HttpError::StatusCode(412 | 429) | HttpError::Cooldown(..) => AuthError::RiskControl,
         HttpError::StatusCode(status) => AuthError::Http(status),
         HttpError::InvalidResponse | HttpError::InvalidJson { .. } => AuthError::InvalidResponse,
-        _ => AuthError::Network,
+        HttpError::Offline => AuthError::Network(NetworkFailure::Offline),
+        HttpError::Timeout => AuthError::Network(NetworkFailure::Timeout),
+        HttpError::Transport | HttpError::Cancelled => AuthError::Network(NetworkFailure::Unreachable),
     }
 }
 

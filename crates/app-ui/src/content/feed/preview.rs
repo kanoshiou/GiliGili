@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::time::Duration;
 
 use app_core::{
@@ -72,7 +73,7 @@ impl MainView {
                 }
                 let source = cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_read(Priority::Background, async move {
                         let source = preview_source(&api, &card, identity)?;
                         Ok::<_, RequestError>((source, card.title))
                     })

@@ -437,6 +437,7 @@ pub struct Track {
     shared: Shared,
     suspended: Option<Active>,
     idle_sleep_inhibition: Option<IdleSleepInhibition>,
+    online: Option<app_core::offline::OnlinePlayback>,
     _commands: Task<()>,
 }
 
@@ -546,6 +547,7 @@ impl Track {
             shared,
             suspended: None,
             idle_sleep_inhibition: None,
+            online: None,
             _commands: commands,
         }
     }
@@ -554,12 +556,17 @@ impl Track {
         self.id
     }
 
-    pub fn sync_idle_sleep_inhibition(
-        &mut self,
-        status: &Status,
-        video_window: Option<AnyWindowHandle>,
-        cx: &App,
-    ) {
+    pub fn with_online_playback(mut self, online: bool, cx: &App) -> Self {
+        self.online = online.then(|| crate::services::application(cx).online_playback());
+        self
+    }
+
+    pub fn sync_resources(&mut self, status: &Status, video_window: Option<AnyWindowHandle>, cx: &App) {
+        if self.suspended.is_none()
+            && let Some(playback) = &mut self.online
+        {
+            playback.update(&status.phase);
+        }
         let target =
             if self.suspended.is_some() || !matches!(status.phase, Phase::Playing | Phase::Buffering) {
                 None
@@ -578,12 +585,15 @@ impl Track {
         }
     }
 
-    pub fn release_idle_sleep_inhibition(&mut self) {
+    pub fn release_resources(&mut self) {
+        if let Some(playback) = &mut self.online {
+            playback.suspend();
+        }
         self.idle_sleep_inhibition = None;
     }
 
     pub fn suspend(&mut self) {
-        self.release_idle_sleep_inhibition();
+        self.release_resources();
         if self.suspended.is_none() {
             self.suspended = self.shared.remove(self.id);
         }
@@ -784,6 +794,7 @@ mod tests {
             shared: session.clone(),
             suspended: None,
             idle_sleep_inhibition: None,
+            online: None,
             _commands: Task::ready(()),
         };
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

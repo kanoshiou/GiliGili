@@ -1582,6 +1582,7 @@ impl MainView {
             }
             _ => {
                 if departure != Departure::SameView {
+                    self.leave_home_feed();
                     self.history.archive_inactive(&route, cx);
                 }
                 None

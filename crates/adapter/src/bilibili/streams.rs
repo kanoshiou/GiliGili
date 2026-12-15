@@ -264,6 +264,7 @@ impl Api {
     fn cdn_request(&self, endpoint: &CdnEndpoint) -> Request<'_> {
         self.transport
             .get(&endpoint.url)
+            .independent()
             .timeout(Duration::from_secs(4))
             .no_retry()
             .header(header::REFERER, &endpoint.referer)

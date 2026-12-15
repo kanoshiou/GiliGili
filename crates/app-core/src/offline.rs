@@ -2,9 +2,10 @@ use std::{
     io::{self, Read},
     num::NonZeroU64,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -219,6 +220,84 @@ pub enum MediaAvailability {
     ReadError(io::ErrorKind),
 }
 
+#[derive(Default)]
+pub struct DownloadBandwidth {
+    playing: AtomicUsize,
+    buffering: AtomicUsize,
+}
+
+pub struct OnlinePlayback {
+    bandwidth: Arc<DownloadBandwidth>,
+    demand: Option<Demand>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Demand {
+    Playing,
+    Buffering,
+}
+
+impl OnlinePlayback {
+    pub fn update(&mut self, phase: &media_core::playback::Phase) {
+        use media_core::playback::Phase;
+        self.set(match phase {
+            Phase::Playing => Some(Demand::Playing),
+            Phase::Loading | Phase::Buffering => Some(Demand::Buffering),
+            Phase::Paused | Phase::Ended | Phase::Failed(_) => None,
+        });
+    }
+
+    pub fn suspend(&mut self) {
+        self.set(None);
+    }
+
+    fn set(&mut self, demand: Option<Demand>) {
+        if self.demand == demand {
+            return;
+        }
+        let count = |mode| match mode {
+            Demand::Playing => &self.bandwidth.playing,
+            Demand::Buffering => &self.bandwidth.buffering,
+        };
+        if let Some(next) = demand {
+            count(next).fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(previous) = self.demand {
+            count(previous).fetch_sub(1, Ordering::Relaxed);
+        }
+        self.demand = demand;
+    }
+}
+
+impl Drop for OnlinePlayback {
+    fn drop(&mut self) {
+        self.suspend();
+    }
+}
+
+impl DownloadBandwidth {
+    fn target_time(&self, bytes: usize) -> Duration {
+        let bytes_per_second = if self.buffering.load(Ordering::Relaxed) > 0 {
+            64 * 1024
+        } else if self.playing.load(Ordering::Relaxed) > 0 {
+            512 * 1024
+        } else {
+            return Duration::ZERO;
+        };
+        Duration::from_secs_f64(bytes as f64 / f64::from(bytes_per_second))
+    }
+
+    pub fn pace(&self, start: Instant, bytes: usize, cancelled: &AtomicBool) {
+        while !cancelled.load(Ordering::Relaxed) {
+            let remaining = self.target_time(bytes).saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                break;
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
+    }
+}
+
 pub struct FetchContext<'a> {
     pub cookie: Option<&'a HeaderValue>,
     pub sponsor_server: Option<&'a Url>,
@@ -240,6 +319,7 @@ pub trait OfflineFiles: Send + Sync {
         remote: &dyn OfflineDownloads,
         entry: &Entry,
         fetch: FetchContext<'_>,
+        bandwidth: &DownloadBandwidth,
         cancelled: &AtomicBool,
         report: &mut dyn FnMut(Progress),
     ) -> Result<u64, String>;
@@ -268,6 +348,12 @@ impl Application {
         self.offline.as_ref()
     }
 
+    pub fn online_playback(&self) -> OnlinePlayback {
+        let mut playback = OnlinePlayback { bandwidth: self.bandwidth.clone(), demand: None };
+        playback.set(Some(Demand::Buffering));
+        playback
+    }
+
     pub fn download_offline(
         &self,
         entry: &Entry,
@@ -277,13 +363,16 @@ impl Application {
     ) -> Result<u64, String> {
         let accounts = self.accounts()?;
         let cookie = download_cookie(accounts.as_ref(), entry.account)?;
-        self.offline.download(
-            self.remote.as_ref(),
-            entry,
-            FetchContext { cookie: cookie.as_ref(), sponsor_server },
-            cancelled,
-            &mut report,
-        )
+        crate::network::ReadContext::background(|| {
+            self.offline.download(
+                self.remote.as_ref(),
+                entry,
+                FetchContext { cookie: cookie.as_ref(), sponsor_server },
+                &self.bandwidth,
+                cancelled,
+                &mut report,
+            )
+        })
     }
 
     pub fn refresh_offline(
@@ -503,6 +592,31 @@ fn edit(queue: &mut dyn QueueStore, key: &Key, change: impl FnOnce(&mut Entry)) 
 mod tests {
     use super::*;
     use crate::accounts::{Account, Buvid, Cookies, LoginMethod, Session};
+
+    #[test]
+    fn downloads_yield_to_the_most_demanding_online_player_until_it_stops() {
+        use media_core::playback::Phase;
+        let bandwidth = Arc::new(DownloadBandwidth::default());
+        let player = || OnlinePlayback { bandwidth: bandwidth.clone(), demand: None };
+        let delay = || bandwidth.target_time(64 * 1024);
+        let mut vod = player();
+        assert_eq!(delay(), Duration::ZERO);
+        vod.update(&Phase::Playing);
+        let playing = delay();
+        assert!(playing > Duration::ZERO);
+        let mut live = player();
+        live.update(&Phase::Loading);
+        assert!(delay() > playing);
+        live.update(&Phase::Paused);
+        assert_eq!(delay(), playing);
+        vod.update(&Phase::Buffering);
+        assert!(delay() > playing);
+        vod.suspend();
+        assert_eq!(delay(), Duration::ZERO);
+        live.update(&Phase::Playing);
+        drop(live);
+        assert_eq!(delay(), Duration::ZERO);
+    }
 
     struct PlaybackAccounts {
         selected: Identity,

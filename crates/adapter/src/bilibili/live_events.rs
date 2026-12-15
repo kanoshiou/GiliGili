@@ -128,7 +128,7 @@ impl EventStream {
                 }
                 Err(error) => error,
             };
-            let permanent = matches!(error, RequestError::Unavailable(_));
+            let permanent = !error.can_retry();
             if self.sender.send(Err(error)).await.is_err() || permanent {
                 return;
             }

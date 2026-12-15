@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use media_core::playlist::{Order, Playlist};
 mod actions;
 mod preview;
@@ -71,14 +72,14 @@ impl Feed {
         }
     }
 
-    fn start(self, operation: LoadKind, cx: &gpui_kit::App) -> FeedRequest {
+    fn start(self, operation: LoadKind, priority: Priority, cx: &gpui_kit::App) -> FeedRequest {
         let api = crate::application(cx);
         let identity = BrowseIdentity::recommendations(cx);
         FeedRequest {
             started: Instant::now(),
             task: cx
                 .background_executor()
-                .spawn(async move { self.response(&api, operation, identity) }),
+                .spawn_read(priority, async move { self.response(&api, operation, identity) }),
         }
     }
 
@@ -144,7 +145,7 @@ enum LoadKind {
 
 struct FeedRequest {
     started: Instant,
-    task: Task<Result<FeedResponse, RequestError>>,
+    task: ui_core::network::ReadTask<Result<FeedResponse, RequestError>>,
 }
 
 struct FeedResponse {
@@ -169,6 +170,7 @@ enum AppendTrigger {
 enum Status {
     Loading {
         id: u64,
+        appending: bool,
         visible: bool,
         _request: Task<()>,
         _delay: Task<()>,
@@ -472,7 +474,7 @@ impl HomeFeed {
         state.initial = state
             .current(tab)
             .filter(|feed| feed.snapshot().is_none())
-            .map(|feed| (feed, feed.start(LoadKind::Initial, cx)));
+            .map(|feed| (feed, feed.start(LoadKind::Initial, Priority::Interactive, cx)));
         state
     }
 
@@ -516,6 +518,22 @@ impl HomeFeed {
             self.prune_focus();
         }
         self.lists.insert(feed, state);
+    }
+
+    fn cancel_fetches(&mut self) {
+        self.initial = None;
+        self.weekly.cancel();
+        self.lists.retain(|_, list| {
+            list.revalidation = None;
+            if let Status::Loading { appending, .. } = list.status {
+                if !appending && list.cards.is_empty() {
+                    return false;
+                }
+                list.last_prefetch_card_count = None;
+                list.status = Status::Ready;
+            }
+            true
+        });
     }
 
     fn prune_focus(&mut self) {
@@ -612,6 +630,12 @@ impl MainView {
     fn feed_page(&self) -> Option<&Rc<PageState>> {
         self.current_page()
             .filter(|page| matches!(page.content, PageContent::HomeFeed(_)))
+    }
+
+    pub(crate) fn leave_home_feed(&self) {
+        if let Some(page) = self.feed_page() {
+            page.feed().borrow_mut().cancel_fetches();
+        }
     }
 
     pub fn home_accounts_changed(&mut self, cx: &mut Context<Self>) {
@@ -755,15 +779,13 @@ impl MainView {
         let target = Rc::downgrade(page);
         let identity = BrowseIdentity::recommendations(cx);
         let request_api = api.clone();
-        let request = cx
-            .background_executor()
-            .spawn_with_priority(gpui::Priority::Low, async move {
-                let (_, fetch) = mode.plan(|| snapshot.read(request_api.snapshots()));
-                if !fetch {
-                    return Ok(None);
-                }
-                feed.response(&request_api, LoadKind::Initial, identity).map(Some)
-            });
+        let request = cx.background_executor().spawn_read(Priority::Background, async move {
+            let (_, fetch) = mode.plan(|| snapshot.read(request_api.snapshots()));
+            if !fetch {
+                return Ok(None);
+            }
+            feed.response(&request_api, LoadKind::Initial, identity).map(Some)
+        });
         state.revalidation = Some(cx.spawn(async move |view, cx| {
             let result = request.await;
             let Some(target) = target.upgrade() else {
@@ -860,6 +882,7 @@ impl MainView {
             return;
         };
         if page.feed().borrow().region != region {
+            self.leave_home_feed();
             page.feed().borrow_mut().region = region;
             page.reset_scroll();
             Self::ensure_home_feed(page, HomeTab::Ranking, cx);
@@ -876,6 +899,7 @@ impl MainView {
             return;
         };
         if weekly.select(issue) {
+            state.cancel_fetches();
             drop(state);
             page.reset_scroll();
             Self::ensure_home_feed(page, HomeTab::Weekly, cx);
@@ -914,7 +938,7 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(hydrated), async move {
                     request
                         .feeds()
                         .weekly_issues(reader.cookie().as_ref())
@@ -972,6 +996,7 @@ impl MainView {
         if state.ready_cursor() != Some(cursor) {
             return;
         }
+        let priority = Priority::page(matches!(trigger, AppendTrigger::Prefetch { .. }));
         if let (Feed::Recommended(_), AppendTrigger::Prefetch { visible_cards }) = (feed, trigger) {
             if !state.can_prefetch(visible_cards) {
                 return;
@@ -979,16 +1004,24 @@ impl MainView {
             state.last_prefetch_card_count = Some(visible_cards);
         }
         drop(home);
-        Self::load_home_feed(page, feed, LoadKind::More(cursor), cx);
+        Self::request_home_feed(page, feed, LoadKind::More(cursor), priority, cx);
     }
 
     fn load_home_feed(page: &Rc<PageState>, feed: Feed, operation: LoadKind, cx: &mut Context<Self>) {
+        Self::request_home_feed(page, feed, operation, Priority::Interactive, cx);
+    }
+
+    fn request_home_feed(
+        page: &Rc<PageState>,
+        feed: Feed,
+        operation: LoadKind,
+        priority: Priority,
+        cx: &mut Context<Self>,
+    ) {
         let mut state = page.feed().borrow_mut();
-        if !matches!(operation, LoadKind::Refresh(_))
-            && state
-                .lists
-                .get(&feed)
-                .is_some_and(|state| matches!(state.status, Status::Loading { .. }))
+        if let Some(Status::Loading { appending, .. }) =
+            state.lists.get(&feed).map(|state| &state.status)
+            && !(*appending && matches!(operation, LoadKind::Refresh(_)))
         {
             return;
         }
@@ -1000,7 +1033,7 @@ impl MainView {
             Some((initial, request)) if initial == feed && matches!(operation, LoadKind::Initial) => {
                 request
             }
-            _ => feed.start(operation, cx),
+            _ => feed.start(operation, priority, cx),
         };
         state.next_request += 1;
         let id = state.next_request;
@@ -1068,7 +1101,13 @@ impl MainView {
                 }
             });
         });
-        let status = Status::Loading { id, visible: false, _request: task, _delay: delay };
+        let status = Status::Loading {
+            id,
+            appending: matches!(operation, LoadKind::More(_)),
+            visible: false,
+            _request: task,
+            _delay: delay,
+        };
         if let Some(state) = state.lists.get_mut(&feed) {
             state.revalidation = None;
             state.status = status;
@@ -1122,7 +1161,7 @@ impl MainView {
         self.home_feeds.platform_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { reader.blocked_creators(&api) })
+                .spawn_read(Priority::Background, async move { reader.blocked_creators(&api) })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.home_feeds.platform_request = None;
@@ -1293,6 +1332,33 @@ mod tests {
 
     fn ready_feed() -> FeedState {
         FeedState::new(Instant::now())
+    }
+
+    #[test]
+    fn leaving_home_releases_pending_reads_and_preserves_pagination() {
+        let mut home = HomeFeed::new(Source::Web);
+        let loading = |appending| Status::Loading {
+            id: 1,
+            appending,
+            visible: true,
+            _request: Task::ready(()),
+            _delay: Task::ready(()),
+        };
+        let mut initial = ready_feed();
+        initial.status = loading(false);
+        home.insert_feed(Feed::Classics, initial);
+        let mut more = ready_feed();
+        more.cards.push(card(1));
+        more.next = Some(42);
+        more.last_prefetch_card_count = Some(1);
+        more.status = loading(true);
+        home.insert_feed(Feed::Popular, more);
+        home.cancel_fetches();
+        assert!(!home.lists.contains_key(&Feed::Classics));
+        let list = &home.lists[&Feed::Popular];
+        assert_eq!(list.cards.len(), 1);
+        assert_eq!(list.ready_cursor(), Some(42));
+        assert!(list.can_prefetch(1));
     }
 
     #[test]

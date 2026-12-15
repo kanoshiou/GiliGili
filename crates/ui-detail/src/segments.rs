@@ -1,5 +1,6 @@
 mod panel;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{num::NonZeroU64, time::Instant};
 
 use app_core::{
@@ -313,7 +314,7 @@ impl DetailView {
         self.segments.request = Some(cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(!refresh), async move {
                     api.segments()
                         .community_segments(&server, &video.bvid, video.cid, refresh)
                 })

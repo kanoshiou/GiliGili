@@ -1,5 +1,6 @@
 mod reactions;
 
+use ui_core::network::{Priority, ReadExecutor};
 use gpui_kit::component::Disableable;
 use std::num::NonZeroU64;
 
@@ -374,7 +375,7 @@ impl DetailView {
         self.tools.actions.relation_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let account = identity.account();
                     let mut relation = episode_relation(&api, &target, &account, episode)?;
                     if let Some(season) = collection
@@ -723,7 +724,7 @@ impl DetailView {
         let task = cx.spawn(async move |view, cx| {
             let following = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Background, async move {
                     let client = api.space_client().ok()?;
                     if client.uid() != Some(mid) {
                         return None;

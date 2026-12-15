@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::collections::{BTreeSet, HashSet};
 
 use app_core::{
@@ -156,7 +157,7 @@ impl DownloadPanel {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let account = api.playback_account()?;
                     api.downloads().download_catalog(&source, account.cookie.as_ref())
                 })
@@ -222,7 +223,7 @@ impl DownloadPanel {
                         let api = api.clone();
                         let cookie = account.cookie.clone();
                         result = executor
-                            .spawn(async move {
+                            .spawn_read(Priority::Interactive, async move {
                                 api.downloads().download_streams(&episode, 127, cookie.as_ref())
                             })
                             .await;

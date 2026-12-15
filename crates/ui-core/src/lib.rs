@@ -7,6 +7,7 @@ pub mod feed;
 pub mod incognito;
 pub mod media_session;
 pub mod navigation;
+pub mod network;
 pub mod playback;
 pub mod preferences;
 pub mod services;

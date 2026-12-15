@@ -1,5 +1,6 @@
 mod heat;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{cell::Cell, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
@@ -272,7 +273,7 @@ impl DetailView {
         self.select_timeline((bvid, cid), cx);
         self.timeline.deferred = Some(Rc::new(DeferredMetadata { aid, scheduled: Cell::new(false) }));
         if self.media.audio_only {
-            self.load_deferred_timeline(None, gpui::Priority::Low, cx);
+            self.load_deferred_timeline(None, Priority::Background, cx);
         }
     }
 
@@ -286,7 +287,7 @@ impl DetailView {
         let view = cx.weak_entity();
         ui_kit::ui::after_next_draw(window, move |_, cx| {
             let _ = view.update(cx, |view, cx| {
-                view.load_deferred_timeline(Some(&pending), gpui::Priority::Low, cx)
+                view.load_deferred_timeline(Some(&pending), Priority::Background, cx)
             });
         });
     }
@@ -294,21 +295,21 @@ impl DetailView {
     fn load_deferred_timeline(
         &mut self,
         expected: Option<&Rc<DeferredMetadata>>,
-        preview_priority: gpui::Priority,
+        preview_priority: Priority,
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self.timeline.take_deferred(expected) else {
             return;
         };
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
-        self.request_timeline(cx, gpui::Priority::Medium, move |api, bvid, cid| {
+        self.request_timeline(cx, Priority::Interactive, move |api, bvid, cid| {
             api.timeline()
                 .video_chapters(bvid, cid, identity.cookie(api).ok()?.as_ref())
                 .ok()
                 .map(Metadata::Chapters)
         });
         if let Some(aid) = pending.aid {
-            self.request_timeline(cx, gpui::Priority::Low, move |api, bvid, cid| {
+            self.request_timeline(cx, Priority::Background, move |api, bvid, cid| {
                 api.timeline()
                     .video_heat(bvid, cid, aid)
                     .ok()
@@ -338,7 +339,7 @@ impl DetailView {
     fn request_timeline(
         &mut self,
         cx: &mut Context<Self>,
-        priority: gpui::Priority,
+        priority: Priority,
         fetch: impl FnOnce(&Application, &Bvid, NonZeroU64) -> Option<Metadata> + Send + 'static,
     ) {
         let Some((bvid, cid)) = self.timeline.video.clone() else {
@@ -348,7 +349,7 @@ impl DetailView {
         self.timeline.requests.push(cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
-                .spawn_with_priority(priority, async move { fetch(&api, &bvid, cid) })
+                .spawn_read(priority, async move { fetch(&api, &bvid, cid) })
                 .await;
             let Some(data) = data else { return };
             let _ = view.update(cx, |view, cx| {
@@ -373,7 +374,7 @@ impl DetailView {
             return;
         };
         let duration = status.duration;
-        self.load_deferred_timeline(None, gpui::Priority::Medium, cx);
+        self.load_deferred_timeline(None, Priority::Interactive, cx);
         let Some(preview) = &mut self.timeline.preview else {
             return;
         };

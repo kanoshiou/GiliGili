@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{num::NonZeroU64, rc::Rc, time::Duration};
 
 use app_core::{
@@ -104,7 +105,10 @@ impl MainView {
                     return;
                 }
                 let source = executor
-                    .spawn(async move { preview_source(&api, room, identity) })
+                    .spawn_read(
+                        Priority::Background,
+                        async move { preview_source(&api, room, identity) },
+                    )
                     .await;
                 let Some(source) = source else { return };
                 let updates = update_in_owner_window(&view, cx, |view, window, cx| {

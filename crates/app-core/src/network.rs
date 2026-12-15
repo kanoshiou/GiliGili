@@ -1,6 +1,129 @@
 use serde::{Deserialize, Serialize};
-use std::{fmt, str::FromStr};
+use std::{
+    cell::RefCell,
+    fmt,
+    str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use url::Url;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetworkFailure {
+    Offline,
+    Timeout,
+    Unreachable,
+}
+
+impl NetworkFailure {
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::Offline => "网络不可达，请检查网络连接。",
+            Self::Timeout => "网络较慢，请求超时。",
+            Self::Unreachable => "无法连接服务器，请检查网络或代理设置。",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Priority {
+    Background,
+    Cover,
+    #[default]
+    Interactive,
+    Playback,
+}
+
+impl Priority {
+    pub fn concurrency(self) -> usize {
+        match self {
+            Self::Playback => 12,
+            Self::Interactive => 10,
+            Self::Cover => 6,
+            Self::Background => 3,
+        }
+    }
+
+    pub fn page(background: bool) -> Self {
+        if background {
+            Self::Background
+        } else {
+            Self::Interactive
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ReadContext {
+    pub priority: Priority,
+    cancelled: Option<Arc<AtomicBool>>,
+}
+
+thread_local! {
+    static CURRENT: RefCell<ReadContext> = RefCell::default();
+}
+
+impl ReadContext {
+    pub fn current() -> Self {
+        CURRENT.with_borrow(Clone::clone)
+    }
+
+    pub fn for_asset() -> Self {
+        let mut context = Self::current();
+        if context.cancelled.is_none() {
+            context.priority = context.priority.min(Priority::Cover);
+        }
+        context
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
+
+    pub fn run<T>(&self, read: impl FnOnce() -> T) -> T {
+        struct Restore(ReadContext);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.set(std::mem::take(&mut self.0));
+            }
+        }
+        let _restore = Restore(CURRENT.replace(self.clone()));
+        read()
+    }
+
+    pub fn background<T>(read: impl FnOnce() -> T) -> T {
+        Self { priority: Priority::Background, cancelled: None }.run(read)
+    }
+
+    pub fn shared<T>(read: impl FnOnce() -> T) -> T {
+        Self {
+            priority: Self::current().priority,
+            cancelled: None,
+        }
+        .run(read)
+    }
+}
+
+#[derive(Default)]
+pub struct ReadScope(Arc<AtomicBool>);
+
+impl ReadScope {
+    pub fn context(&self, priority: Priority) -> ReadContext {
+        ReadContext { priority, cancelled: Some(self.0.clone()) }
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ReadScope {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]

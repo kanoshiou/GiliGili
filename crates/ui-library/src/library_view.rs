@@ -1,6 +1,7 @@
 mod actions;
 mod render;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use app_core::{
@@ -395,7 +396,7 @@ impl LibraryView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(keep_preview), async move {
                     account(&api, list.purpose()).map(|account| {
                         account.map(|account| {
                             let source = list.source(
@@ -443,7 +444,7 @@ impl LibraryView {
                         if keep_preview
                             && current == previous
                             && removed.is_empty()
-                            && let Err(RequestError::Retryable(_)) = &page
+                            && let Err(RequestError::Network(_) | RequestError::Retryable(_)) = &page
                         {
                             view.preview_failed = true;
                             cx.notify();
@@ -514,7 +515,7 @@ impl LibraryView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Background, async move {
                     api.library().content_list(
                         list.source(category.as_ref(), watch_later),
                         &keyword,

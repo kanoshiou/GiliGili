@@ -177,7 +177,7 @@ impl PipSource for DetailView {
     }
 
     fn pip_changed(&mut self, window: &Window, cx: &App) {
-        self.sync_idle_sleep_inhibition(window, cx);
+        self.sync_playback_resources(window, cx);
         self.sync_menu_controls(window, cx);
     }
 

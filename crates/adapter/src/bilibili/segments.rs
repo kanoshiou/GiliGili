@@ -275,7 +275,9 @@ fn connection_error(error: HttpError) -> ConnectionError {
         HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
             ConnectionError::UnsupportedResponse
         }
-        HttpError::Cooldown(..) | HttpError::Transport => ConnectionError::Unreachable,
+        HttpError::Cooldown(..) | HttpError::Transport | HttpError::Cancelled | HttpError::Offline => {
+            ConnectionError::Unreachable
+        }
     }
 }
 

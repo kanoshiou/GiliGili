@@ -330,32 +330,50 @@ pub fn clear_cover_assets(window: &mut Window, cx: &mut App) {
     cx.refresh_windows();
 }
 
+pub(crate) fn thumbnail_or_original<T>(
+    result: Result<Arc<[u8]>, RequestError>,
+    decode: impl FnOnce(Arc<[u8]>) -> Option<T>,
+    original: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    match result {
+        Ok(bytes) => decode(bytes).or_else(original),
+        Err(RequestError::Unavailable(_) | RequestError::InvalidResponse(_)) => original(),
+        Err(_) => None,
+    }
+}
+
 impl Asset for CoverImage {
     type Source = CoverSource;
     type Output = Option<Arc<RenderImage>>;
 
     fn load(source: CoverSource, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let app = ui_core::services::application(cx);
-        async move {
+        let context = ImageCache::read_context(&Self::key(&source), cx);
+        ui_core::network::load_image(context, move || {
             let catalog = app.catalog();
-            let decode = |result: Result<Arc<[u8]>, RequestError>, size, fit| {
-                raster::decode(&result.ok()?, |_| (size, fit)).map(|decoded| decoded.image)
+            let decode = |bytes: Arc<[u8]>, size, fit| {
+                raster::decode(&bytes, |_| (size, fit)).map(|decoded| decoded.image)
+            };
+            let resized = |result, size, fit| {
+                thumbnail_or_original(
+                    result,
+                    |bytes| decode(bytes, size, fit),
+                    || decode(catalog.original_cover(&source.url).ok()?, size, fit),
+                )
             };
             match source.variant {
                 CoverVariant::Thumbnail => {
-                    decode(catalog.cover(&source.url), CoverSize::VIDEO, Fit::Center)
+                    decode(catalog.cover(&source.url).ok()?, CoverSize::VIDEO, Fit::Center)
                 }
                 CoverVariant::Sized(size) => {
-                    decode(catalog.sized_cover(&source.url, size), size, Fit::Center)
-                        .or_else(|| decode(catalog.original_cover(&source.url), size, Fit::Center))
+                    resized(catalog.sized_cover(&source.url, size), size, Fit::Center)
                 }
                 CoverVariant::Contained(size) => {
-                    decode(catalog.width_cover(&source.url, size.width), size, Fit::Inside)
-                        .or_else(|| decode(catalog.original_cover(&source.url), size, Fit::Inside))
+                    resized(catalog.width_cover(&source.url, size.width), size, Fit::Inside)
                 }
                 CoverVariant::Emote => emote::decode(&catalog.original_cover(&source.url).ok()?),
             }
-        }
+        })
     }
 }
 
@@ -932,6 +950,27 @@ pub fn after_next_draw(window: &Window, callback: impl FnOnce(&mut Window, &mut 
 mod tests {
     use super::*;
     use image::DynamicImage;
+
+    #[test]
+    fn thumbnail_fallback_skips_network_and_permission_failures() {
+        use app_core::network::NetworkFailure;
+        for error in [
+            RequestError::Network(NetworkFailure::Offline),
+            RequestError::Network(NetworkFailure::Timeout),
+            RequestError::Retryable("rate limited".into()),
+            RequestError::PermissionDenied,
+        ] {
+            assert_eq!(thumbnail_or_original(Err(error), |_| Some(1), || Some(2)), None);
+        }
+        assert_eq!(
+            thumbnail_or_original(
+                Err(RequestError::Unavailable("missing".into())),
+                |_| Some(1),
+                || Some(2)
+            ),
+            Some(2)
+        );
+    }
 
     #[test]
     fn display_images_keep_their_aspect_and_never_enlarge_small_sources() {

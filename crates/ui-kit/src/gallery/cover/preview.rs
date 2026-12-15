@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::time::Duration;
 
 use app_core::streams::{PreviewTarget, VideoPreview};
@@ -152,10 +153,14 @@ impl Preview {
     ) -> State {
         let api = application(cx);
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
+        let priority = match intent {
+            PreviewStart::PreloadVideo => Priority::Background,
+            PreviewStart::Play(_) => Priority::Playback,
+        };
         let task = cx.spawn_in(window, async move |view, cx| {
             let source = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(priority, async move {
                     api.preview_source(
                         &target,
                         VideoPreview::QuickLook,

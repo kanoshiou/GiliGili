@@ -1,13 +1,15 @@
 use app_core::{
     Application, RequestError,
+    network::NetworkFailure,
     streams::{CatalogRequest, StreamCatalog},
 };
-use gpui_kit::{BackgroundExecutor, Task};
+use gpui_kit::BackgroundExecutor;
+use ui_core::network::{Priority, ReadExecutor, ReadTask};
 use media_core::playback::{StartupStage, StartupTrace};
 
 pub(super) struct PrefetchedCatalog {
     pub(super) request: CatalogRequest,
-    task: Task<Result<StreamCatalog, RequestError>>,
+    task: ReadTask<Result<StreamCatalog, RequestError>>,
 }
 
 impl PrefetchedCatalog {
@@ -18,9 +20,8 @@ impl PrefetchedCatalog {
         executor: &BackgroundExecutor,
     ) -> Self {
         let query = request.clone();
-        let task = executor.spawn_with_priority(gpui::Priority::High, async move {
-            fetch_catalog(&query, &api, trace)
-        });
+        let task =
+            executor.spawn_read(Priority::Playback, async move { fetch_catalog(&query, &api, trace) });
         Self { request, task }
     }
 }
@@ -35,7 +36,11 @@ pub(super) async fn resolve_catalog(
         return fetch();
     };
     let result = prefetched.task.await;
-    if matches!(result, Err(RequestError::Retryable(_))) {
+    if matches!(
+        result,
+        Err(RequestError::Retryable(_)
+            | RequestError::Network(NetworkFailure::Timeout | NetworkFailure::Unreachable))
+    ) {
         return fetch();
     }
     if let Some(trace) = trace {
@@ -111,7 +116,7 @@ mod tests {
     ) -> RequestError {
         let prefetched = PrefetchedCatalog {
             request: early,
-            task: Task::ready(Err(early_error)),
+            task: ReadTask::ready(Err(early_error)),
         };
         let result = pin!(resolve_catalog(Some(prefetched), &confirmed, None, || {
             Err(RequestError::SignIn("confirmed".into()))
@@ -128,6 +133,14 @@ mod tests {
         assert!(matches!(
             selected(request(), request(), RequestError::Unavailable("prefetched".into())),
             RequestError::Unavailable(reason) if reason == "prefetched"
+        ));
+    }
+
+    #[test]
+    fn confirmed_request_does_not_repeat_an_offline_prefetch() {
+        assert!(matches!(
+            selected(request(), request(), RequestError::Network(NetworkFailure::Offline)),
+            RequestError::Network(NetworkFailure::Offline)
         ));
     }
 

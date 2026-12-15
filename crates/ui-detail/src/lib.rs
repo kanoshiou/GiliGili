@@ -34,6 +34,7 @@ mod video;
 mod watch;
 mod watched;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
@@ -883,7 +884,7 @@ impl DetailView {
             let executor = cx.background_executor().clone();
             let detail = executor
                 .clone()
-                .spawn_with_priority(gpui::Priority::High, async move {
+                .spawn_read(Priority::Playback, async move {
                     let account = api.playback_account()?;
                     if let Some(season) = season_visit {
                         return api
@@ -1178,7 +1179,7 @@ impl DetailView {
             let executor = cx.background_executor().clone();
             let media = cx
                 .background_executor()
-                .spawn_with_priority(gpui::Priority::High, async move {
+                .spawn_read(Priority::Playback, async move {
                     match local {
                         Some(entry) => {
                             let item = entry.key();
@@ -1413,6 +1414,7 @@ impl DetailView {
         self.release_segment_effects();
         self.watched.start(start);
         self.playback = Playback::Idle;
+        let online = matches!(source, Source::Online(_));
         self.playback = match playback_backend(cx).start(
             source,
             title.clone(),
@@ -1433,7 +1435,8 @@ impl DetailView {
                     window,
                     cx,
                     Self::media_command,
-                );
+                )
+                .with_online_playback(online, cx);
                 let track_id = media_track.id();
                 Playback::Active {
                     player,
@@ -1456,7 +1459,7 @@ impl DetailView {
                             if let Playback::Active { media_track, .. } = &mut view.playback
                                 && media_track.id() == track_id
                             {
-                                media_track.release_idle_sleep_inhibition();
+                                media_track.release_resources();
                             }
                         });
                     }),
@@ -1598,7 +1601,7 @@ impl DetailView {
         {
             self.play(window, cx);
         }
-        self.sync_idle_sleep_inhibition(window, cx);
+        self.sync_playback_resources(window, cx);
         self.sync_menu_controls(window, cx);
         if window.is_window_active() {
             self.focus_player(window, cx);
@@ -1634,7 +1637,7 @@ impl DetailView {
             self.fullscreen = Fullscreen::default();
             self.player_sidebar.close();
             self.hint.clear();
-            self.sync_idle_sleep_inhibition(window, cx);
+            self.sync_playback_resources(window, cx);
             self.sync_menu_controls(window, cx);
             if presentation == Presentation::Embedded {
                 self.end_cast(cx);
@@ -1899,7 +1902,7 @@ impl DetailView {
             }
             position
         };
-        self.sync_idle_sleep_inhibition(window, cx);
+        self.sync_playback_resources(window, cx);
         if let Some(position) = position {
             self.save_position(position, cx);
         }
@@ -2059,7 +2062,8 @@ impl DetailView {
             },
             Playback::Idle
             | Playback::Failed {
-                error: RequestError::Retryable(_) | RequestError::InvalidResponse(_),
+                error:
+                    RequestError::Network(_) | RequestError::Retryable(_) | RequestError::InvalidResponse(_),
                 ..
             } => self.play(window, cx),
             _ => {}
@@ -2164,10 +2168,10 @@ impl DetailView {
         }
     }
 
-    fn sync_idle_sleep_inhibition(&mut self, window: &Window, cx: &App) {
+    fn sync_playback_resources(&mut self, window: &Window, cx: &App) {
         if let Playback::Active { media_track, status, .. } = &mut self.playback {
             let video_window = self.player_window.video_window(window, self.surface);
-            media_track.sync_idle_sleep_inhibition(status, video_window, cx);
+            media_track.sync_resources(status, video_window, cx);
         }
     }
 
@@ -2757,11 +2761,14 @@ impl DetailView {
                     .into_any_element()
             }
             Playback::Failed {
-                error: RequestError::Retryable(message) | RequestError::InvalidResponse(message),
+                error:
+                    error @ (RequestError::Network(_)
+                    | RequestError::Retryable(_)
+                    | RequestError::InvalidResponse(_)),
                 ..
             } => stage
                 .child(
-                    ui::status(Palette::DARK, ui::Notice::Error, "播放失败", Some(message))
+                    ui::status(Palette::DARK, ui::Notice::Error, "播放失败", Some(&error.to_string()))
                         .child(
                             ui::button("retry-play", "重试", true)
                                 .on_click(cx.listener(|this, _, window, cx| this.play(window, cx))),
@@ -2769,9 +2776,12 @@ impl DetailView {
                         .size_full(),
                 )
                 .into_any_element(),
-            Playback::Failed { error: RequestError::Unavailable(message), .. } => stage
+            Playback::Failed {
+                error: error @ (RequestError::Unavailable(_) | RequestError::PermissionDenied),
+                ..
+            } => stage
                 .child(
-                    ui::notice(Palette::DARK, message.trim_end_matches('。'), None)
+                    ui::notice(Palette::DARK, error.to_string().trim_end_matches('。'), None)
                         .children(self.official_episode_button())
                         .size_full(),
                 )

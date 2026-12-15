@@ -2,6 +2,7 @@ mod preview;
 mod render;
 mod scrub;
 
+use ui_core::network::{Priority, ReadExecutor};
 use preview::Stage;
 use scrub::Scrub;
 
@@ -242,7 +243,7 @@ impl Panel {
         let task = cx.spawn_in(window, async move |gallery, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     match target {
                         CoverTarget::Season(link, progress) => {
                             let account = identity.playback_account(&api)?;
@@ -294,7 +295,7 @@ impl Panel {
         let task = cx.spawn(async move |gallery, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let Some(identity) = VideoIdentity::selected(&api)? else {
                         return Ok(FollowStatus::Unfollowed);
                     };

@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use app_core::list::{EpisodeHistory, EpisodeWatchStatus, ListAction, PlaylistStart};
 use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{
@@ -1120,7 +1121,7 @@ impl DetailView {
         self.episode_queue.related_request = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor();
             let entries = executor
-                .spawn(async move {
+                .spawn_read(Priority::Playback, async move {
                     super::video::related_videos(&client, &bvid, identity, &filters, &local?)
                 })
                 .await;
@@ -1136,7 +1137,9 @@ impl DetailView {
                         let client = api.clone();
                         let candidate = id.clone();
                         let detail = executor
-                            .spawn(async move { playback.detail(&client, &candidate) })
+                            .spawn_read(Priority::Playback, async move {
+                                playback.detail(&client, &candidate)
+                            })
                             .await;
                         if detail.is_ok_and(|detail| detail.part(None).is_ok()) {
                             found = Some(VideoLink { id, part: None, start: Some(Duration::ZERO) });

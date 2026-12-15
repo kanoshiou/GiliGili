@@ -3,6 +3,7 @@ mod mask;
 mod panel;
 mod settings;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     num::NonZeroU64,
@@ -668,7 +669,7 @@ impl DetailView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(prefetch), async move {
                     api.danmaku()
                         .danmaku_segment(&video.bvid, video.cid, index, cookie.as_ref())
                 })
@@ -733,7 +734,7 @@ impl DetailView {
         self.danmaku.index_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     api.danmaku()
                         .danmaku_index(&video.bvid, aid, video.cid, cookie.as_ref())
                 })

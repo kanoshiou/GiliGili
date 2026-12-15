@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::num::NonZeroU64;
 
 use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
@@ -132,7 +133,7 @@ impl DetailView {
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn_with_priority(gpui::Priority::High, async move {
+                .spawn_read(Priority::Playback, async move {
                     api.interactive()
                         .interaction(bvid, cid, identity.cookie(&api)?.as_ref())
                 })
@@ -252,7 +253,7 @@ impl DetailView {
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let (graph, result) = cx
                 .background_executor()
-                .spawn_with_priority(gpui::Priority::High, async move {
+                .spawn_read(Priority::Playback, async move {
                     let result = identity.cookie(&api).and_then(|cookie| {
                         api.interactive().interaction_node(
                             &graph,

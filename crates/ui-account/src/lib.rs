@@ -1,3 +1,4 @@
+use ui_core::network::ReadExecutor;
 mod login;
 mod switcher;
 pub use switcher::switcher;
@@ -294,12 +295,7 @@ pub fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
 }
 
 fn log_summary_error(uid: NonZeroU64, error: &RequestError) {
-    let reason = match error {
-        RequestError::Retryable(_) => "请求失败",
-        RequestError::InvalidResponse(_) => "响应格式错误",
-        RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => "资料不可用",
-        RequestError::SignIn(_) => "需要登录",
-    };
+    let reason = error.diagnostic();
     eprintln!("无法读取已保存账号的资料（UID {uid}）：{reason}");
 }
 
@@ -584,6 +580,7 @@ impl AccountView {
                 continue;
             }
             let mode = if replace {
+                profile.summary.cancel();
                 LoadMode::Refresh
             } else {
                 LoadMode::Open
@@ -605,7 +602,9 @@ impl AccountView {
                 let request = api.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { request.account_summary(uid) })
+                    .spawn_read(ui_core::network::Priority::Background, async move {
+                        request.account_summary(uid)
+                    })
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     let Some(profile) = view.profiles.get_mut(&uid) else {

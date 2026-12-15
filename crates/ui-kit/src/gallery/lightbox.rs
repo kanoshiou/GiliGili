@@ -1,5 +1,6 @@
 mod camera;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{io::Cursor, sync::Arc};
 
 use app_core::{SITE, comments::Picture, image_url};
@@ -150,7 +151,7 @@ impl Load {
     ) -> Self {
         let app = ui_core::services::application(cx);
         let svg = cx.svg_renderer();
-        let fetch = cx.background_executor().spawn(async move {
+        let fetch = cx.background_executor().spawn_read(Priority::Interactive, async move {
             let bytes = app.catalog().original_cover(&url).map_err(|error| error.to_string())?;
             let format = image::guess_format(&bytes)
                 .ok()

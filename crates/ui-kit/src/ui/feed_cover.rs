@@ -14,7 +14,10 @@ use super::{
     image_cache::ImageCache,
     raster::{self, Fit},
 };
-use app_core::CoverSize;
+use app_core::{
+    CoverSize,
+    network::{Priority, ReadScope},
+};
 use gpui_kit::{
     App, Div, EntityId, Global, ObjectFit, Pixels, RenderImage, RenderOnce, Size, Task, Window,
     WindowId, canvas, component::ActiveTheme, div, prelude::*,
@@ -99,17 +102,23 @@ enum LoadState {
     Cancelled,
 }
 
-struct CoverLoad(AtomicU8);
+struct CoverLoad {
+    state: AtomicU8,
+    scope: ReadScope,
+}
 
 impl Default for CoverLoad {
     fn default() -> Self {
-        Self(AtomicU8::new(LoadState::Queued as u8))
+        Self {
+            state: AtomicU8::new(LoadState::Queued as u8),
+            scope: ReadScope::default(),
+        }
     }
 }
 
 impl CoverLoad {
     fn start(&self) -> bool {
-        self.0
+        self.state
             .compare_exchange(
                 LoadState::Queued as u8,
                 LoadState::Running as u8,
@@ -120,11 +129,12 @@ impl CoverLoad {
     }
 
     fn cancel_and_release_slot(&self) -> bool {
-        self.0.swap(LoadState::Cancelled as u8, Ordering::AcqRel) == LoadState::Queued as u8
+        self.scope.cancel();
+        self.state.swap(LoadState::Cancelled as u8, Ordering::AcqRel) == LoadState::Queued as u8
     }
 
     fn cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire) == LoadState::Cancelled as u8
+        self.state.load(Ordering::Acquire) == LoadState::Cancelled as u8
     }
 }
 
@@ -331,22 +341,34 @@ impl FeedCovers {
         let app = ui_core::services::application(cx);
         let source = key.clone();
         let state = Arc::new(CoverLoad::default());
-        let loading_state = state.clone();
-        let load = cx.background_executor().spawn_with_priority(priority, async move {
-            if !loading_state.start() {
-                return None;
-            }
-            let size = source.resolution.size();
-            let bytes = app
-                .catalog()
-                .sized_cover(&source.url, size)
-                .map_err(|error| eprintln!("请求首页封面失败：{error}"))
-                .ok()?;
-            if loading_state.cancelled() {
-                return None;
-            }
-            raster::decode(&bytes, |_| (size, Fit::Center)).map(|decoded| decoded.image)
+        let context = state.scope.context(if view.is_some() {
+            Priority::Cover
+        } else {
+            Priority::Background
         });
+        let loading_state = state.clone();
+        let load = cx.background_executor().spawn_with_priority(
+            priority,
+            ui_core::network::load_image(context, move || {
+                if !loading_state.start() {
+                    return None;
+                }
+                let size = source.resolution.size();
+                let bytes = app
+                    .catalog()
+                    .sized_cover(&source.url, size)
+                    .inspect_err(|error| {
+                        if !loading_state.cancelled() {
+                            eprintln!("请求首页封面失败：{error}");
+                        }
+                    })
+                    .ok()?;
+                if loading_state.cancelled() {
+                    return None;
+                }
+                raster::decode(&bytes, |_| (size, Fit::Center)).map(|decoded| decoded.image)
+            }),
+        );
         let task = cx.spawn({
             let key = key.clone();
             async move |cx| {

@@ -242,6 +242,7 @@ impl DanmakuService for Api {
         let data = self
             .transport
             .get(url)
+            .limit(MASK_FILE_LIMIT)
             .no_redirect()
             .header(header::REFERER, referer)
             .call()

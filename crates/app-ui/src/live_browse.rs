@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::RefCell,
     collections::HashSet,
@@ -341,7 +342,9 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request.live_directory().live_areas(reader?.cookie().as_ref()) })
+                .spawn_read(Priority::page(hydrated), async move {
+                    request.live_directory().live_areas(reader?.cookie().as_ref())
+                })
                 .await;
             let Some(page) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
@@ -388,7 +391,9 @@ impl MainView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { scope.load(&api, page_number, identity) })
+                .spawn_read(Priority::page(page_number != NonZeroU32::MIN), async move {
+                    scope.load(&api, page_number, identity)
+                })
                 .await;
             let Some(visit) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {

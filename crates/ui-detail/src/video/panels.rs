@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     collections::BTreeSet,
     num::{NonZeroU32, NonZeroU64},
@@ -413,7 +414,7 @@ impl DetailView {
             .id("video-actions")
     }
 
-    fn request_panel<T: Send + 'static>(
+    fn request_panel<T: Send + Unpin + 'static>(
         &mut self,
         cx: &mut Context<Self>,
         request: impl FnOnce(Application) -> Result<T, RequestError> + Send + 'static,
@@ -421,7 +422,10 @@ impl DetailView {
     ) {
         let api = self.api.clone();
         self.tools.panel_request = Some(cx.spawn(async move |view, cx| {
-            let data = cx.background_executor().spawn(async move { request(api) }).await;
+            let data = cx
+                .background_executor()
+                .spawn_read(Priority::Interactive, async move { request(api) })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.panel_request = None;
                 if let Some(panel) = &mut view.tools.panel {
@@ -602,7 +606,9 @@ impl DetailView {
         self.tools.related_request = Some(cx.spawn(async move |view, cx| {
             let data = cx
                 .background_executor()
-                .spawn(async move { super::related_videos(&api, &bvid, identity, &filters, &local?) })
+                .spawn_read(Priority::Interactive, async move {
+                    super::related_videos(&api, &bvid, identity, &filters, &local?)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.related_request.take();

@@ -2,6 +2,7 @@ mod overlay;
 pub use ui_kit::ui::player::subtitles::caption;
 mod panel;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -122,7 +123,7 @@ impl DetailView {
         self.subtitles.catalog = Some(cx.spawn(async move |view, cx| {
             let tracks = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let account = api.playback_account()?;
                     api.subtitles()
                         .subtitle_tracks(&bvid, aid, cid, account.cookie.as_ref())
@@ -189,7 +190,7 @@ impl DetailView {
             cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_read(Priority::Interactive, async move {
                         let vtt = match source {
                             TrackSource::Cached(track) => track.vtt,
                             TrackSource::Online(track) => api

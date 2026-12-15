@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use app_core::danmaku::mask::{Segment, Track};
@@ -57,7 +58,7 @@ impl DetailView {
                 let task = cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move {
+                        .spawn_read(Priority::Background, async move {
                             api.danmaku().danmaku_mask(&video.bvid, video.cid, cookie.as_ref())
                         })
                         .await;

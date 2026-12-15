@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::num::{NonZeroU32, NonZeroU64};
 
 use app_core::{
@@ -173,7 +174,7 @@ impl LiveView {
                 _task: cx.spawn(async move |view, cx| {
                     let executor = cx.background_executor();
                     let query = executor
-                        .spawn({
+                        .spawn_read(Priority::Background, {
                             let api = api.clone();
                             async move { source.query(&api, identity) }
                         })
@@ -184,7 +185,7 @@ impl LiveView {
                             let mut page = NonZeroU32::MIN;
                             loop {
                                 let response = executor
-                                    .spawn({
+                                    .spawn_read(Priority::Background, {
                                         let api = api.clone();
                                         let query = query.clone();
                                         async move { query.page(&api, page) }
@@ -316,12 +317,7 @@ fn append_cards(cards: &mut Vec<LiveRoomCard>, page: Vec<LiveRoomCard>, room: No
 }
 
 fn log_failure(room: NonZeroU64, source: Source, error: &RequestError) {
-    let reason = match error {
-        RequestError::Retryable(_) => "请求失败",
-        RequestError::InvalidResponse(_) => "响应格式有误",
-        RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => "服务不可用",
-        RequestError::SignIn(_) => "需要登录",
-    };
+    let reason = error.diagnostic();
     eprintln!("直播间 {room} 加载「{}」失败：{reason}", source.label());
 }
 

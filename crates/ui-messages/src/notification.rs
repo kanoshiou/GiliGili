@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
@@ -132,7 +133,10 @@ pub(super) fn poll(client: MessagesClient, cx: &mut Context<MessagesView>) -> Ta
         let mut updates = Updates::default();
         loop {
             let request = client.clone();
-            let counts = cx.background_executor().spawn(async move { request.unread() }).await;
+            let counts = cx
+                .background_executor()
+                .spawn_read(Priority::Background, async move { request.unread() })
+                .await;
             if let Ok(counts) = counts {
                 if view.update(cx, |view, cx| view.set_unread(counts, cx)).is_err() {
                     break;
@@ -140,7 +144,7 @@ pub(super) fn poll(client: MessagesClient, cx: &mut Context<MessagesView>) -> Ta
                 let request = client.clone();
                 let (state, previews) = cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_read(Priority::Background, async move {
                         let previews = updates.read(&request, counts);
                         (updates, previews)
                     })
