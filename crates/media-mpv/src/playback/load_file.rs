@@ -10,6 +10,17 @@ pub(super) fn replace(
     start: Option<Duration>,
 ) -> libmpv2::Result<()> {
     let mut options = Vec::new();
+    if candidate
+        .url
+        .split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
+        && std::env::var_os("http_proxy").is_none_or(|value| value.is_empty())
+        && std::env::var_os("REQUEST_METHOD").is_none()
+        && let Ok(proxy) = std::env::var("HTTP_PROXY")
+        && !proxy.is_empty()
+    {
+        options.push(format!("http-proxy=%{}%{proxy}", proxy.len()));
+    }
     if let Some(audio) = &candidate.audio {
         let url = &audio.primary;
         options.push(format!("audio-files-append=%{}%{url}", url.len()));
