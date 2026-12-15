@@ -30,12 +30,13 @@ const HISTORY_POSTER_WIDTH: u32 = 640;
 const HISTORY_POSTER_HEIGHT: u32 = 360;
 const HISTORY_POSTER_BYTES: usize = 60 * 1024;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct SeasonVisit {
     pub(super) episode: SeasonLink,
     pub(super) order: Order,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum VisitSource {
     Online {
         link: VideoLink,
@@ -51,11 +52,33 @@ enum VisitSource {
 }
 
 pub struct DetailVisit {
+    saved: SavedPlayback,
+    scope: ui_core::playback::ResumeScope,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SavedPlayback {
     source: VisitSource,
     restart: Option<RestartPlayback>,
     audio_only: bool,
     layout: super::LayoutChoice,
-    scope: ui_core::playback::ResumeScope,
+    card: Option<VideoCard>,
+}
+
+impl SavedPlayback {
+    pub fn into_visit(self, cx: &App) -> DetailVisit {
+        DetailVisit {
+            saved: self,
+            scope: ui_core::playback::ResumeScope::read(cx),
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        if let VisitSource::File(path) = &self.source {
+            return path.is_absolute() && path.is_file();
+        }
+        true
+    }
 }
 
 struct SeasonSnapshot {
@@ -217,14 +240,52 @@ impl DetailView {
             }
         };
         DetailVisit {
-            source,
-            restart: self.restart_playback(cx),
-            audio_only: self.media.audio_only,
-            layout: self.layout,
+            saved: SavedPlayback {
+                source,
+                restart: self.restart_playback(cx),
+                audio_only: self.media.audio_only,
+                layout: self.layout,
+                card: self.card.clone(),
+            },
             scope: self
                 .playback_scope
                 .unwrap_or_else(|| ui_core::playback::ResumeScope::read(cx)),
         }
+    }
+
+    pub fn save_session(&self, cx: &App) -> Option<SavedPlayback> {
+        let visit = self.visit(cx);
+        if self.private_playback
+            || cx.global::<Incognito>().is_enabled()
+            || visit.scope != ui_core::playback::ResumeScope::read(cx)
+            || visit.saved.restart.is_some_and(|restart| restart.private)
+        {
+            return None;
+        }
+        let mut saved = visit.saved;
+        if let VisitSource::Online { queue, .. } = &mut saved.source {
+            self.episode_queue.save_playlist(queue);
+        }
+        if let VisitSource::Online { link, .. } = &mut saved.source
+            && let Load::Ready(video) = &self.detail
+        {
+            let detail = &video.detail;
+            link.part = self.selected_part();
+            saved.card = Some(VideoCard {
+                bvid: detail.bvid.clone(),
+                title: detail.title.clone(),
+                owner: detail.owner.clone(),
+                owner_id: detail.owner_id,
+                cover: detail.cover.clone().or_else(|| self.player_cover().cloned()),
+                duration: video
+                    .start
+                    .as_ref()
+                    .ok()
+                    .and_then(|start| detail.part(Some(start.part)).ok()?.duration),
+                views: None,
+            });
+        }
+        Some(saved)
     }
 
     pub fn snapshot(&self, cx: &App) -> Option<DetailSnapshot> {
@@ -281,7 +342,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = match &visit.source {
+        let mut view = match &visit.saved.source {
             VisitSource::Online { link, season, comments, queue } => {
                 let mut mode = PlaybackMode::Vod { link: link.clone(), restore_season: *season };
                 let archived = snapshot.and_then(|snapshot| match &snapshot.source {
@@ -304,7 +365,9 @@ impl DetailView {
                 });
                 let mut view = Self::build(
                     mode,
-                    snapshot.and_then(|snapshot| snapshot.card.clone()),
+                    snapshot
+                        .and_then(|snapshot| snapshot.card.clone())
+                        .or_else(|| visit.saved.card.clone()),
                     None,
                     None,
                     false,
@@ -338,11 +401,12 @@ impl DetailView {
             ),
         };
         view.history_pending = true;
-        view.media.audio_only = visit.audio_only;
-        view.layout = visit.layout;
+        view.media.audio_only = visit.saved.audio_only;
+        view.layout = visit.saved.layout;
         view.fullscreen.on_start.cancel();
         view.playback_scope = Some(visit.scope);
         view.return_playback = visit
+            .saved
             .restart
             .filter(|_| visit.scope == ui_core::playback::ResumeScope::read(cx));
         if let Some(snapshot) = snapshot {

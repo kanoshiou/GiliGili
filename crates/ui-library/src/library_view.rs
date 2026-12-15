@@ -7,10 +7,7 @@ use app_core::{
     Application, RequestError,
     accounts::Purpose,
     links::LinkTarget,
-    list::{
-        Cursor, FirstPageMode, HistoryCategory, List, ListItem, ListKey, ListPage, Progress,
-        WatchLaterQuery,
-    },
+    list::{Cursor, HistoryCategory, List, ListItem, ListKey, ListPage, Progress, WatchLaterQuery},
 };
 use gpui_kit::{
     App, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
@@ -19,7 +16,7 @@ use gpui_kit::{
 };
 use http::HeaderValue;
 
-use ui_core::snapshot::Read;
+use ui_core::snapshot::{LoadMode, Read};
 use ui_core::{accounts::AccountChanges, watch_sync};
 use ui_core::navigation::Library;
 use ui_kit::ui::{Palette, page::MediaLayout};
@@ -166,7 +163,9 @@ impl Entries {
 
 pub struct LibraryView {
     preview: bool,
-    preview_refresh: Option<Task<()>>,
+    revalidation: Option<Task<()>>,
+    last_checked: std::time::Instant,
+    restore_offset: Option<f32>,
     preview_failed: bool,
     list: LibraryList,
     search: Entity<InputState>,
@@ -223,7 +222,9 @@ impl LibraryView {
         let previous = history.as_ref().map(|(uid, _)| *uid);
         let mut view = Self {
             preview,
-            preview_refresh: None,
+            revalidation: None,
+            last_checked: std::time::Instant::now(),
+            restore_offset: None,
             preview_failed: false,
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
@@ -245,12 +246,7 @@ impl LibraryView {
             palette: Palette::LIGHT,
             width: 720.,
         };
-        let mode = if preview {
-            FirstPageMode::Preview
-        } else {
-            FirstPageMode::Open
-        };
-        view.load_first_page(&[], previous, mode, cx);
+        view.load_first_page(&[], previous, LoadMode::Open, false, cx);
         view
     }
 
@@ -261,11 +257,11 @@ impl LibraryView {
     pub fn activate_preview(&mut self, entering: bool, cx: &mut Context<Self>) {
         if entering
             && self.can_refresh()
-            && self.preview_refresh.is_none()
+            && self.revalidation.is_none()
             && !matches!(self.contents, Read::Loading { .. })
         {
             let previous = self.account.as_ref().map(|account| account.uid);
-            self.load_first_page(&[], previous, FirstPageMode::Preview, cx);
+            self.load_first_page(&[], previous, LoadMode::Open, true, cx);
         } else {
             self.refresh_account(cx);
         }
@@ -274,6 +270,21 @@ impl LibraryView {
     pub fn set_watch_sync_error(&mut self, error: Option<String>, cx: &mut Context<Self>) {
         self.actions.notice = error;
         cx.notify();
+    }
+
+    pub fn session_offset(&self) -> f32 {
+        if self.keyword.is_empty()
+            && self.watch_later == WatchLaterQuery::default()
+            && self.history_category.is_none()
+        {
+            self.scroll.offset().y.into()
+        } else {
+            0.
+        }
+    }
+
+    pub fn restore_offset(&mut self, offset: f32) {
+        self.restore_offset = (offset < 0.).then_some(offset);
     }
 
     pub fn visit(&self, cx: &App) -> LibraryVisit {
@@ -307,14 +318,22 @@ impl LibraryView {
         if self.account_revision != AccountChanges::revision(cx, self.list.purpose()) {
             self.actions = actions::Actions::default();
             self.first_page(&[], cx);
-        } else if history
-            && !self.actions.working()
-            && self.account.as_ref().is_some_and(|account| {
-                watch_sync::history_revision(account.uid, cx) > self.history_watermark
-            })
+        } else if !self.actions.working()
+            && self.revalidation.is_none()
+            && self.entries().is_some()
+            && (self.last_checked.elapsed() >= app_core::snapshots::LIBRARY_FRESH
+                || history
+                    && self.account.as_ref().is_some_and(|account| {
+                        watch_sync::history_revision(account.uid, cx) > self.history_watermark
+                    }))
         {
-            self.first_page(&[], cx);
+            self.revalidate(cx);
         }
+    }
+
+    fn revalidate(&mut self, cx: &mut Context<Self>) {
+        let previous = self.account.as_ref().map(|account| account.uid);
+        self.load_first_page(&[], previous, LoadMode::Refresh, true, cx);
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -338,14 +357,15 @@ impl LibraryView {
 
     fn first_page(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
         let previous = self.account.as_ref().map(|account| account.uid);
-        self.load_first_page(removed, previous, FirstPageMode::Refresh, cx);
+        self.load_first_page(removed, previous, LoadMode::Refresh, self.preview, cx);
     }
 
     fn load_first_page(
         &mut self,
         removed: &[NonZeroU64],
         previous: Option<NonZeroU64>,
-        mode: FirstPageMode,
+        mode: LoadMode,
+        background: bool,
         cx: &mut Context<Self>,
     ) {
         let list = self.list;
@@ -353,18 +373,20 @@ impl LibraryView {
             self.history_watermark = watch_sync::history_watermark(cx);
         }
         let revision = AccountChanges::revision(cx, list.purpose());
-        let keep_preview = self.preview && revision == self.account_revision && self.entries().is_some();
-        self.preview_refresh = None;
+        let keep = background && revision == self.account_revision && self.entries().is_some();
+        self.revalidation = None;
+        self.last_checked = std::time::Instant::now();
         if revision != self.account_revision {
             self.account = None;
             self.preview_failed = false;
             self.selection = None;
-        } else if let Some(selection) = &mut self.selection {
+        } else if !keep && let Some(selection) = &mut self.selection {
             selection.clear();
         }
         self.account_revision = revision;
-        self.actions.transfer = None;
-        if !keep_preview {
+        if !keep {
+            self.restore_offset = None;
+            self.actions.transfer = None;
             self.scroll.set_offset(Default::default());
         }
 
@@ -406,7 +428,7 @@ impl LibraryView {
                 if revision != AccountChanges::revision(cx, list.purpose()) {
                     return;
                 }
-                view.preview_refresh = None;
+                view.revalidation = None;
                 view.preview_failed = false;
                 let current = result
                     .as_ref()
@@ -422,14 +444,24 @@ impl LibraryView {
                 view.contents = match result {
                     Ok(Some((account, page))) => {
                         view.account = Some(account);
-                        if keep_preview
-                            && current == previous
-                            && removed.is_empty()
-                            && let Err(RequestError::Retryable(_)) = &page
-                        {
-                            view.preview_failed = true;
-                            cx.notify();
-                            return;
+                        if keep && current == previous && removed.is_empty() {
+                            if matches!(page, Err(RequestError::Retryable(_))) {
+                                view.preview_failed = true;
+                                cx.notify();
+                                return;
+                            }
+                            if !view.preview
+                                && page.is_ok()
+                                && (view.scroll.offset().y != gpui_kit::Pixels::ZERO
+                                    || view.actions.working()
+                                    || view.selection.is_some()
+                                    || view.entries().is_some_and(|entries| {
+                                        !entries.consumed.is_empty()
+                                            || matches!(entries.next, Append::Loading { .. })
+                                    }))
+                            {
+                                return;
+                            }
                         }
                         page.map(|(mut page, stale)| {
                             revalidate = stale;
@@ -452,15 +484,21 @@ impl LibraryView {
                         result.map(|_| Contents::Guest).into()
                     }
                 };
+                if let Some(offset) = view.restore_offset.take()
+                    && view.entries().is_some()
+                {
+                    view.scroll
+                        .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(offset)));
+                }
                 if revalidate {
-                    view.first_page(&[], cx);
+                    view.revalidate(cx);
                 } else {
                     cx.notify();
                 }
             });
         });
-        if keep_preview {
-            self.preview_refresh = Some(task);
+        if keep {
+            self.revalidation = Some(task);
         } else {
             self.contents = Read::Loading { _task: task };
         }

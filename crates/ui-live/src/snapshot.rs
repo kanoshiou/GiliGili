@@ -5,7 +5,7 @@ use ui_core::preferences::media::PlaybackLayout;
 
 use super::{LiveView, anchor::Profile};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum LiveVisit {
     Open(NonZeroU64),
     Restore { room: NonZeroU64, theater: bool },

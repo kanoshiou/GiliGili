@@ -473,7 +473,9 @@ mod tests {
         let store = clock.open(&path, MAX_BYTES);
         assert!(matches!(later.read(&store), SnapshotLookup::Miss));
         assert!(matches!(history(uid).read(&store), SnapshotLookup::Stale(_)));
-        clock.advance(Duration::from_secs(870));
+        clock.advance(Duration::from_hours(24));
+        assert!(matches!(history(uid).read(&store), SnapshotLookup::Stale(_)));
+        clock.advance(Duration::from_hours(6 * 24));
         assert!(matches!(history(uid).read(&store), SnapshotLookup::Miss));
     }
 

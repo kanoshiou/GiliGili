@@ -386,11 +386,27 @@ impl DynamicsView {
         entry.refresh_error = None;
         entry.refreshed_unchanged = None;
         entry.checked_at = Some(Instant::now());
+        let snapshot = snapshots::dynamic_feed(owner, source);
+        let hydrate = !reset_scroll && !entry.listing.posts.loaded;
+        let generation = api.snapshots().revision();
         entry.head = Some(HeadRequest::Loading {
             _task: cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref()) })
+                    .spawn(async move {
+                        if hydrate && let Some(snapshot) = snapshot {
+                            let (cached, refresh) =
+                                LoadMode::Open.plan(|| snapshot.read(api.snapshots()));
+                            if let Some(page) = cached {
+                                return Ok((page, refresh));
+                            }
+                        }
+                        let page = api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref())?;
+                        if let Some(snapshot) = snapshot {
+                            snapshot.write_at(api.snapshots(), generation, &page);
+                        }
+                        Ok((page, false))
+                    })
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     let current_revision = Self::revision(cx);
@@ -407,7 +423,7 @@ impl DynamicsView {
                     entry.head.take();
                     if current_revision == revision {
                         match result {
-                            Ok(page) => {
+                            Ok((page, stale)) => {
                                 if reset_scroll
                                     && entry.listing.posts.loaded
                                     && !entry.has_new_items(&page.items)
@@ -415,9 +431,16 @@ impl DynamicsView {
                                     entry.refreshed_unchanged = Some(Feedback::pulse(cx));
                                 }
                                 entry.replace(page, Instant::now(), reset_scroll);
+                                if stale {
+                                    entry.fetched_at = Instant::now().checked_sub(FRESH_FOR);
+                                    entry.checked_at = None;
+                                }
                                 if active {
                                     view.expanded.clear();
                                     view.comments = None;
+                                    if stale {
+                                        view.check_feed_head(cx);
+                                    }
                                 }
                             }
                             Err(error) => entry.load_failed(error),
@@ -439,6 +462,7 @@ impl DynamicsView {
             return;
         };
         let owner = feed.owner;
+        let generation = api.snapshots().revision();
         let entry = &mut feed.active;
         let source = entry.listing.source;
         let baseline = entry.baseline.clone();
@@ -466,7 +490,14 @@ impl DynamicsView {
                     Ok(_) => {
                         executor
                             .spawn(async move {
-                                api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref()).map(Some)
+                                let page =
+                                    api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref())?;
+                                if let Some(snapshot) =
+                                    owner.and_then(|uid| snapshots::dynamic_feed(uid, source))
+                                {
+                                    snapshot.write_at(api.snapshots(), generation, &page);
+                                }
+                                Ok(Some(page))
                             })
                             .await
                     }
@@ -717,6 +748,48 @@ mod tests {
             default_sort: None,
             update_baseline: Some(id.to_string()),
         }
+    }
+
+    #[test]
+    fn offline_feed_keeps_the_cursor_and_visible_post_after_a_failed_refresh() {
+        let store = ui_core::snapshot::fixtures::Snapshots::stale();
+        let uid = NonZeroU64::MIN;
+        let snapshot = snapshots::dynamic_feed(uid, Source::All).unwrap();
+        snapshot.write(&store, &page(23, "next"));
+        let (cached, refresh) = LoadMode::Open.plan(|| snapshot.read(&store));
+        assert!(refresh);
+        let mut entry = FeedEntry::new(Source::All);
+        entry.replace(cached.unwrap(), Instant::now(), false);
+        entry.load_failed(RequestError::Retryable("offline".into()));
+        assert_eq!(entry.listing.posts.next.as_deref(), Some("next"));
+        assert_eq!(entry.newest, Some(DynamicId(NonZeroU64::new(23).unwrap())));
+        assert!(
+            snapshots::dynamic_feed(uid, Source::Video)
+                .unwrap()
+                .read(&store)
+                .into_value()
+                .is_none()
+        );
+        assert!(
+            snapshots::dynamic_feed(NonZeroU64::new(2).unwrap(), Source::All)
+                .unwrap()
+                .read(&store)
+                .into_value()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn session_finds_the_same_dynamic_after_new_posts_shift_its_row() {
+        let mut entry = FeedEntry::new(Source::All);
+        let id = DynamicId(NonZeroU64::new(22).unwrap());
+        entry.listing.viewport.resume = Some((id, 17.5));
+        entry.listing.sync(|_| true);
+        let mut posts = page(23, "next");
+        posts.items.push(item(post(22)));
+        entry.replace(posts, Instant::now(), false);
+        entry.listing.sync(|_| true);
+        assert_eq!(entry.listing.viewport.anchor(), Some((id, 17.5)));
     }
 
     #[test]

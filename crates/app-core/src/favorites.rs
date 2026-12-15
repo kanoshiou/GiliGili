@@ -55,13 +55,13 @@ pub struct Subscription {
     pub available: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ResourceId {
     pub id: NonZeroU64,
     pub kind: ResourceKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ResourceKind {
     Video,
     Audio,
@@ -146,7 +146,7 @@ pub struct FolderDraft {
     pub public: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct FavoriteResource {
     pub owner_id: Option<NonZeroU64>,
     pub id: Option<ResourceId>,
@@ -174,6 +174,7 @@ impl FavoriteResource {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct FavoritePage {
     pub complete: bool,
     pub total: Option<u64>,

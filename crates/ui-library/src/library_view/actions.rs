@@ -87,14 +87,18 @@ impl Change {
         match self {
             Self::RemoveLater(aids) => api.library().delete_watch_later(cookie, csrf, aids),
             Self::ClearLater(cleanup) => api.library().clear_watch_later(cookie, csrf, *cleanup),
-            Self::TransferLater(aids, folder, operation) => api.library().transfer_watch_later(
-                cookie,
-                csrf,
-                aids,
-                folder.id,
-                *operation,
-                account.uid,
-            ),
+            Self::TransferLater(aids, folder, operation) => {
+                api.library().transfer_watch_later(
+                    cookie,
+                    csrf,
+                    aids,
+                    folder.id,
+                    *operation,
+                    account.uid,
+                )?;
+                api.invalidate_folders(account.uid, &[folder.id]);
+                Ok(())
+            }
             Self::RemoveHistory(keys) => api.library().delete_history(cookie, csrf, keys),
             Self::ClearHistory => api.library().clear_history(cookie, csrf),
             Self::PauseHistory(paused) => api.library().set_history_paused(cookie, csrf, *paused),

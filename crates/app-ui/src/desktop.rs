@@ -64,7 +64,7 @@ pub(crate) fn open_browser_with_link(
     target: Option<app_core::links::LinkTarget>,
     cx: &mut App,
 ) -> Task<Result<()>> {
-    let startup = MainView::prepare(cx);
+    let startup = MainView::prepare(None, cx);
     Desktop::open_browser(cx, move |window, cx| {
         cx.new(|cx| {
             let view = MainView::new(startup, None, false, window, cx);

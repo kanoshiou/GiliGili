@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 app-core.workspace = true
+serde.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
 dirs.workspace = true

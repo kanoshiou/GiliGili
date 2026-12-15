@@ -229,8 +229,7 @@ impl Change {
                     .find(|folder| folder.id == default)
                     .ok_or_else(|| RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into()))?;
                 let message = if folder.contains_video {
-                    api.video_actions()
-                        .set_video_folders(target, account, &[], &[default])?;
+                    api.set_video_folders(target, account, &[], &[default])?;
                     relation.favorited = folders
                         .iter()
                         .any(|folder| folder.id != default && folder.contains_video);
@@ -242,8 +241,7 @@ impl Change {
                             folder.title
                         )));
                     }
-                    api.video_actions()
-                        .set_video_folders(target, account, &[default], &[])?;
+                    api.set_video_folders(target, account, &[default], &[])?;
                     relation.favorited = true;
                     format!("已收藏到 {}", folder.title)
                 };
@@ -259,7 +257,7 @@ impl Change {
                 None
             }
             Self::Folders { add, remove, favorited, summary, .. } => {
-                api.video_actions().set_video_folders(target, account, &add, &remove)?;
+                api.set_video_folders(target, account, &add, &remove)?;
                 relation.favorited = favorited;
                 close_panel = true;
                 Some(Feedback::Favorite(summary))

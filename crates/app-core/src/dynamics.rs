@@ -12,7 +12,7 @@ use crate::{
     links::{ALBUM_HOST, PageOrigin, number},
 };
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DynamicId(pub NonZeroU64);
 
 impl DynamicId {
@@ -21,7 +21,7 @@ impl DynamicId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AlbumId(pub NonZeroU64);
 
 impl AlbumId {
@@ -45,7 +45,7 @@ impl AlbumId {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DetailTarget {
     Dynamic(DynamicId),
     Album(AlbumId),
@@ -64,7 +64,7 @@ pub struct FollowedAuthor {
     pub has_update: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Topic {
     pub id: NonZeroU64,
     pub name: String,
@@ -91,7 +91,7 @@ pub enum Source {
     FoldedTopic { id: NonZeroU64, sort: Option<i32> },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Segment {
     Text(String),
     Emoji { token: String, url: Option<String> },
@@ -114,7 +114,7 @@ impl Segment {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Post {
     pub id: DynamicId,
     pub author: Option<Person>,
@@ -142,7 +142,7 @@ pub struct Post {
     pub comments_selected: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Reservation {
     pub id: NonZeroU64,
     pub title: String,
@@ -152,14 +152,14 @@ pub struct Reservation {
     pub control: ReservationControl,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ReservationControl {
     Link { url: Url, label: String },
     Toggle(ReservationToggle),
     Unavailable(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ReservationToggle {
     pub status: u32,
     pub checked_status: u32,
@@ -179,7 +179,7 @@ pub struct ReservationUpdate {
     pub participation: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Media {
     pub owner: Option<Person>,
     pub label: String,
@@ -188,7 +188,7 @@ pub struct Media {
     pub kind: MediaKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MediaKind {
     Video {
         duration: Option<Duration>,
@@ -224,7 +224,7 @@ impl Filters {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stats {
     pub likes: u64,
     pub liked: bool,
@@ -232,7 +232,7 @@ pub struct Stats {
     pub forwards: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum FeedItem {
     Post(Box<Post>),
     Folded(String),
@@ -244,7 +244,7 @@ pub struct Page<T> {
     pub next: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FeedPage {
     pub items: Vec<FeedItem>,
     pub next: Option<String>,
@@ -253,7 +253,7 @@ pub struct FeedPage {
     pub default_sort: Option<i32>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TopicSort {
     pub id: i32,
     pub label: String,

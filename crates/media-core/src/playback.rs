@@ -389,7 +389,7 @@ pub enum Mode {
     Live { audio_only: bool },
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Start {
     pub position: Option<Duration>,
     pub paused: bool,

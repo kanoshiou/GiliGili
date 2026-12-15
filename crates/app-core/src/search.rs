@@ -13,7 +13,7 @@ use crate::{
     pgc_browse::BrowseKind,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Category {
     #[default]
     All,
@@ -168,7 +168,7 @@ impl PublishedRange {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchItem {
     pub target: LinkTarget,
     pub title: String,
@@ -186,7 +186,7 @@ impl SearchItem {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum SearchKind {
     Video(SearchVideo),
     Season(SearchSeason),
@@ -195,7 +195,7 @@ pub enum SearchKind {
     Article { subtitle: String },
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchVideo {
     pub author: Option<String>,
     pub duration: Option<Duration>,
@@ -203,7 +203,7 @@ pub struct SearchVideo {
     pub published: Option<DateTime<Utc>>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchSeason {
     pub category: BrowseKind,
     pub kind: Option<String>,
@@ -213,7 +213,7 @@ pub struct SearchSeason {
     pub year: Option<i32>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchLive {
     pub room: NonZeroU64,
     pub is_live: Option<bool>,
@@ -222,7 +222,7 @@ pub struct SearchLive {
     pub category: Option<String>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchUser {
     pub followers: Option<u64>,
     pub videos: Option<u64>,

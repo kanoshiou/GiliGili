@@ -12,7 +12,7 @@ use url::Url;
 mod body;
 pub use body::{ArticleBlock, ArticleImage, ArticleSpan, TextKind};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ArticleSource {
     Read(NonZeroU64),
     Opus(NonZeroU64),

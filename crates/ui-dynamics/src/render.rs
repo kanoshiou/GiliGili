@@ -91,7 +91,19 @@ impl Render for DynamicsView {
             if let Some(listing) = self.body.listing_mut() {
                 let prefs = &self.prefs;
                 let blocked = &self.blocked_authors;
+                let restoring = listing.viewport.resume.is_some();
                 listing.sync(|post| allows_post(prefs, blocked, post));
+                if restoring && listing.viewport.resume.is_none() {
+                    let state = listing.viewport.state.clone();
+                    let anchor = state.logical_scroll_top();
+                    let owner = cx.weak_entity();
+                    window.on_next_frame(move |_, cx| {
+                        if state.logical_scroll_top() != anchor {
+                            state.scroll_to(anchor);
+                            let _ = owner.update(cx, |_, cx| cx.notify());
+                        }
+                    });
+                }
             }
         }
 

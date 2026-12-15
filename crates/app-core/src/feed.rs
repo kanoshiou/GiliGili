@@ -113,7 +113,7 @@ pub struct Page {
     pub next: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RankCategory {
     #[default]
     All,

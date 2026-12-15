@@ -197,10 +197,20 @@ impl SettingsView {
             let startup = choice(
                 "startup-page",
                 title,
-                Destination::ALL.map(|item| (item, item.label())),
-                (navigation.startup, navigation.startup.label()),
+                std::iter::once((None, "上次会话"))
+                    .chain(Destination::ALL.map(|item| (Some(item), item.label()))),
+                if navigation.resume_session {
+                    (None, "上次会话")
+                } else {
+                    (Some(navigation.startup), navigation.startup.label())
+                },
                 |view, destination, window, cx| {
-                    view.edit_settings(window, cx, |settings| settings.navigation.startup = destination)
+                    view.edit_settings(window, cx, |settings| {
+                        settings.navigation.resume_session = destination.is_none();
+                        if let Some(destination) = destination {
+                            settings.navigation.startup = destination;
+                        }
+                    })
                 },
                 cx,
             );

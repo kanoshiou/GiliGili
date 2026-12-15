@@ -30,8 +30,19 @@ impl CollapsedGroups {
     }
 }
 
+pub(super) struct FolderPage {
+    id: NonZeroU64,
+    resources: Resources,
+    details: CollectionDetails,
+    scroll: gpui_kit::Point<gpui_kit::Pixels>,
+    loaded: std::time::Instant,
+}
+
 #[derive(Default)]
 pub(super) struct Directory {
+    pub(super) recent: std::collections::VecDeque<FolderPage>,
+    pub(super) loaded: Option<std::time::Instant>,
+    pub(super) restore_offset: Option<(NonZeroU64, f32)>,
     pub(super) collapsed: CollapsedGroups,
     pub(super) scroll: ScrollHandle,
     pub(super) started: bool,
@@ -66,14 +77,55 @@ impl FavoritesView {
         if self.work.is_some() || self.panel.is_some() || self.refresh_account(cx) {
             return;
         }
+        let previous = self.current_folder().filter(|_| {
+            self.order == FavoriteOrder::Added && self.keyword.is_empty() && !self.reversed()
+        });
+        let revision = ui_core::services::application(cx).favorites_revision();
+        self.page_refresh = None;
         if let Some(directory) = &mut self.directory {
             directory.expanded = false;
+            directory.restore_offset = None;
+            if self.content_revision != revision || ui_core::services::MemoryPressure::elevated(cx) {
+                directory.recent.clear();
+            } else if let Some(id) = previous
+                && let Some(loaded) = directory.loaded.take()
+                && matches!(&self.data, Read::Ready(Page::Resources(resources)) if !matches!(resources.next, Append::Loading { .. }) && resources.items.len() <= 200)
+                && let Read::Ready(Page::Resources(resources)) = std::mem::take(&mut self.data)
+            {
+                directory.recent.retain(|item| item.id != id);
+                directory.recent.push_front(FolderPage {
+                    id,
+                    resources,
+                    details: std::mem::take(&mut self.details),
+                    scroll: self.scroll.offset(),
+                    loaded,
+                });
+                directory.recent.truncate(4);
+            }
         }
         self.reset_location(location, tab);
-        self.first(cx);
+        if let Some(id) = self.current_folder()
+            && let Some(directory) = &mut self.directory
+            && let Some(index) = directory.recent.iter().position(|item| item.id == id)
+            && let Some(page) = directory.recent.remove(index)
+        {
+            directory.loaded = Some(page.loaded);
+            self.scroll.set_offset(page.scroll);
+            self.details = page.details;
+            self.data = Read::Ready(Page::Resources(page.resources));
+            self.refresh_stale_folder(cx);
+            cx.notify();
+        } else {
+            self.first(cx);
+        }
     }
 
     pub(super) fn install_folders(&mut self, folders: Vec<Folder>) {
+        if let Some(directory) = &mut self.directory {
+            directory
+                .recent
+                .retain(|entry| folders.iter().any(|folder| folder.id == entry.id));
+        }
         self.folders = folders;
         if let Location::Detail {
             id: SubscriptionId::Folder(id),
@@ -83,6 +135,15 @@ impl FavoritesView {
             && !self.folders.iter().any(|folder| folder.id == id)
         {
             self.reset_location(Location::Favorites, FavoritesTab::Videos);
+        }
+        if let Location::Detail {
+            id: SubscriptionId::Folder(id),
+            title,
+            origin: DetailOrigin::Folder,
+        } = &mut self.location
+            && let Some(folder) = self.folders.iter().find(|folder| folder.id == *id)
+        {
+            title.clone_from(&folder.title);
         }
         self.select_default_folder();
     }

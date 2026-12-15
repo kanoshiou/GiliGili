@@ -75,7 +75,7 @@ impl MainView {
         Self::subscribe_favorites(favorites, window, cx)
     }
 
-    fn subscribe_favorites(
+    pub(crate) fn subscribe_favorites(
         favorites: Entity<FavoritesView>,
         window: &mut Window,
         cx: &mut Context<Self>,

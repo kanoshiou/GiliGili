@@ -80,6 +80,7 @@ pub struct NavigationPrefs {
     pub destinations: Vec<Placement<Destination>>,
     pub home_views: Vec<Placement<HomeTab>>,
     pub startup: Destination,
+    pub resume_session: bool,
     pub mine_start: MineTab,
 }
 
@@ -90,6 +91,7 @@ struct StoredNavigationPrefs {
     destinations: Vec<Placement<Destination>>,
     home_views: Vec<Placement<StoredHomeTab>>,
     startup: Destination,
+    resume_session: Option<bool>,
     mine_start: MineTab,
 }
 
@@ -112,6 +114,7 @@ impl Default for StoredNavigationPrefs {
             destinations: Vec::new(),
             home_views: Vec::new(),
             startup: defaults.startup,
+            resume_session: None,
             mine_start: defaults.mine_start,
         }
     }
@@ -143,6 +146,7 @@ impl From<StoredNavigationPrefs> for NavigationPrefs {
             destinations: stored.destinations,
             home_views,
             startup: stored.startup,
+            resume_session: stored.resume_session.unwrap_or(stored.startup == Destination::Home),
             mine_start: stored.mine_start.primary(),
         };
         prefs.normalize_placements(film_visible);
@@ -157,6 +161,7 @@ impl Default for NavigationPrefs {
             destinations: Placement::defaults(&Destination::ALL),
             home_views: Placement::defaults(&HomeTab::ALL),
             startup: Destination::Home,
+            resume_session: true,
             mine_start: MineTab::Media,
         }
     }
@@ -1096,6 +1101,20 @@ mod tests {
             ],
         );
         assert_eq!(navigation.first_home_tab(), HomeTab::Ranking);
+    }
+
+    #[test]
+    fn startup_restores_by_default_but_respects_a_fixed_destination() {
+        let prefs = NavigationPrefs::default();
+        assert!(prefs.resume_session);
+        let fixed: NavigationPrefs = serde_json::from_str(r#"{"startup":"dynamics"}"#).unwrap();
+        assert!(!fixed.resume_session);
+        assert_eq!(fixed.startup, Destination::Dynamics);
+        let home = NavigationPrefs { resume_session: false, ..prefs };
+        let restored: NavigationPrefs =
+            serde_json::from_value(serde_json::to_value(home).unwrap()).unwrap();
+        assert!(!restored.resume_session);
+        assert_eq!(restored.startup, Destination::Home);
     }
 
     #[test]
