@@ -575,7 +575,8 @@ mod tests {
             }))
             .unwrap()
         };
-        assert_eq!(Buffer::VOD, Buffer { mib: 16, seconds: 12 });
+        assert_eq!(Buffer::VOD, Buffer { mib: 32, seconds: 16 });
+        assert_eq!(load(16, 12).vod_buffer, Buffer { mib: 16, seconds: 12 });
         let mut prefs = load(64, 30);
         assert_eq!(prefs.vod_buffer, Buffer::VOD);
         assert_eq!(load(64, 60).vod_buffer, Buffer { mib: 64, seconds: 60 });

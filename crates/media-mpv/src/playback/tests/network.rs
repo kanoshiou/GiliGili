@@ -226,12 +226,12 @@ fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
             next_matching(updates, |update| {
                 update.status.as_ref().is_some_and(|s| {
                     s.phase == Phase::Playing
-                        && s.stats.buffer_seconds.is_some_and(|seconds| s.position + seconds > 8.)
+                        && s.stats.buffer_seconds.is_some_and(|seconds| s.position + seconds > 14.)
                 })
             });
             player.send(Command::SetPaused(true));
             let count = log.lock().unwrap().len();
-            for (revision, position) in [(1, 7.), (2, 2.)] {
+            for (revision, position) in [(1, 10.), (2, 5.)] {
                 player.send(Command::SeekTo { position, revision });
                 next_matching(updates, |update| {
                     update.status.as_ref().is_some_and(|s| {
