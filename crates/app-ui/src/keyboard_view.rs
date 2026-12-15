@@ -4,6 +4,7 @@ use gpui_kit::{
     App, Context, Entity, FocusHandle, ScrollHandle, SharedString, WeakEntity, Window,
     component::{
         WindowExt,
+        dialog::DialogEntrance,
         scroll::Scrollbar,
         command::{Command, CommandItem, CommandState},
     },
@@ -351,12 +352,17 @@ impl MainView {
                             }),
                         ))
                 }));
-            dialog.title("快捷键速查").centered().width(width).child(
-                div()
-                    .relative()
-                    .child(list)
-                    .child(Scrollbar::vertical(&scroll).id("shortcut-help-scrollbar")),
-            )
+            dialog
+                .entrance(DialogEntrance::Fade)
+                .title("快捷键速查")
+                .centered()
+                .width(width)
+                .child(
+                    div()
+                        .relative()
+                        .child(list)
+                        .child(Scrollbar::vertical(&scroll).id("shortcut-help-scrollbar")),
+                )
         });
     }
 
@@ -376,7 +382,11 @@ impl MainView {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let palette = cx.new(|_| CommandPalette { state, owner, video, quality });
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("命令面板").width(px(520.)).child(palette.clone())
+            dialog
+                .entrance(DialogEntrance::Fade)
+                .title("命令面板")
+                .width(px(520.))
+                .child(palette.clone())
         });
     }
 }

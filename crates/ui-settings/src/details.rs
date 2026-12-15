@@ -1,6 +1,5 @@
-use std::time::Duration;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Context, FontWeight, Div, EventEmitter, ScrollHandle,
+    AnyElement, Context, FontWeight, Div, EventEmitter, ScrollHandle,
     assets::IconName,
     component::{
         ActiveTheme, Sizable,
@@ -177,7 +176,7 @@ impl SettingsDetail {
                         .debug_selector(|| "breadcrumb-title".into()),
                 ),
         );
-        let page = div()
+        div()
             .flex()
             .flex_col()
             .flex_1()
@@ -191,16 +190,8 @@ impl SettingsDetail {
                     .id(self.title())
                     .w_full()
                     .child(reading_column(scale).pb(px(INSET * scale)).child(body)),
-            ));
-        if cx.reduce_motion() {
-            return page.into_any_element();
-        }
-        page.with_animation(self.title(), Animation::new(Duration::from_millis(150)), |page, t| {
-            page.relative()
-                .left(px(12. * (1. - t) * (1. - t)))
-                .opacity(0.65 + 0.35 * t)
-        })
-        .into_any_element()
+            ))
+            .into_any_element()
     }
 }
 

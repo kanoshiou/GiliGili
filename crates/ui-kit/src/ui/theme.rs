@@ -9,13 +9,14 @@ use std::{cell::RefCell, time::Duration};
 use app_core::segments::Category;
 use gpui_kit::{
     AnyElement, App, FontWeight, Global, IntoElement, RenderScope, Rgba, Window,
-    base::{self, ScrollbarEntrance, ScrollbarMode, ScrollbarStyles},
+    base::{self, ScrollbarMode, ScrollbarStyles},
     black,
     component::{Theme, ThemeMode},
     px, rgb,
 };
 
 use ui_core::preferences::ThemeSettings;
+use super::motion;
 
 pub const SCROLLBAR_TRACK_WIDTH: f32 = 12.;
 
@@ -51,6 +52,7 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         theme.focus_ring = false;
         theme.scrollbar_mode = ScrollbarMode::Hover;
         theme.notification.autohide_timeout = Duration::from_secs(3);
+        motion::configure(&mut theme.motion);
 
         apply_colors(theme, palette);
     });
@@ -88,7 +90,7 @@ pub fn apply(theme: &ThemeSettings, window: &Window, family: &str, cx: &mut App)
         .thumb(|style| thumb(style, false))
         .thumb_hover(|style| thumb(style, true))
         .thumb_active(|style| thumb(style, true));
-    let motion = base.scrollbar.motion().clone().with_entrance(ScrollbarEntrance::Fade);
+    let motion = motion::scrollbar(base.scrollbar.motion());
     base.scrollbar = base.scrollbar.clone().with_styles(styles).with_motion(motion);
 
     let mut edge = base.clone();
@@ -177,6 +179,8 @@ fn palette_scope(palette: Palette, compact_scrollbars: bool, cx: &App) -> Render
     apply_colors(&mut theme, palette);
     theme.tokens = theme.colors.into();
     let mut base = theme.base_theme();
+    let motion = motion::scrollbar(base.scrollbar.motion());
+    base.scrollbar = base.scrollbar.with_motion(motion);
     if compact_scrollbars {
         let active_thumb = |style: base::ScrollbarThumbStyle| style.width(px(4.)).radius(px(2.));
         let styles = base

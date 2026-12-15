@@ -6,15 +6,18 @@ use gpui_kit::{
 };
 
 use super::{ARM_DISTANCE, Direction, Preview};
-use crate::ui::Palette;
+use crate::ui::{
+    Palette,
+    motion::{self, ease as ease_out},
+};
 
 const HEIGHT: f32 = 96.;
 const WIDTH_SCALE: f32 = 2. / 3.;
 const REVEAL_AT_ARM: f32 = 26.;
 const OVERPULL: f32 = 14.;
-const POP_DURATION: Duration = Duration::from_millis(150);
-const CANCEL_DURATION: Duration = Duration::from_millis(180);
-const CONFIRM_DURATION: Duration = Duration::from_millis(130);
+const POP_DURATION: Duration = motion::PAGE;
+const CANCEL_DURATION: Duration = motion::SIDEBAR;
+const CONFIRM_DURATION: Duration = motion::MENU;
 
 #[derive(Default)]
 pub(crate) struct SwipeCue {
@@ -172,7 +175,7 @@ impl SwipeCue {
                 let mut frame = Frame::new(*snapshot);
                 match exit {
                     Exit::Cancelled => {
-                        let eased = cubic_bezier(time, 0.22, 1., 0.36, 1.);
+                        let eased = ease_out(time);
                         frame.opacity = 1. - eased;
                         frame.scale_x = 1. - eased;
                     }
@@ -278,28 +281,4 @@ fn progress(now: Instant, started_at: Instant, duration: Duration) -> f32 {
 
 fn lerp(start: f32, end: f32, amount: f32) -> f32 {
     start + (end - start) * amount
-}
-
-fn ease_out(x: f32) -> f32 {
-    cubic_bezier(x, 0., 0., 0.58, 1.)
-}
-
-fn cubic_bezier(x: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
-    if x == 0. || x == 1. {
-        return x;
-    }
-    let axis = |t: f32, a, b| {
-        let inv = 1. - t;
-        3. * inv * inv * t * a + 3. * inv * t * t * b + t * t * t
-    };
-    let (mut low, mut high) = (0., 1.);
-    for _ in 0..16 {
-        let mid = (low + high) / 2.;
-        if axis(mid, x1, x2) < x {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    axis((low + high) / 2., y1, y2)
 }

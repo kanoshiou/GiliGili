@@ -858,22 +858,23 @@ impl RenderOnce for RowActions {
             .gap_1()
             .when_some(self.surface, |actions, surface| actions.rounded_md().bg(surface))
             .map(|actions| {
-                let opacity = if let Some(hovered) = self.hovered.filter(|_| !focused) {
+                if let Some(hovered) = self.hovered {
                     use gpui_kit::base::motion::{Presence, Transition};
-                    Presence::new("row-actions-fade", hovered)
-                        .transition(Transition::new(if hovered {
-                            Duration::from_millis(100)
-                        } else {
-                            Duration::ZERO
-                        }))
+                    let duration = if focused {
+                        Duration::ZERO
+                    } else {
+                        super::motion::HOVER
+                    };
+                    let opacity = Presence::new("row-actions-fade", hovered || focused)
+                        .transition(Transition::new(duration))
                         .sample(window, cx)
-                        .progress
+                        .progress;
+                    actions.opacity(opacity)
                 } else {
-                    1.
-                };
-                actions
-                    .opacity(if focused { 1. } else { 0. })
-                    .group_hover(self.group, move |actions| actions.opacity(opacity))
+                    actions
+                        .opacity(if focused { 1. } else { 0. })
+                        .group_hover(self.group, |actions| actions.opacity(1.))
+                }
             })
             .children(self.children)
     }

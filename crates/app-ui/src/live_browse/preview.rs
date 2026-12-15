@@ -6,7 +6,7 @@ use app_core::{
     streams::{LiveQuality, LiveStream},
 };
 use gpui_kit::{
-    Animation, AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task,
+    AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task,
     Window, div, prelude::*, px,
 };
 use media_core::{
@@ -202,7 +202,9 @@ impl MainView {
     }
 
     pub(crate) fn reduce_live_preview_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preview) = self.live_preview.as_mut() {
+        if let Some(preview) = self.live_preview.as_mut()
+            && preview.task.is_some()
+        {
             preview.stop_video(Some(window), cx);
         }
     }
@@ -244,7 +246,7 @@ impl MainView {
             .children(video.map(|frame| {
                 div().absolute().inset_0().child(frame).with_animation(
                     "live-preview-fade",
-                    Animation::new(Duration::from_millis(140)),
+                    ui::motion::animation(ui::motion::HOVER),
                     |layer, progress| layer.opacity(progress),
                 )
             }))

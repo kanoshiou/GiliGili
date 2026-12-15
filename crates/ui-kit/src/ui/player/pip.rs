@@ -39,14 +39,13 @@ use crate::ui::{self, Palette};
 use self::geometry::{Aspect, ResizeGrip, keep_inside, snap};
 use super::input::{PressedKeys, ScrollAction, focus_revealed_controls};
 
-const FADE_DURATION: Duration = Duration::from_millis(150);
 const DRAG_THRESHOLD: Pixels = px(4.);
 #[cfg(target_os = "macos")]
-const HANDOFF_DURATION: Duration = Duration::from_millis(280);
+const HANDOFF_DURATION: Duration = ui::motion::DIALOG;
 #[cfg(any(target_os = "linux", windows))]
-const ENTER_DURATION: Duration = Duration::from_millis(170);
+const ENTER_DURATION: Duration = ui::motion::DIALOG;
 #[cfg(any(target_os = "linux", windows))]
-const RETURN_DURATION: Duration = Duration::from_millis(130);
+const RETURN_DURATION: Duration = ui::motion::MENU;
 #[cfg(any(target_os = "linux", windows))]
 const RETURN_TIMEOUT: Duration = Duration::from_millis(500);
 
@@ -590,6 +589,8 @@ impl<T: PipSource> MiniPlayer<T> {
                             return;
                         }
                         if window.is_window_active() {
+                            #[cfg(any(target_os = "macos", windows))]
+                            gpui_kit::base::apply_system_reduce_motion(cx);
                             let _ =
                                 view.source.update(cx, |source, cx| source.pip_activated(window, cx));
                         } else {
@@ -1390,7 +1391,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             || self.scrubbing && !self.locked
             || window.is_window_active() && (self.keyboard_reveal || descendant_focused);
         let presence = Presence::new("pip-tools", show_tools)
-            .transition(Transition::new(if show_tools { Duration::ZERO } else { FADE_DURATION }))
+            .transition(Transition::new(if show_tools { Duration::ZERO } else { ui::motion::MENU }))
             .sample(window, cx);
         if presence.should_render() && !show_tools && !window.is_window_active() {
             window.request_animation_frame_while_inactive();

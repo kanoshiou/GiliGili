@@ -5,19 +5,18 @@ use std::{
 };
 
 use app_core::CoverSize;
-use gpui_kit::{App, Div, Pixels, RenderImage, Size, Task, Window, base::animation::cubic_bezier};
+use gpui_kit::{App, Div, Pixels, RenderImage, Size, Task, Window};
 
 use super::{
     CoverVariant, feed_cover,
     image_cache::{ImageCache, ImageKey},
     image_policy::Visibility,
+    motion::{HOVER as QUICK_FADE, PAGE as ENTRANCE, ease},
 };
 
 const MAX_WAIT: Duration = Duration::from_millis(32);
 const ROW_DELAY: Duration = Duration::from_millis(12);
 const COLUMN_DELAY: Duration = Duration::from_millis(6);
-const ENTRANCE: Duration = Duration::from_millis(120);
-const QUICK_FADE: Duration = Duration::from_millis(80);
 const INITIAL_SCALE: f32 = 0.985;
 const INITIAL_TEXT: f32 = 0.45;
 
@@ -90,7 +89,7 @@ impl Motion {
         if t >= 1. {
             return CoverVisual::SHOWN;
         }
-        let eased = cubic_bezier(0.22, 1., 0.36, 1.)(t);
+        let eased = ease(t);
         let mut visual =
             CoverVisual::fading(from + (1. - from) * eased, matches!(self, Self::Wave { .. }));
         if matches!(self, Self::Fade { text_ready: true, .. }) {

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Context, Div, ElementId, HoverListenerMode, Pixels, Size, Task, Window,
-    base::motion::{Easing, Presence, Transition, transition},
+    base::motion::{Transition, transition},
     deferred, div,
     prelude::*,
     px, rgb, rgba, white,
@@ -17,8 +17,6 @@ use ui_kit::ui::player::{
 
 use super::{DetailView, Playback, PlaybackSurface, Progress, video::ActionSite};
 
-const FADE: Duration = Duration::from_millis(180);
-const SIDEBAR_SLIDE: Duration = Duration::from_millis(180);
 const SCRIM_HEIGHT: f32 = 96.;
 const DOCK_MAX_WIDTH: f32 = 960.;
 const DOCK_RADIUS: Pixels = px(6.);
@@ -185,7 +183,11 @@ impl DetailView {
         let reveal = transition(
             (ElementId::View(cx.entity_id()), "player-sidebar-slide"),
             if open { 1. } else { 0. },
-            Transition::new(if suspended { Duration::ZERO } else { SIDEBAR_SLIDE }),
+            Transition::new(if suspended {
+                Duration::ZERO
+            } else {
+                ui_kit::ui::motion::SIDEBAR
+            }),
             window,
             cx,
         );
@@ -285,14 +287,16 @@ impl DetailView {
             Playback::Active { status, .. } => Some(status),
             _ => None,
         };
-        let duration = if locked || transitioning {
-            Duration::ZERO
-        } else {
-            FADE
-        };
-        let presence = Presence::new(ElementId::View(cx.entity_id()), self.controls_shown(window))
-            .transition(Transition::new(duration).easing(Easing::Linear))
-            .sample(window, cx);
+        let immediate = locked
+            || transitioning
+            || (window.last_input_was_keyboard() && self.controls_focus.contains_focused(window, cx));
+        let presence = player::presence(
+            ElementId::View(cx.entity_id()),
+            self.controls_shown(window),
+            immediate,
+            window,
+            cx,
+        );
         let footer = div()
             .absolute()
             .bottom_0()

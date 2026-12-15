@@ -1,8 +1,4 @@
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Instant};
 
 use gpui_kit::{
     App, Bounds, Canvas, Context, Div, ListOffset, ListState, Pixels, Point, ScrollAnchor, ScrollHandle,
@@ -13,7 +9,6 @@ use ui_core::snapshot::Load;
 use super::{CommentsView, Panel, ScrollBinding, Thread};
 
 const THREAD_VIEWPORT_FRACTION: f32 = 0.55;
-const THREAD_REVEAL_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone)]
 pub(super) enum Target {
@@ -154,10 +149,10 @@ impl OpenReveal {
         let progress = if cx.reduce_motion() {
             1.
         } else {
-            (now.duration_since(motion.start).as_secs_f32() / THREAD_REVEAL_DURATION.as_secs_f32())
+            (now.duration_since(motion.start).as_secs_f32() / ui_kit::ui::motion::PAGE.as_secs_f32())
                 .min(1.)
         };
-        let applied = motion.distance * (1. - (1. - progress).powi(3));
+        let applied = motion.distance * ui_kit::ui::motion::ease(progress);
         target.shift(applied - motion.applied);
         self.position.set(target.position());
         self.motion.set(Some(RevealMotion { applied, ..motion }));

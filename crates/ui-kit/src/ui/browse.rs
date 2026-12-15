@@ -1,8 +1,8 @@
-use std::{cell::Cell, time::Duration};
+use std::cell::Cell;
 
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Axis, ClickEvent, Div, ElementId, Pixels, Rems,
-    RenderOnce, Rgba, ScrollHandle, SharedString, Stateful, Window,
+    AnimationExt, AnyElement, App, Axis, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce, Rgba,
+    ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -74,7 +74,7 @@ pub fn scroll_actions(palette: Palette, refresh: Option<Button>, top: Button, cx
         capsule
             .with_animation(
                 "browse-scroll-actions",
-                Animation::new(Duration::from_millis(140)),
+                super::motion::animation(super::motion::HOVER),
                 |capsule, progress| capsule.opacity(progress),
             )
             .into_any_element()

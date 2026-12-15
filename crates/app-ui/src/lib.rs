@@ -215,6 +215,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    page_fade: navigation::chrome::PageFade,
     theater_view: Option<TheaterView>,
     playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
@@ -284,9 +285,6 @@ impl MainView {
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
             view.settings = settings.clone();
-            if cx.reduce_motion() {
-                view.reduce_live_preview_motion(window, cx);
-            }
             if !view.settings.media.home_mini_player {
                 view.close_embedded_player(window, cx);
             }
@@ -437,6 +435,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            page_fade: Default::default(),
             theater_view: None,
             playback_return: navigation::PlaybackReturn::default(),
             history_swipe: HistorySwipe::default(),
@@ -1737,6 +1736,8 @@ impl MainView {
                     view.stop_card_previews(Some(window), cx);
                     return;
                 }
+                #[cfg(any(target_os = "macos", windows))]
+                gpui_kit::base::apply_system_reduce_motion(cx);
                 if let Route::Dynamics { view, .. } = view.history.current()
                     && view.read(cx).feed_tab().is_some()
                 {
@@ -2068,6 +2069,10 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if cx.reduce_motion() {
+            self.reduce_live_preview_motion(window, cx);
+            self.reduce_feed_preview_motion(window, cx);
+        }
         let image_scope = self.history.current().image_claim_scope();
         ui::begin_image_cache_frame(window, self.history.current_visit_id(), image_scope, cx);
         let feed_cover_frame = match self.history.current() {
@@ -2108,7 +2113,8 @@ impl Render for MainView {
         let [viewport, mut height] =
             navigation::chrome::workspace_size(window, scale, player_fullscreen);
         let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
-        let sidebar_width = sidebar.as_ref().map(|layout| layout.width);
+        let sliding = sidebar.as_ref().is_some_and(|layout| layout.reserved != layout.width);
+        let sidebar_width = sidebar.as_ref().map(|layout| layout.reserved);
         let width = viewport - sidebar_width.unwrap_or(0.);
         let bottom_navigation = !player_fullscreen && !theater && sidebar.is_none();
         if bottom_navigation {
@@ -2328,6 +2334,12 @@ impl Render for MainView {
             })
             .on_scroll(cx.listener(Self::swipe_history))
             .child(content)
+            .children(self.page_fade.layer(
+                self.history.current_visit_id(),
+                !self.history.current().is_playback(),
+                palette,
+                cx,
+            ))
             .child(self.swipe_cue.clone());
         let workspace =
             div()
@@ -2505,26 +2517,33 @@ impl Render for MainView {
             .children(titlebar)
             .children(toolbar)
             .child(
-                div().flex().flex_1().min_h_0().children(sidebar_bar).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .children(self.link_status.as_ref().map(|status| {
-                            div()
-                                .px_4()
-                                .py_2()
-                                .text_sm()
-                                .text_color(rgb(palette.muted))
-                                .child(status.clone())
-                        }))
-                        .child(content)
-                        .children(self.audio_bar(palette, cx))
-                        .children(mini_player),
-                ),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(sliding, |row| row.overflow_hidden())
+                    .children(sidebar_bar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .when(sliding, |body| body.flex_none().w(px(width)))
+                            .min_w_0()
+                            .min_h_0()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .children(self.link_status.as_ref().map(|status| {
+                                div()
+                                    .px_4()
+                                    .py_2()
+                                    .text_sm()
+                                    .text_color(rgb(palette.muted))
+                                    .child(status.clone())
+                            }))
+                            .child(content)
+                            .children(self.audio_bar(palette, cx))
+                            .children(mini_player),
+                    ),
             )
             .children(bar)
             .children(self.gallery.clone())
@@ -2580,6 +2599,9 @@ pub fn run(
     };
     app.run(move |cx| {
         gpui_kit::init(cx);
+        gpui_kit::component::tooltip::TooltipDefaults::new()
+            .with_move_transition(false)
+            .install(cx);
         ui::icons::install(cx);
         let (data, fonts) = startup.finish().unwrap_or_else(|error| {
             local.record_error("无法初始化网络", &error);

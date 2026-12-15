@@ -18,14 +18,14 @@ use ui_kit::ui;
 
 use super::{BUTTON_HEIGHT, BUTTON_PAD, ICON_SIZE, Reaction, TripleFeedback, hold::ChargeFrame};
 
-const COUNT_ROLL: Duration = Duration::from_millis(160);
+const COUNT_ROLL: Duration = ui::motion::PAGE;
 const LIKE_PULSE: Duration = Duration::from_millis(280);
-const FADE: Duration = Duration::from_millis(120);
+const FADE: Duration = ui::motion::MENU;
 const COIN_FLIP: Duration = Duration::from_millis(320);
 const COIN_LABEL: Duration = Duration::from_millis(400);
 const SHAKE: Duration = Duration::from_millis(220);
 const COIN_LIMIT_SHAKE: Duration = Duration::from_millis(200);
-const WAVE_STEP: Duration = Duration::from_millis(60);
+const WAVE_STEP: Duration = ui::motion::PRESS;
 pub(super) const NOTICE_HOLD: Duration = Duration::from_millis(1200);
 pub(super) const NOTICE_FADE: Duration = FADE;
 

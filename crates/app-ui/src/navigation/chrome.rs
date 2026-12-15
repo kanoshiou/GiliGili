@@ -11,7 +11,7 @@ use gpui_kit::{
     Anchor, App, Axis, Context, CursorStyle, Div, ElementId, Empty, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
     assets::IconName,
-    base::{ResizeHandleState, animation::ease_out_cubic},
+    base::{MotionStatus, ResizeHandleState, Transition, transition_with_status},
     canvas,
     component::{
         Disableable, Icon, Selectable,
@@ -53,7 +53,62 @@ const SIDEBAR_ICON: f32 = 20.;
 const SIDEBAR_VERTICAL_INSET: f32 = 12.;
 const SIDEBAR_BUTTON_INSET: f32 = 10.;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
-const SIDEBAR_SNAP_DURATION: Duration = Duration::from_millis(120);
+
+#[derive(Default)]
+pub(crate) struct PageFade {
+    visit: Option<u64>,
+    started: Option<Instant>,
+}
+
+impl PageFade {
+    fn start(&mut self, visit: u64, enabled: bool, now: Instant) -> Option<Instant> {
+        let changed = self.visit.replace(visit).is_some_and(|previous| previous != visit);
+        if !enabled {
+            self.started = None;
+            return None;
+        }
+        if self
+            .started
+            .is_some_and(|start| now.duration_since(start) >= ui::motion::PAGE)
+        {
+            self.started = None;
+        }
+        if changed {
+            self.started.get_or_insert(now);
+        }
+        self.started
+    }
+
+    pub(crate) fn layer(
+        &mut self,
+        visit: u64,
+        enabled: bool,
+        palette: Palette,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        let start = self.start(visit, enabled && !cx.reduce_motion(), cx.background_executor().now())?;
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    window.paint_region(bounds, cx, move |window, cx| {
+                        let elapsed = cx.background_executor().now().saturating_duration_since(start);
+                        if cx.reduce_motion() || elapsed >= ui::motion::PAGE {
+                            return false;
+                        }
+                        let progress =
+                            ui::motion::ease(elapsed.as_secs_f32() / ui::motion::PAGE.as_secs_f32());
+                        let color = rgb(palette.background).opacity(0.25 * (1. - progress));
+                        window.paint_quad(gpui_kit::fill(bounds, color));
+                        true
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SidebarMode {
@@ -63,6 +118,7 @@ enum SidebarMode {
 
 pub(crate) struct SidebarLayout {
     pub(crate) width: f32,
+    pub(crate) reserved: f32,
     label_reveal: f32,
     resizable: bool,
 }
@@ -73,16 +129,11 @@ struct SidebarDrag {
     width: Option<f32>,
 }
 
-enum SidebarMotion {
-    Idle,
-    Dragging(SidebarDrag),
-    Snapping { from: f32, started_at: Instant },
-}
-
 pub(crate) struct Sidebar {
     requested_mode: SidebarMode,
     expanded_width: f32,
-    motion: SidebarMotion,
+    drag: Option<SidebarDrag>,
+    last_size: Option<(f32, f32)>,
 }
 
 impl Default for Sidebar {
@@ -90,14 +141,15 @@ impl Default for Sidebar {
         Self {
             requested_mode: SidebarMode::Rail,
             expanded_width: SIDEBAR,
-            motion: SidebarMotion::Idle,
+            drag: None,
+            last_size: None,
         }
     }
 }
 
 impl Sidebar {
     fn toggle(&mut self) {
-        self.motion = SidebarMotion::Idle;
+        self.drag = None;
         self.requested_mode = match self.requested_mode {
             SidebarMode::Expanded => SidebarMode::Rail,
             SidebarMode::Rail => SidebarMode::Expanded,
@@ -123,49 +175,63 @@ impl Sidebar {
         (viewport >= MIN_SIDEBAR_VIEWPORT * scale).then_some(minimum..=maximum)
     }
 
-    fn layout(&mut self, viewport: f32, scale: f32, window: &Window, cx: &App) -> SidebarLayout {
+    fn layout(&mut self, viewport: f32, scale: f32, window: &mut Window, cx: &mut App) -> SidebarLayout {
         let rail = Self::rail_width(scale);
         let Some(expanded) = Self::expanded_width_range(viewport, scale) else {
-            self.motion = SidebarMotion::Idle;
-            return SidebarLayout { width: rail, label_reveal: 0., resizable: false };
+            self.drag = None;
+            self.last_size = None;
+            return SidebarLayout {
+                width: rail,
+                reserved: rail,
+                label_reveal: 0.,
+                resizable: false,
+            };
         };
         let (minimum, maximum) = expanded.into_inner();
-        let target = match self.requested_mode {
-            SidebarMode::Rail => rail,
-            SidebarMode::Expanded => (self.expanded_width * scale).clamp(minimum, maximum),
-        };
-        let width = match &self.motion {
-            SidebarMotion::Dragging(drag) => drag.width.unwrap_or(drag.start_width).clamp(rail, maximum),
-            SidebarMotion::Snapping { from, started_at }
-                if started_at.elapsed() < SIDEBAR_SNAP_DURATION && !cx.reduce_motion() =>
-            {
-                let from = from.clamp(rail, maximum);
-                let progress = started_at.elapsed().as_secs_f32() / SIDEBAR_SNAP_DURATION.as_secs_f32();
-                window.request_animation_frame();
-                from + (target - from) * ease_out_cubic(progress)
-            }
-            _ => {
-                self.motion = SidebarMotion::Idle;
-                target
+        let target = if let Some(drag) = &self.drag {
+            drag.width.unwrap_or(drag.start_width).clamp(rail, maximum)
+        } else {
+            match self.requested_mode {
+                SidebarMode::Rail => rail,
+                SidebarMode::Expanded => (self.expanded_width * scale).clamp(minimum, maximum),
             }
         };
+        let size = (viewport, scale);
+        let resized = self.last_size.replace(size) != Some(size);
+        let duration = if resized || self.drag.is_some() {
+            Duration::ZERO
+        } else {
+            ui::motion::SIDEBAR
+        };
+        let sample = transition_with_status(
+            "navigation-sidebar-width",
+            target,
+            Transition::new(duration),
+            window,
+            cx,
+        );
+        let width = sample.value;
         SidebarLayout {
             width,
+            reserved: if sample.status == MotionStatus::Running {
+                rail
+            } else {
+                width
+            },
             label_reveal: ((width - rail) / (minimum - rail)).clamp(0., 1.),
             resizable: true,
         }
     }
 
-    fn finish_drag(&mut self, event: &MouseUpEvent, viewport: f32, scale: f32, animate: bool) -> bool {
-        let SidebarMotion::Dragging(drag) = &self.motion else {
+    fn finish_drag(&mut self, event: &MouseUpEvent, viewport: f32, scale: f32) -> bool {
+        let Some(SidebarDrag { origin, width, .. }) = self.drag.take() else {
             return false;
         };
-        let SidebarDrag { origin, width, .. } = *drag;
-        self.motion = SidebarMotion::Idle;
         let Some(width) = width else {
             if event.click_count == 2 && (event.position - origin).magnitude() <= SIDEBAR_DRAG_THRESHOLD
             {
-                *self = Self::default();
+                self.requested_mode = SidebarMode::Rail;
+                self.expanded_width = SIDEBAR;
             }
             return true;
         };
@@ -175,17 +241,11 @@ impl Sidebar {
         let rail = Self::rail_width(scale);
         let (minimum, maximum) = expanded.into_inner();
         let width = width.clamp(rail, maximum);
-        let target = if width < (rail + minimum) / 2. {
+        if width < (rail + minimum) / 2. {
             self.requested_mode = SidebarMode::Rail;
-            rail
         } else {
             self.requested_mode = SidebarMode::Expanded;
-            let expanded_width = width.max(minimum);
-            self.expanded_width = expanded_width / scale;
-            expanded_width
-        };
-        if animate && width != target {
-            self.motion = SidebarMotion::Snapping { from: width, started_at: Instant::now() };
+            self.expanded_width = width.max(minimum) / scale;
         }
         true
     }
@@ -196,13 +256,14 @@ impl MainView {
         &mut self,
         visible: bool,
         viewport: f32,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SidebarLayout> {
         if visible && self.settings.navigation.layout == NavigationLayout::Sidebar {
             Some(self.sidebar.layout(viewport, self.settings.scale(), window, cx))
         } else {
-            self.sidebar.motion = SidebarMotion::Idle;
+            self.sidebar.drag = None;
+            self.sidebar.last_size = None;
             None
         }
     }
@@ -217,15 +278,13 @@ impl MainView {
             event,
             f32::from(gpui_kit::component::window_content_size(window).width),
             self.settings.scale(),
-            !cx.reduce_motion(),
         ) {
             cx.notify();
         }
     }
 
     pub(crate) fn cancel_sidebar_drag(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.sidebar.motion, SidebarMotion::Dragging(_)) {
-            self.sidebar.motion = SidebarMotion::Idle;
+        if self.sidebar.drag.take().is_some() {
             cx.notify();
         }
     }
@@ -238,7 +297,7 @@ impl MainView {
     }
 
     fn move_sidebar_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let SidebarMotion::Dragging(drag) = &mut self.sidebar.motion else {
+        let Some(drag) = &mut self.sidebar.drag else {
             return;
         };
         if event.pressed_button != Some(MouseButton::Left) {
@@ -265,7 +324,7 @@ impl MainView {
     ) -> Div {
         let scale = self.settings.scale();
         let horizontal_inset = (Sidebar::rail_width(scale) - SIDEBAR_BUTTON_SIZE * scale) / 2.;
-        let SidebarLayout { width, label_reveal, resizable } = layout;
+        let SidebarLayout { width, label_reveal, resizable, .. } = layout;
         let main = self.settings.navigation.primary_destinations();
         let tools = self.settings.navigation.sidebar_tools();
         let sidebar =
@@ -344,7 +403,7 @@ impl MainView {
                     MouseButton::Left,
                     cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                         if !cx.has_active_drag() {
-                            view.sidebar.motion = SidebarMotion::Dragging(SidebarDrag {
+                            view.sidebar.drag = Some(SidebarDrag {
                                 origin: event.position,
                                 start_width: width,
                                 width: None,
@@ -356,10 +415,7 @@ impl MainView {
             )
             .child(
                 canvas(|_, _, _| {}, {
-                    let dragging = matches!(
-                        self.sidebar.motion,
-                        SidebarMotion::Dragging(SidebarDrag { width: Some(_), .. })
-                    );
+                    let dragging = matches!(self.sidebar.drag, Some(SidebarDrag { width: Some(_), .. }));
                     let move_drag = cx.listener(|view, event, _, cx| view.move_sidebar_drag(event, cx));
                     move |_, (), window, _| {
                         if dragging {
@@ -733,4 +789,75 @@ fn theater_controls_fit_inside_the_window_frame() {
         assert_eq!(controls.bottom(), available.bottom(), "{decorations:?}");
         assert_eq!(controls.right(), available.right(), "{decorations:?}");
     }
+}
+
+#[test]
+fn rapid_navigation_keeps_one_fade_and_playback_cancels_it() {
+    let mut fade = PageFade::default();
+    let now = Instant::now();
+    assert_eq!(fade.start(1, true, now), None);
+    assert_eq!(fade.start(2, true, now), Some(now));
+    assert_eq!(fade.start(1, true, now + ui::motion::PAGE / 2), Some(now));
+    assert_eq!(fade.start(1, true, now + ui::motion::PAGE), None);
+    let next = now + ui::motion::PAGE * 2;
+    assert_eq!(fade.start(3, true, next), Some(next));
+    assert_eq!(fade.start(4, false, next), None);
+    assert_eq!(fade.start(4, true, next), None);
+}
+
+#[test]
+fn sidebar_reverses_in_place_and_resizes_the_content_only_at_rest() {
+    use gpui_kit::{TestAppContext, TestDispatcher};
+
+    struct Navigation(Sidebar, SidebarLayout);
+
+    impl Render for Navigation {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.1 = self.0.layout(1440., 1., window, cx);
+            div().w(px(self.1.width))
+        }
+    }
+
+    let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+    let executor = app.executor();
+    let (view, cx) = app.add_window_view(|_, _| {
+        Navigation(
+            Sidebar::default(),
+            SidebarLayout {
+                width: RAIL,
+                reserved: RAIL,
+                label_reveal: 0.,
+                resizable: true,
+            },
+        )
+    });
+    let draw = |cx: &mut gpui_kit::VisualTestContext, elapsed| {
+        executor.advance_clock(elapsed);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let layout = &view.read(cx).1;
+            (layout.width, layout.reserved)
+        })
+    };
+    let toggle = |cx: &mut gpui_kit::VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.0.toggle();
+            cx.notify();
+        });
+        draw(cx, Duration::ZERO)
+    };
+    assert_eq!(draw(cx, Duration::ZERO), (RAIL, RAIL));
+    assert_eq!(toggle(cx), (RAIL, RAIL));
+    let partial = draw(cx, ui::motion::SIDEBAR / 3);
+    assert!(partial.0 > RAIL && partial.0 < MIN_SIDEBAR);
+    assert_eq!(partial.1, RAIL);
+    assert_eq!(toggle(cx), partial);
+    let reversing = draw(cx, ui::motion::SIDEBAR / 6);
+    assert!(reversing.0 < partial.0 && reversing.0 > RAIL);
+    assert_eq!(toggle(cx), reversing);
+    assert_eq!(draw(cx, ui::motion::SIDEBAR), (MIN_SIDEBAR, MIN_SIDEBAR));
+    toggle(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert_eq!(draw(cx, Duration::ZERO), (RAIL, RAIL));
+    assert_eq!(toggle(cx), (MIN_SIDEBAR, MIN_SIDEBAR));
 }

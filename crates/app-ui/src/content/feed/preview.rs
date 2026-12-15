@@ -21,7 +21,7 @@ use crate::{MainView, application};
 pub(super) struct Preview {
     pub(super) id: VideoId,
     pub(super) frame: Entity<VideoFrame>,
-    _request: Option<Task<()>>,
+    request: Option<Task<()>>,
     player: Option<Box<dyn Player>>,
     updates: Option<Task<()>>,
 }
@@ -79,7 +79,8 @@ impl MainView {
                     .await;
                 let Ok((source, title)) = source else { return };
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if !window.is_window_active()
+                    if cx.reduce_motion()
+                        || !window.is_window_active()
                         || !window.is_window_hovered()
                         || SuspendedPlayback::has_entry(cx)
                     {
@@ -131,11 +132,21 @@ impl MainView {
         self.home_feeds.preview = Some(Preview {
             id: id.clone(),
             frame,
-            _request: request,
+            request,
             player: None,
             updates: None,
         });
         cx.notify();
+    }
+
+    pub(crate) fn reduce_feed_preview_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preview) = &mut self.home_feeds.preview
+            && preview.request.take().is_some()
+        {
+            preview.updates.take();
+            preview.player.take();
+            preview.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
+        }
     }
 
     pub(crate) fn stop_feed_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
