@@ -124,7 +124,7 @@ impl Render for DetailView {
                 self.ensure_recommendations(ContentAccess::Requested, cx);
             }
             self.warm_finished_recommendations(cx);
-            self.sync_online_viewers(window.visibility().is_visible(), cx);
+            self.sync_online_viewers(window.is_visible() && window.is_window_active(), cx);
         }
         let root = self.detail_root(mode, cx).relative();
         match mode {
@@ -224,7 +224,7 @@ impl DetailView {
         let pane = self.player_pane(window, cx).size_full().children(player);
         PlaybackShell::expanded(
             root.size_full(),
-            ExpandedSurface::Canvas,
+            ExpandedSurface::Page,
             self.expanded_stage(layout, pane, window, cx),
             None::<Div>,
         )

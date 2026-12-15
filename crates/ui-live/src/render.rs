@@ -134,7 +134,7 @@ impl Render for LiveView {
             );
             return PlaybackShell::expanded(
                 root,
-                ExpandedSurface::Canvas,
+                ExpandedSurface::Page,
                 player,
                 chat.map(|layout| {
                     self.expanded_chat_drawer(layout, available[0], fullscreen, window, cx)
@@ -420,6 +420,7 @@ impl LiveView {
                         &self.frame,
                         available,
                         output,
+                        cx,
                     )
                     .0
                 }),
@@ -713,7 +714,7 @@ impl LiveView {
                     ToolPage::Menu => (224., self.live_tools(fullscreen, palette, cx)),
                     ToolPage::Picture => (224., self.picture_panel(palette, cx)),
                     ToolPage::Timer => (300., div().child(self.timer.clone())),
-                    ToolPage::Info => (player::statistics::WIDTH, self.info_panel(palette)),
+                    ToolPage::Info => (player::statistics::WIDTH, self.info_panel(palette, cx)),
                     ToolPage::Share => (330., self.share_panel(palette, cx)),
                 };
                 Some(
@@ -1212,8 +1213,9 @@ impl LiveView {
             )
     }
 
-    fn info_panel(&self, palette: Palette) -> Div {
-        player::statistics::body(self.active().map(|active| &active.status), None, palette)
+    fn info_panel(&self, palette: Palette, cx: &App) -> Div {
+        let rates = self.frame.read(cx).rates(self.danmaku_fps(cx));
+        player::statistics::body(self.active().map(|active| &active.status), None, rates, palette)
     }
 
     fn share_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {

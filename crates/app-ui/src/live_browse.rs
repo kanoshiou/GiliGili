@@ -763,7 +763,7 @@ impl MainView {
                                             Self::live_room_card(
                                                 &page,
                                                 room,
-                                                view.live_card_cover(room, cover, size, window),
+                                                view.live_card_cover(room, cover, size, window, cx),
                                                 |cover| {
                                                     Self::live_card_hover(
                                                         cover, &page, scope, room, size, cx,

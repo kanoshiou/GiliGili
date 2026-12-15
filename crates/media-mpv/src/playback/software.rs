@@ -39,7 +39,8 @@ impl<'mpv> SoftwareRenderer<'mpv> {
     ) -> Result<Option<BgraImage>, String> {
         let layout = (size, rotation, mirrored);
         if !self.context.has_frame()
-            && self.layout.is_none_or(|previous| previous == layout && !self.redraw)
+            && !self.redraw
+            && self.layout.is_none_or(|previous| previous == layout)
         {
             return Ok(None);
         }
@@ -74,11 +75,18 @@ impl<'mpv> SoftwareRenderer<'mpv> {
             ),
             end_param(),
         ])?;
-        for row in 0..size[1] as usize {
-            let source = offset + row * stride;
-            bytes.copy_within(source..source + row_bytes, row * row_bytes);
+        let len = row_bytes * size[1] as usize;
+        if row_bytes == stride {
+            if offset != 0 {
+                bytes.copy_within(offset..offset + len, 0);
+            }
+        } else {
+            for row in 0..size[1] as usize {
+                let source = offset + row * stride;
+                bytes.copy_within(source..source + row_bytes, row * row_bytes);
+            }
         }
-        bytes.truncate(row_bytes * size[1] as usize);
+        bytes.truncate(len);
         self.layout = Some(layout);
         self.redraw = false;
         render_image(size, bytes, rotation).map(Some)

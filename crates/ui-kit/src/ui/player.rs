@@ -634,7 +634,7 @@ impl gpui_kit::RenderOnce for Waiting {
                 waiting.bg(black().opacity(0.25 * scrim.progress))
             })
             .children(visible.map(|(label, elapsed)| {
-                let angle = if cx.reduce_motion() {
+                let angle = if !window.is_window_active() || !window.is_visible() || cx.reduce_motion() {
                     -TAU / 4.
                 } else {
                     window.request_animation_frame();

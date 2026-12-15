@@ -261,6 +261,10 @@ pub(super) struct DanmakuState {
 }
 
 impl DanmakuState {
+    pub(super) fn fps(&self, cx: &App) -> Option<f64> {
+        self.overlay.read(cx).fps()
+    }
+
     pub(super) fn cached_count(&self) -> usize {
         self.cached_count.unwrap_or_default()
     }
@@ -297,6 +301,13 @@ impl DanmakuState {
             send_confirmation: None,
             notice: None,
         }
+    }
+
+    pub(super) fn release_overlay(&mut self, cx: &mut Context<DetailView>) {
+        self.mask = Mask::default();
+        self.timeline_page = None;
+        self.cues = Arc::default();
+        self.overlay = cx.new(|_| Overlay::default());
     }
 
     pub(super) fn reset(&mut self, cx: &mut Context<DetailView>) {
@@ -623,7 +634,7 @@ impl DetailView {
     }
 
     pub(super) fn update_danmaku(&mut self, cx: &mut Context<Self>) {
-        if !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
+        if self.media.audio_only || !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
             return;
         }
         if let Playback::Active { status, progress: Progress::Following, .. } = &self.playback

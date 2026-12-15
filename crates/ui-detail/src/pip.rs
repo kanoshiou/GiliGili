@@ -156,7 +156,7 @@ impl DetailView {
             return div().size_full();
         };
         let (frame, picture) =
-            render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output);
+            render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output, cx);
         div()
             .size_full()
             .relative()

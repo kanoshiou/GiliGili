@@ -517,6 +517,7 @@ impl<T: PipSource> MiniPlayer<T> {
             window_bounds: Some(WindowBounds::Windowed(rect)),
             display_id: Some(display.id()),
             app_id: Some("giligili-pip".into()),
+            inactive_frame_interval: None,
             titlebar: Some(TitlebarOptions {
                 title: Some("画中画 · GiliGili".into()),
                 appears_transparent: true,

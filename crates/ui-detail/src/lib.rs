@@ -685,6 +685,9 @@ impl DetailView {
             }),
             cx.on_focus_out(&focus, window, |view, _, _, cx| view.player_focus_lost(cx)),
             cx.observe_window_activation(window, |view, window, cx| {
+                if view.surface == PlaybackSurface::Page {
+                    view.sync_online_viewers(window.is_visible() && window.is_window_active(), cx);
+                }
                 if !window.is_window_active() {
                     if view.keyboard_picker.is_some()
                         || view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle)
@@ -1304,9 +1307,6 @@ impl DetailView {
                         if resolve_context {
                             view.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
                         }
-                        if view.playback_kind() != PlaybackKind::OfflineAudio {
-                            view.start_danmaku(start.position.unwrap_or_default(), cx);
-                        }
                         let source = view.media.resolve(
                             media,
                             &cx.global::<CurrentSettings>().0.media,
@@ -1390,6 +1390,11 @@ impl DetailView {
     ) {
         self.cancel_player_input(cx);
         self.media.reset_quality_monitor();
+        if self.media.audio_only {
+            self.danmaku.release_overlay(cx);
+        } else if self.playback_kind().supports_danmaku_controls() {
+            self.start_danmaku(start.position.unwrap_or_default(), cx);
+        }
         let mut output = self.media_prefs.output(false, self.super_resolution(cx));
         output.volume = self.player_volume();
         self.startup_trace = self.startup_trace.or_else(StartupTrace::begin);
@@ -1423,6 +1428,9 @@ impl DetailView {
         ) {
             Ok((player, mut updates)) => {
                 if !self.media.audio_only {
+                    if !self.player_window.in_pip() {
+                        VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
+                    }
                     self.subtitles.restore(player.as_ref());
                 }
                 let mut checkpoint = Checkpoint::new();
@@ -1922,7 +1930,8 @@ impl DetailView {
         if matches!(phase, Phase::Paused | Phase::Ended) {
             self.load_timeline_after_draw(window, cx);
         }
-        let danmaku_changed = if confirmed && !finished {
+        let video_visible = !self.media.audio_only && self.frame.read(cx).visible();
+        let danmaku_changed = if confirmed && !finished && video_visible {
             self.refresh_playback_danmaku(window, cx)
         } else {
             false
@@ -1982,10 +1991,12 @@ impl DetailView {
             || self.previewing_segment() != previewing
             || self.manual_segment() != manual_segment_before
             || self.interaction.presentation(self.playback_position()) != interaction_before;
-        self.sync_progress(transport_changed || seeking, window, cx);
+        if video_visible || self.media.audio_only {
+            self.sync_progress(transport_changed || seeking, window, cx);
+        }
         if controls_changed {
             cx.notify();
-        } else if pip_progress_changed {
+        } else if pip_progress_changed && video_visible {
             self.player_window.refresh(cx);
         }
     }
@@ -2535,6 +2546,7 @@ impl DetailView {
         status: &Status,
         layout: PlayerLayout,
         window: &Window,
+        cx: &App,
     ) -> (Div, Size<Pixels>) {
         let (frame, picture) = render_frame(
             player,
@@ -2543,6 +2555,7 @@ impl DetailView {
             &self.frame,
             layout.stage(),
             FrameOutput::Window(window),
+            cx,
         );
         (
             div()
@@ -2571,14 +2584,11 @@ impl DetailView {
         let embedded = !fullscreen && !theater;
         let frame = if embedded {
             player::frame(self.palette.player()).w(px(size[0]))
+        } else if fullscreen {
+            div().relative().size_full()
         } else {
-            div().relative().bg(rgb(if fullscreen {
-                player_color::CANVAS
-            } else {
-                player_color::STRIP
-            }))
+            div().relative().bg(rgb(player_color::STRIP))
         };
-        let frame = frame.when(fullscreen, |frame| frame.size_full());
         let card = div()
             .relative()
             .id(("player-surface", usize::from(fullscreen)))
@@ -2675,7 +2685,7 @@ impl DetailView {
                     && !self.previewing_segment() =>
             {
                 let frame = if self.frame.read(cx).current.is_some() {
-                    self.positioned_frame(player.as_ref(), status, layout, window).0
+                    self.positioned_frame(player.as_ref(), status, layout, window, cx).0
                 } else {
                     self.player_poster(cover, fullscreen)
                 };
@@ -2708,7 +2718,8 @@ impl DetailView {
                     self.frame.read(cx).waiting_for_first_paint(),
                     quality_switch.as_ref(),
                 );
-                let (video, picture) = self.positioned_frame(player.as_ref(), status, layout, window);
+                let (video, picture) =
+                    self.positioned_frame(player.as_ref(), status, layout, window, cx);
                 let danmaku = self
                     .danmaku_overlay(status, progress, fullscreen, picture, Some(cx.weak_entity()), cx)
                     .map(|overlay| div().absolute().inset_0().child(overlay));

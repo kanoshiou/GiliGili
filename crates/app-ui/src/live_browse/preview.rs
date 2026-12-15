@@ -219,6 +219,7 @@ impl MainView {
         cover: ui::reveal::CoverTile,
         size: [f32; 2],
         window: &Window,
+        cx: &gpui_kit::App,
     ) -> ui::reveal::CoverTile {
         let preview = self
             .live_preview
@@ -235,6 +236,7 @@ impl MainView {
                     &preview.frame,
                     size,
                     FrameOutput::Window(window),
+                    cx,
                 )
                 .0,
             )

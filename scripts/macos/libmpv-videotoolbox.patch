@@ -101,7 +101,7 @@ index 558a1de..b23c746 100644
      } else {
          frame = vo_frame_ref(ctx->cur_frame);
          if (frame)
-@@ -423,8 +449,113 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
+@@ -423,8 +449,117 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
          mp_mutex_unlock(&ctx->lock);
      }
 
@@ -210,13 +210,17 @@ index 558a1de..b23c746 100644
 +    if (!giligili_vt_direct_eligible(ctx))
 +        return 0;
 +    struct giligili_vt_request request = { .ctx = sink_ctx, .sink = sink };
-+    return render_frame(ctx, NULL, giligili_vt_frame, &request);
++    int block = 0;
++    mpv_render_param params[] = {
++        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0}
++    };
++    return render_frame(ctx, params, giligili_vt_frame, &request);
  }
 +#endif
 
  void mpv_render_context_report_swap(mpv_render_context *ctx)
  {
-@@ -545,6 +676,7 @@ done:
+@@ -545,6 +680,7 @@ done:
      if (ctx->next_frame) {
          talloc_free(ctx->cur_frame);
          ctx->cur_frame = ctx->next_frame;
@@ -224,7 +228,7 @@ index 558a1de..b23c746 100644
          ctx->next_frame = NULL;
          ctx->present_count += 2;
          mp_cond_signal(&ctx->video_wait);
-@@ -606,6 +738,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
+@@ -606,6 +742,7 @@ static int control(struct vo *vo, uint32_t request, void *data)
      case VOCTRL_RESET:
          mp_mutex_lock(&ctx->lock);
          forget_frames(ctx, false);
@@ -232,7 +236,7 @@ index 558a1de..b23c746 100644
          ctx->need_reset = true;
          mp_mutex_unlock(&ctx->lock);
          vo->want_redraw = true;
-@@ -672,6 +805,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
+@@ -672,6 +809,7 @@ static int reconfig(struct vo *vo, struct mp_image_params *params)
 
      mp_mutex_lock(&ctx->lock);
      forget_frames(ctx, true);

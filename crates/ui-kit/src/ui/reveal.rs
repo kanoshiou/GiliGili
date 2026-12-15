@@ -228,7 +228,10 @@ impl CoverReveal {
         let CoverViewport { positions: visible, columns, offset } = viewport;
         let first = visible.start;
         self.viewport.observe(offset);
-        let mut frame = self.frame(Instant::now(), !cx.reduce_motion());
+        let mut frame = self.frame(
+            Instant::now(),
+            window.is_window_active() && window.is_visible() && !cx.reduce_motion(),
+        );
         let mut covers: Vec<_> = visible
             .map(|position| {
                 let (index, url) = item(position);

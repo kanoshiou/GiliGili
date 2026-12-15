@@ -1767,8 +1767,8 @@ impl MainView {
             Route::Detail { view, .. } => {
                 view.update(cx, |detail, cx| detail.visibility_changed(visibility, cx))
             }
-            Route::Live { view, .. } if !visibility.is_visible() => {
-                view.update(cx, |live, cx| live.hide_overlay(cx))
+            Route::Live { view, .. } => {
+                view.update(cx, |live, cx| live.visibility_changed(visibility.is_visible(), cx))
             }
             _ => {}
         }

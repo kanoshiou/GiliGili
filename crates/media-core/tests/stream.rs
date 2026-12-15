@@ -39,19 +39,24 @@ fn starts_after_file_restart_and_first_frame_even_at_deadline() {
     let before_deadline = Duration::from_secs(11);
     let deadline = Duration::from_secs(12);
 
+    assert!(stream.waiting_for_restart());
     assert_eq!(stream.prepare(before_deadline, true, || false), Ok(false));
     stream.observe(StreamEvent::Loaded);
     assert!(stream.loaded());
+    assert!(stream.waiting_for_restart());
     assert!(stream.waiting_for_playback());
     assert_eq!(stream.prepare(before_deadline, true, || false), Ok(false));
 
     stream.observe(StreamEvent::Restarted);
+    assert!(!stream.waiting_for_restart());
     assert_eq!(stream.prepare(before_deadline, false, || false), Ok(false));
     assert!(!stream.should_report(true));
     assert_eq!(stream.prepare(deadline, false, || false), Err(StreamError::Timeout));
     assert_eq!(stream.prepare(deadline, true, || false), Ok(true));
     assert!(stream.should_report(true));
     assert!(!stream.should_report(false));
+    stream.observe(StreamEvent::Seeking);
+    assert!(!stream.waiting_for_restart());
 }
 
 #[test]

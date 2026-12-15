@@ -117,6 +117,9 @@ impl MainView {
                                         .frame
                                         .update(cx, |frame, cx| frame.replace(None, window, cx));
                                 } else if let Some(frame) = update.frame {
+                                    if let Some(player) = preview.player.as_deref() {
+                                        VideoFrame::bind_display(&preview.frame, player, window, cx);
+                                    }
                                     preview.frame.update(cx, |view, cx| {
                                         view.replace(Some(frame), window, cx);
                                     });

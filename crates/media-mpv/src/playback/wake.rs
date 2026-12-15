@@ -58,8 +58,8 @@ impl Wake {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
             if needs_maintenance()
-                || (deadline.is_none() || cfg!(target_os = "macos"))
-                    && (self.events.load(Ordering::Acquire) || self.render.load(Ordering::Acquire))
+                || self.events.load(Ordering::Acquire)
+                || self.render.load(Ordering::Acquire)
             {
                 return Ok(None);
             }

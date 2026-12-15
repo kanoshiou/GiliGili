@@ -159,6 +159,7 @@ pub struct LiveView {
     shortcut_hints: ui_kit::ui::keycaps::ShortcutHints,
     room: NonZeroU64,
     surface: PlaybackSurface,
+    window_visible: bool,
     info: Option<Arc<LiveRoomInfo>>,
     anchor: Option<Anchor>,
     state: State,
@@ -273,6 +274,7 @@ impl LiveView {
         Self {
             room,
             surface: PlaybackSurface::Hidden,
+            window_visible: window.is_visible(),
             info,
             anchor,
             state: State::Idle,
@@ -354,6 +356,7 @@ impl LiveView {
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
+        self.window_visible = window.is_visible();
         if let State::Active(active) = &self.state {
             active.media_track.set_on_playback_page(true);
         }
@@ -852,6 +855,9 @@ impl LiveView {
                 application(cx).catalog().user_agent(),
             )
             .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
+        if !self.audio_only && !self.player_window.in_pip() {
+            VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
+        }
         let media_track = media_session::Track::new(
             media_session::Metadata {
                 title: title.into(),

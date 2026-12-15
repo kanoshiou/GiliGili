@@ -47,7 +47,7 @@ pub fn start_muted_preview(
         options,
         application(cx).catalog().user_agent(),
     )?;
-    player.audio_gate().set_muted(true);
+    player.output_gate().set_muted(true);
     player.resize(width, height, window.scale_factor());
     Ok((player, updates))
 }

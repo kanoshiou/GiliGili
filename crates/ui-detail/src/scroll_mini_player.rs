@@ -118,6 +118,7 @@ impl DetailView {
             &self.frame,
             [f32::from(player_size.width), f32::from(player_size.height)],
             FrameOutput::Preserve(window),
+            cx,
         );
         let (icon, label) = match playback {
             MiniPlayerToggle::Pause => ("pause", "暂停"),
