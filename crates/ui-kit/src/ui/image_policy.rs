@@ -36,6 +36,10 @@ pub(super) enum Visibility {
 }
 
 impl Visibility {
+    pub(super) fn preload_distance(extent: Pixels) -> Pixels {
+        extent / 2.
+    }
+
     pub fn for_window(bounds: Bounds<Pixels>, window: &Window) -> Self {
         let clip = window.content_mask().bounds;
         if !clip.is_empty() {
@@ -61,7 +65,9 @@ impl Visibility {
         let dy = (bounds.top() - viewport.bottom())
             .max(viewport.top() - bounds.bottom())
             .max(px(0.));
-        if dx > viewport.size.width / 2. || dy > viewport.size.height / 2. {
+        if dx > Self::preload_distance(viewport.size.width)
+            || dy > Self::preload_distance(viewport.size.height)
+        {
             Self::Distant
         } else {
             Self::Nearby(dx + dy)

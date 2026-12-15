@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn rail_builds_visible_cards_and_one_neighbor_on_each_side() {
+    fn rail_builds_visible_cards_and_preloads_half_a_viewport_ahead() {
         use std::cell::RefCell;
         use gpui_kit::{TestAppContext, TestDispatcher, Window, component::Root, point};
 
@@ -468,7 +468,7 @@ mod tests {
         }
         impl Render for View {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 2), 1., &self.scroll, 15);
+                let rail = MediaRail::from_grid(CardGrid::fit(650., 16., 6), 1., &self.scroll, 150);
                 div().w(px(650.)).child(rail.items(cx, |view, index, width, _| {
                     view.built.borrow_mut().push(index);
                     Some(div().w(px(width)).flex_none().into_any_element())
@@ -484,7 +484,7 @@ mod tests {
             Root::new(view, window, cx)
         });
         let entity = entity.unwrap();
-        for (offset, expected) in [(0., 0..4), (-1500., 4..9), (-10000., 11..15)] {
+        for (offset, expected) in [(0., 0..10), (-1500., 13..24), (-30000., 142..150)] {
             cx.update(|_, cx| {
                 entity.update(cx, |view, cx| {
                     view.built.get_mut().clear();

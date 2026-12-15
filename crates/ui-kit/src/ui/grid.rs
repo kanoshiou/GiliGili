@@ -147,7 +147,8 @@ impl CardGrid {
             let left = f32::from(rows.viewport.left() - rows.bounds.left()).max(0.);
             let right = f32::from(rows.viewport.right() - rows.bounds.left());
             let start = ((left / stride).floor() as usize).saturating_sub(1);
-            let end = ((right / stride).ceil() as usize + 1).min(count);
+            let ahead = super::image_policy::Visibility::preload_distance(rows.viewport.size.width);
+            let end = (((right + f32::from(ahead)) / stride).ceil() as usize).min(count);
             owner
                 .update(cx, |view, cx| {
                     let row = div()
