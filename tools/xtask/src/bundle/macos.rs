@@ -87,6 +87,9 @@ fn frameworks(contents: &Path, binary: &Path) -> Result<()> {
                         .arg(&path),
                 )?;
             }
+            if path != bundled {
+                execute(Command::new("strip").arg("-x").arg(&path))?;
+            }
             sign(&path)?;
         }
     }
@@ -179,7 +182,7 @@ font-family="PingFang SC, sans-serif" font-size="16" fill="#494d56">将 GiliGili
     fs::write(
         &config,
         serde_json::to_vec(&serde_json::json!({
-            "title":"GiliGili", "format":"UDZO", "filesystem":"APFS",
+            "title":"GiliGili", "format":"ULMO", "filesystem":"APFS",
             "window":{"position":{"x":200,"y":160},"size":{"width":width,"height":280}},
             "icon-size":88,"text-size":13,"background":staging.join("installer.png"),
             "contents":[{"path":app,"x":center-115,"y":y},{"path":"/Applications","type":"link","x":center+115,"y":y}]

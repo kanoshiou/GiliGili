@@ -233,7 +233,7 @@ strip = "symbols"
 debug = "line-tables-only"
 
 [profile.dist.package.app-ui]
-opt-level = 3
+opt-level = "z"
 
 [profile.dist.package.ui-account]
 opt-level = "z"
@@ -254,7 +254,7 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-kit]
-opt-level = 3
+opt-level = "z"
 
 [profile.dist.package.ui-library]
 opt-level = "z"
@@ -266,7 +266,7 @@ opt-level = "z"
 opt-level = "z"
 
 [profile.dist.package.ui-search]
-opt-level = 3
+opt-level = "z"
 
 [profile.dist.package.ui-settings]
 opt-level = "z"
