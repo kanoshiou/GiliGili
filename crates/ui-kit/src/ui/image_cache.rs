@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use super::image_policy::{Budget, Visibility, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
-use ui_core::services::MemoryPressure;
+use ui_core::services::CachePolicy;
 use super::player::danmaku::ColoredLine;
 use super::{CoverImage, CoverSource, CoverVariant};
 use crate::gallery::pictures::{ThumbnailAsset, ThumbnailSource};
@@ -158,10 +158,20 @@ impl ImageCache {
     fn ensure(cx: &mut App) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
-            cx.observe_global::<MemoryPressure>(|cx| {
-                if MemoryPressure::elevated(cx) {
+            cx.observe_global::<CachePolicy>(|cx| {
+                if CachePolicy::constrained(cx) {
+                    for claims in cx.global_mut::<Self>().windows.values_mut() {
+                        claims.nearby.clear();
+                    }
                     Self::trim(cx, None, true);
                     super::feed_cover::reclaim(cx);
+                    let app = ui_core::services::application(cx);
+                    cx.background_executor()
+                        .spawn(async move {
+                            app.catalog().release_disk_backed_cache();
+                            memory_allocator::collect();
+                        })
+                        .detach();
                 }
             })
             .detach();
@@ -180,7 +190,7 @@ impl ImageCache {
                 .values()
                 .fold(0usize, |sum, window| sum.saturating_add(window.viewport_bytes))
         });
-        Budget::new(bytes, MemoryPressure::elevated(cx))
+        Budget::new(bytes, CachePolicy::constrained(cx))
     }
 
     pub(crate) fn visible<A: PageImage>(
@@ -202,7 +212,7 @@ impl ImageCache {
     }
 
     pub(super) fn nearby(key: ImageKey, distance: Pixels, bytes: usize, window: &Window, cx: &mut App) {
-        if MemoryPressure::elevated(cx) {
+        if CachePolicy::constrained(cx) {
             return;
         }
         Self::ensure(cx);
@@ -261,7 +271,7 @@ impl ImageCache {
     pub(super) fn warm<A: PageImage>(source: &A::Source, cx: &mut App) {
         Self::ensure(cx);
         let cache = cx.global::<Self>();
-        if !MemoryPressure::elevated(cx)
+        if !CachePolicy::constrained(cx)
             && cache.pending < MAX_LOADS_WHILE_WARMING
             && cache.windows.values().all(|window| window.waiting.is_empty())
         {

@@ -693,6 +693,11 @@ impl DynamicsView {
         }
     }
 
+    #[cfg(feature = "memory-soak")]
+    pub fn loaded_posts(&self) -> usize {
+        self.body.listing().map_or(0, |listing| listing.posts.rows.len())
+    }
+
     pub fn screen(&self, cx: &App) -> Screen {
         match &self.body {
             Body::Feed(_) => Screen::Feed,

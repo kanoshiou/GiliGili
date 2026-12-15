@@ -530,6 +530,31 @@ struct WireDanmaku {
     colorful: i32,
 }
 
+#[cfg(feature = "memory-soak")]
+pub(super) fn sample_index() -> Vec<u8> {
+    WireIndex {
+        config: Some(WireIndexConfig { segments: 1 }),
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[cfg(feature = "memory-soak")]
+pub(super) fn sample_segment(cid: u64) -> Vec<u8> {
+    let comments = (1..=100)
+        .map(|i| WireDanmaku {
+            id: i64::from(i),
+            progress: i * 25,
+            mode: 1,
+            font_size: 25,
+            text: format!("弹幕 {cid} / {i}"),
+            weight: 10,
+            ..Default::default()
+        })
+        .collect();
+    WireSegment { comments, state: 0 }.encode_to_vec()
+}
+
 impl WireDanmaku {
     fn into_comment(self, order: usize) -> Option<Danmaku> {
         let id = u64::try_from(self.id)

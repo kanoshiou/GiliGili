@@ -15,6 +15,8 @@ pub mod live_events;
 pub mod live_interaction;
 pub mod messages;
 mod network;
+#[cfg(feature = "memory-soak")]
+pub(crate) mod soak;
 pub mod pgc;
 pub mod pgc_browse;
 pub mod pgc_reviews;
@@ -327,6 +329,10 @@ impl app_core::Catalog for Api {
         self.recent_details.clear();
         self.wbi_keys.clear();
         self.blocklists.clear();
+    }
+
+    fn release_disk_backed_cache(&self) {
+        self.cache.release_disk_backed();
     }
 
     fn set_cache_max_bytes(&self, max_bytes: u64) {

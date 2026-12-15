@@ -216,6 +216,8 @@ struct ReleasedCovers {
 
 #[derive(Default)]
 struct FeedCovers {
+    #[cfg(feature = "memory-soak")]
+    painted: Option<HashSet<Arc<str>>>,
     loading: HashMap<CoverKey, LoadingCover>,
     decoded: HashMap<CoverKey, DecodedCover>,
     failed: VecDeque<(Arc<str>, Instant)>,
@@ -225,6 +227,28 @@ struct FeedCovers {
 }
 
 impl Global for FeedCovers {}
+
+#[cfg(feature = "memory-soak")]
+pub(super) fn painted(id: gpui::ImageId, cx: &mut App) {
+    if let Some(covers) = cx.try_global::<FeedCovers>()
+        && covers.painted.is_some()
+        && let Some((key, _)) = covers.decoded.iter().find(|(_, cover)| cover.image.id == id)
+    {
+        let url = key.url.clone();
+        cx.global_mut::<FeedCovers>().painted.get_or_insert_default().insert(url);
+    }
+}
+
+#[cfg(feature = "memory-soak")]
+pub fn take_painted_covers(cx: &mut App) -> HashSet<Arc<str>> {
+    FeedCovers::ensure(cx);
+    let covers = cx.global_mut::<FeedCovers>();
+    let painted = covers.painted.get_or_insert_default();
+    if covers.windows.values().any(|window| window.active.iter().any(|key| !painted.contains(&key.url))) {
+        return HashSet::new();
+    }
+    mem::take(painted)
+}
 
 impl FeedCovers {
     fn cached(&self, key: &CoverKey) -> Option<CoverKey> {
@@ -460,6 +484,9 @@ impl FeedCovers {
             {
                 return true;
             }
+            for window in self.windows.values_mut() {
+                window.home.remove(key);
+            }
             !loading.state.cancel_and_release_slot()
         });
         self.loading.len() != count
@@ -475,7 +502,7 @@ impl FeedCovers {
             Some((image, bytes))
         });
         match (loading.state.cancelled(), image) {
-            (true, _) => {}
+            (true, _) => covers.forget_cover(&key),
             (false, Some((image, bytes))) => {
                 covers.bytes += bytes;
                 covers.decoded.insert(key, DecodedCover { image, bytes, used });
@@ -662,7 +689,7 @@ impl FeedCovers {
 
 pub fn begin_feed_cover_frame(window: &Window, frame: FeedCoverFrame, cx: &mut App) {
     FeedCovers::ensure(cx);
-    let pressured = ui_core::services::MemoryPressure::elevated(cx);
+    let pressured = ui_core::services::CachePolicy::constrained(cx);
     let covers = cx.global_mut::<FeedCovers>();
     let window_id = window.window_handle().window_id();
     let current = covers.windows.entry(window_id).or_default();
@@ -714,7 +741,6 @@ pub(super) fn reclaim(cx: &mut App) {
         window.retained.clear();
     }
     FeedCovers::trim(cx);
-    ImageCache::schedule_collect(cx);
 }
 
 pub(super) fn decoded_bytes(cx: &App) -> u64 {
@@ -999,6 +1025,10 @@ mod tests {
             .collect::<Vec<_>>();
         let first = covers.windows.entry(window).or_default();
         first.begin_frame(FeedCoverFrame::Home);
+        for key in &keys {
+            first.use_cover(key.clone(), CoverUse::Visible);
+        }
+        first.begin_frame(FeedCoverFrame::Home);
         first.use_cover(keys[0].clone(), CoverUse::Warm);
         covers
             .windows
@@ -1009,6 +1039,7 @@ mod tests {
         assert!(covers.loading.get(&keys[2]).unwrap().state.start());
         assert!(covers.cancel_inactive_loads());
         assert_eq!(covers.loading.len(), 3);
+        assert_eq!(covers.windows[&window].home.len(), 2);
         assert!(!cancelled[0].cancelled());
         assert!(!cancelled[1].cancelled());
         assert!(cancelled[2..].iter().all(|cancelled| cancelled.cancelled()));
@@ -1021,6 +1052,7 @@ mod tests {
             .begin_frame(FeedCoverFrame::Home);
         assert!(covers.cancel_inactive_loads());
         assert!(cancelled[0].cancelled());
+        assert!(!covers.windows[&window].home.contains(&keys[0]));
         assert!(covers.loading.contains_key(&keys[1]));
     }
 

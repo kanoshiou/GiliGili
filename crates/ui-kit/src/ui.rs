@@ -61,6 +61,8 @@ pub mod tick_slider;
 pub mod toolbar;
 pub use auth_gate::AuthGateEmptyState;
 pub use feed_cover::{FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers};
+#[cfg(feature = "memory-soak")]
+pub use feed_cover::take_painted_covers;
 use image_cache::{ImageCache, ImageKey, PageImage};
 pub use image_cache::{ImageClaimScope, begin_image_cache_frame, release_visit_images};
 pub use theme::Palette;
@@ -554,7 +556,7 @@ fn present_cover(
     };
     let picture = canvas(
         move |_, _, _| image,
-        move |bounds, image, window, _| {
+        move |bounds, image, window, _cx| {
             let scaled = if visual.scale == 1. {
                 bounds
             } else {
@@ -567,7 +569,13 @@ fn present_cover(
                 )
             };
             let image_bounds = ObjectFit::Cover.get_bounds(scaled, image.size(0));
-            let _ = window.paint_image(scaled, image_bounds, radius.into(), image, 0, false);
+            #[cfg(feature = "memory-soak")]
+            let id = image.id;
+            let _painted = window.paint_image(scaled, image_bounds, radius.into(), image, 0, false);
+            #[cfg(feature = "memory-soak")]
+            if _painted.is_ok() && scaled.intersects(&window.content_mask().bounds) {
+                feed_cover::painted(id, _cx);
+            }
         },
     )
     .size_full();

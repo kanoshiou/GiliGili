@@ -1,11 +1,12 @@
-use async_channel::{Receiver, RecvError};
-use block2::RcBlock;
-use dispatch2::dispatch_source_memorypressure_flags_t as Flags;
-use dispatch2::{_dispatch_source_type_memorypressure, DispatchObject, DispatchRetained, DispatchSource};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
 
-const NORMAL: usize = Flags::DISPATCH_MEMORYPRESSURE_NORMAL.0 as usize;
-const ELEVATED: usize =
-    (Flags::DISPATCH_MEMORYPRESSURE_WARN.0 | Flags::DISPATCH_MEMORYPRESSURE_CRITICAL.0) as usize;
+#[cfg(target_os = "macos")]
+pub use macos::Monitor;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Pressure {
@@ -13,82 +14,32 @@ pub enum Pressure {
     Elevated,
 }
 
-impl Pressure {
-    fn from_flags(flags: usize) -> Option<Self> {
-        if flags & ELEVATED != 0 {
-            Some(Self::Elevated)
-        } else if flags & NORMAL != 0 {
-            Some(Self::Normal)
-        } else {
-            None
-        }
-    }
-}
-
+#[cfg(any(target_os = "linux", windows))]
 pub struct Monitor {
-    source: DispatchRetained<DispatchSource>,
-    events: Receiver<Pressure>,
+    events: async_channel::Receiver<Pressure>,
+    _stop: Option<Stop>,
 }
 
+#[cfg(target_os = "linux")]
+type Stop = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use windows::Stop;
+
+#[cfg(any(target_os = "linux", windows))]
 impl Monitor {
     pub fn start() -> Self {
         let (sender, events) = async_channel::unbounded();
-        let source = unsafe {
-            DispatchSource::new(
-                (&raw const _dispatch_source_type_memorypressure).cast_mut(),
-                0,
-                NORMAL | ELEVATED,
-                None,
-            )
-        };
-        let active_source = &raw const *source;
-        let handler = RcBlock::new(move || {
-            let flags = unsafe { (*active_source).data() };
-            if let Some(pressure) = Pressure::from_flags(flags) {
-                let _ = sender.try_send(pressure);
-            }
-        });
-        unsafe { source.set_event_handler_with_block(RcBlock::as_ptr(&handler)) };
-        source.activate();
-        Self { source, events }
+        #[cfg(target_os = "linux")]
+        let start = linux::start;
+        #[cfg(windows)]
+        let start = windows::start;
+        let stop = start(sender)
+            .map_err(|error| eprintln!("无法监听系统内存压力：{error}"))
+            .ok();
+        Self { events, _stop: stop }
     }
 
-    pub async fn recv(&self) -> Result<Pressure, RecvError> {
+    pub async fn recv(&self) -> Result<Pressure, async_channel::RecvError> {
         self.events.recv().await
-    }
-}
-
-impl Drop for Monitor {
-    fn drop(&mut self) {
-        self.source.cancel();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pressure_includes_warning_and_critical() {
-        assert_eq!(Pressure::from_flags(NORMAL), Some(Pressure::Normal));
-        assert_eq!(
-            Pressure::from_flags(Flags::DISPATCH_MEMORYPRESSURE_WARN.0 as usize),
-            Some(Pressure::Elevated)
-        );
-        assert_eq!(
-            Pressure::from_flags(Flags::DISPATCH_MEMORYPRESSURE_CRITICAL.0 as usize),
-            Some(Pressure::Elevated)
-        );
-        assert_eq!(Pressure::from_flags(0), None);
-    }
-
-    #[test]
-    fn elevated_pressure_wins_for_combined_flags() {
-        assert_eq!(Pressure::from_flags(NORMAL | ELEVATED), Some(Pressure::Elevated));
-    }
-
-    #[test]
-    fn native_source_can_start_and_stop() {
-        drop(Monitor::start());
     }
 }

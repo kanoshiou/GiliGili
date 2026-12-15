@@ -140,6 +140,8 @@ impl From<serde_json::Error> for HttpError {
 
 #[derive(Clone)]
 pub(super) struct Transport {
+    #[cfg(feature = "memory-soak")]
+    pub(super) replay: bool,
     reads: reads::Reads,
     revision: Arc<AtomicU64>,
     redirect: Client,
@@ -297,6 +299,8 @@ impl Transport {
                 retry_delay,
             )?,
             revision: Arc::default(),
+            #[cfg(feature = "memory-soak")]
+            replay: false,
             redirect: build(Policy::limited(10), prefs.http2)?,
             direct,
             grpc,
@@ -579,6 +583,10 @@ impl Request<'_> {
         asset: Option<u64>,
     ) -> Result<(Response, Arc<[u8]>), HttpError> {
         let request = self.builder.build()?;
+        #[cfg(feature = "memory-soak")]
+        if self.transport.replay {
+            return super::soak::response(request.url());
+        }
         let context = if asset.is_some() {
             ReadContext::for_asset()
         } else {
@@ -602,6 +610,10 @@ impl Request<'_> {
     }
 
     fn execute(self, allow_not_found: bool) -> Result<Response, HttpError> {
+        #[cfg(feature = "memory-soak")]
+        if self.transport.replay {
+            return self.read(allow_not_found, None).map(|(response, _)| response);
+        }
         if self.buffered {
             return self.read(allow_not_found, None).map(|(response, _)| response);
         }

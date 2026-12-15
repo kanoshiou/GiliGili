@@ -456,6 +456,15 @@ impl DanmakuState {
 }
 
 impl DetailView {
+    #[cfg(feature = "memory-soak")]
+    pub fn playing_sample(&self, cid: NonZeroU64, cx: &App) -> bool {
+        self.danmaku.video.as_ref().is_some_and(|video| video.cid == cid)
+            && !self.danmaku.cues.is_empty()
+            && !self.frame.read(cx).waiting_for_first_paint()
+            && matches!(&self.playback, Playback::Active { status, .. }
+                if status.phase == Phase::Playing && status.position >= 0.25)
+    }
+
     pub fn sync_danmaku_preferences(&mut self, prefs: &Prefs, cx: &mut Context<Self>) {
         if self.danmaku.prefs != *prefs {
             self.set_danmaku_preferences(prefs.clone(), None, cx);

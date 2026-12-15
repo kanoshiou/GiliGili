@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+memory-soak = ["ui-detail/memory-soak", "ui-dynamics/memory-soak", "ui-kit/memory-soak"]
+
 [dependencies]
 app-core.workspace = true
 async-channel.workspace = true

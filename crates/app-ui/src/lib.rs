@@ -13,6 +13,8 @@ mod offline_view;
 mod pgc_browse;
 mod playback;
 mod startup;
+#[cfg(feature = "memory-soak")]
+pub mod soak;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2070,6 +2072,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui_core::services::CachePolicy::record_activity(cx);
         if cx.reduce_motion() {
             self.reduce_live_preview_motion(window, cx);
             self.reduce_feed_preview_motion(window, cx);
@@ -2558,6 +2561,15 @@ pub fn run(
     playback_backend: impl Backend + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
+    run_with(local, playback_backend, connect, |_, _| {});
+}
+
+fn run_with(
+    local: impl LocalData<Settings> + 'static,
+    playback_backend: impl Backend + 'static,
+    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
+) {
     #[cfg(any(target_os = "linux", windows))]
     let activations = match platform::desktop::links::start() {
         Ok(platform::desktop::links::Startup::Primary(receiver)) => receiver,
@@ -2629,6 +2641,12 @@ pub fn run(
         application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());
         cx.set_global(incognito);
         SuspendedPlayback::init(ui::release_visit_images, cx);
+        cx.observe_global::<ui_core::services::CachePolicy>(|cx| {
+            if ui_core::services::CachePolicy::constrained(cx) {
+                navigation::PageSnapshotCache::clear(cx);
+            }
+        })
+        .detach();
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         let window_prefs = settings.window;
         sponsor::init(&settings.segments, cx);
@@ -2672,7 +2690,11 @@ pub fn run(
                         })
                         .detach();
                 });
-                cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+                cx.new(|cx| {
+                    let view = MainView::new(startup, settings_error, true, window, cx);
+                    started(window, cx);
+                    view
+                })
             })
         });
         cx.spawn(async move |cx| {

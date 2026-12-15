@@ -11,6 +11,9 @@ use std::sync::Arc;
 
 impl Remote for bilibili::Api {}
 
+#[cfg(feature = "memory-soak")]
+pub use bilibili::soak::connect as memory_soak;
+
 pub fn connect(
     prefs: &NetworkPrefs,
     cache: Arc<dyn ResponseCache>,

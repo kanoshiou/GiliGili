@@ -536,6 +536,18 @@ impl ResponseCache for MemoryCache {
 }
 
 impl ResponseCache for PersistentCache {
+    fn release_disk_backed(&self) {
+        let mut state = self.0.lock();
+        let State { entries, recency, hot, stats, .. } = &mut *state;
+        hot.retain(|accessed, bytes| {
+            if entries[&recency[accessed]].on_disk {
+                stats.memory_bytes -= bytes.len() as u64;
+                return false;
+            }
+            true
+        });
+    }
+
     fn stats(&self) -> CacheStats {
         self.0.stats()
     }
@@ -633,6 +645,22 @@ mod tests {
         drop(cache);
         let cache = PersistentCache::open(dir.path(), 1).unwrap();
         assert!(cache.lookup(image(0)).1.is_some());
+    }
+
+    #[test]
+    fn releasing_disk_backed_images_keeps_the_index_and_memory_only_responses() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PersistentCache::open(dir.path(), 32).unwrap();
+        store(&cache, image(1), b"picture");
+        store(&cache, network(), b"network");
+        let generation = cache.generation();
+        cache.release_disk_backed();
+        assert_eq!(cache.generation(), generation);
+        assert_eq!(cache.stats().disk_bytes, 7);
+        assert_eq!(cache.stats().memory_bytes, 7);
+        assert_eq!(cache.lookup(network()).1.as_deref(), Some(b"network".as_slice()));
+        assert_eq!(cache.lookup(image(1)).1.as_deref(), Some(b"picture".as_slice()));
+        assert_eq!(cache.stats().memory_bytes, 14);
     }
 
     #[test]
