@@ -19,6 +19,9 @@ type WallpaperJob = async_channel::Receiver<PreparedWallpaper>;
 fn prepare_wallpaper(settings: &Settings) -> Option<WallpaperJob> {
     let path = settings.wallpaper.path.clone()?;
     let adjustments = settings.wallpaper.adjustments;
+    if adjustments.blur == 0 {
+        return None;
+    }
     let (tx, rx) = async_channel::bounded(1);
     thread::spawn(move || {
         let _ = tx.try_send(WallpaperFrame::startup(&path, adjustments));

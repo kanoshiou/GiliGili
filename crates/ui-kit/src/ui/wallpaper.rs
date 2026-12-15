@@ -1,14 +1,15 @@
 use std::{
     fs::File,
     io::Read,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
+    time::SystemTime,
 };
 
 use fast_image_resize::{Filter, FilterType};
 use gpui_kit::{
-    Bounds, Div, ObjectFit, Pixels, RenderImage, Size, Window, div, img, point, prelude::*, px, rgb,
-    size,
+    App, Bounds, Div, ObjectFit, Pixels, RenderImage, Size, Window, div, img, point, prelude::*, px,
+    rgb, size,
 };
 use image::{RgbaImage, imageops::fast_blur};
 use material_colors::{
@@ -21,18 +22,22 @@ use material_colors::{
 };
 use ui_core::preferences::WallpaperAdjustments;
 
-use super::{Palette, cover_size, raster};
+use super::{ImageCache, Palette, cover_size, raster};
 
 const MAX_FILE: u64 = 48 * 1024 * 1024;
 const MAX_EDGE: f32 = 4096.;
 const MAX_AREA: f32 = 9. * 1024. * 1024.;
+const SHARP_STEP: f32 = 256.;
 const PREVIEW_EDGE: u32 = 384;
 const THUMBNAIL_EDGE: u32 = 112;
 const BLUR_REFERENCE: f32 = 1280.;
 const MAX_FILTER_STEPS: f32 = 4.;
 const VERTICAL_ANCHOR: f32 = 0.4;
+const INVALID: &str = "无法解码图片，请选择 JPG、PNG、WebP 或 GIF";
+const UNAVAILABLE: &str = "无法读取图片，请重新选择";
+const CHANGED: &str = "背景图片已更改，请重新选择";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct WallpaperTarget {
     viewport: Option<Size<Pixels>>,
     blur: u8,
@@ -46,24 +51,42 @@ impl WallpaperTarget {
         }
     }
 
-    pub fn is_sharp(self) -> bool {
-        self.blur == 0
-    }
-
     fn edge(self, source: Size<u32>) -> u32 {
         let longest = source.width.max(source.height);
-        if self.is_sharp() {
-            return longest;
+        let needed = self.viewport.map(|viewport| {
+            let bounds = cover_bounds(source, viewport);
+            f32::from(bounds.size.width.max(bounds.size.height))
+        });
+        if self.blur == 0 {
+            return needed.map_or(longest, |pixels| {
+                let edge = ((pixels / SHARP_STEP).ceil() * SHARP_STEP) as u32;
+                edge.max(PREVIEW_EDGE).min(longest)
+            });
         }
         let step = BLUR_REFERENCE / (2. * f32::from(self.blur));
-        let steps = self.viewport.map_or(MAX_FILTER_STEPS, |viewport| {
-            let bounds = cover_bounds(source, viewport);
-            let needed = f32::from(bounds.size.width.max(bounds.size.height));
-            (needed / step).ceil().clamp(1., MAX_FILTER_STEPS)
-        });
+        let steps =
+            needed.map_or(MAX_FILTER_STEPS, |pixels| (pixels / step).ceil().clamp(1., MAX_FILTER_STEPS));
         let filtered = (steps * step).round() as u32;
         filtered.min(longest.saturating_sub(1)).max(PREVIEW_EDGE).min(longest)
     }
+
+    fn decode_edge(self, source: Size<u32>) -> u32 {
+        let edge = self.edge(source);
+        if self.blur > 0 && edge > PREVIEW_EDGE {
+            (2 * edge).min(source.width.max(source.height))
+        } else {
+            edge
+        }
+    }
+}
+
+fn source_size((w, h): (u32, u32)) -> Size<u32> {
+    let ratio = (MAX_AREA / (w as f32 * h as f32))
+        .sqrt()
+        .min(1.)
+        .min(MAX_EDGE / w.max(h) as f32);
+    let edge = |n: u32| (n as f32 * ratio).round().max(1.) as u32;
+    size(edge(w), edge(h))
 }
 
 fn cover_bounds(source: Size<u32>, viewport: Size<Pixels>) -> Bounds<Pixels> {
@@ -81,6 +104,7 @@ fn cover_bounds(source: Size<u32>, viewport: Size<Pixels>) -> Bounds<Pixels> {
     )
 }
 
+#[derive(Clone)]
 pub struct WallpaperFrame {
     pub image: Arc<RenderImage>,
     pub source: Arc<WallpaperImage>,
@@ -93,11 +117,13 @@ pub type PreparedWallpaper = Result<WallpaperFrame, &'static str>;
 
 impl WallpaperFrame {
     pub fn load(path: &Path, target: WallpaperTarget, follow_colors: bool) -> PreparedWallpaper {
-        let photo = WallpaperImage::load(path)?;
+        let file = WallpaperFile::open(path)?;
+        let decoded = file.decode(target)?;
+        let photo = WallpaperImage::new(file, &decoded).ok_or(INVALID)?;
         if follow_colors {
             photo.prepare_colors();
         }
-        Ok(photo.render(target))
+        photo.frame(target, || Ok(decoded.image))
     }
 
     pub fn startup(path: &Path, adjustments: WallpaperAdjustments) -> PreparedWallpaper {
@@ -106,7 +132,44 @@ impl WallpaperFrame {
     }
 
     pub fn matches(&self, target: WallpaperTarget) -> bool {
-        self.blur == target.blur && self.edge >= target.edge(self.source.size())
+        let edge = target.edge(self.source.size);
+        self.blur == target.blur && (self.edge == edge || (self.blur > 0 && self.edge > edge))
+    }
+
+    pub fn render(&self, target: WallpaperTarget) -> PreparedWallpaper {
+        self.source.frame(target, || {
+            let size = self.source.size;
+            if self.blur == 0 && target.blur > 0 && self.edge >= target.decode_edge(size) {
+                return Ok(self.image.clone());
+            }
+            let decoded = self.source.file.decode(target)?;
+            if source_size(decoded.dimensions) != size {
+                return Err(CHANGED);
+            }
+            Ok(decoded.image)
+        })
+    }
+
+    pub fn replace(displayed: &mut Option<Self>, next: Option<Self>, cx: &mut App) {
+        let previous = std::mem::replace(displayed, next);
+        let (clear_source, collect) = match (&previous, &*displayed) {
+            (None, None) => return,
+            (Some(old), Some(new)) if Arc::ptr_eq(&old.source, &new.source) => {
+                (false, old.edge.max(new.edge) > PREVIEW_EDGE)
+            }
+            _ => (true, true),
+        };
+        cx.defer(move |cx| {
+            if let Some(frame) = previous {
+                cx.drop_image(frame.image, None);
+                if clear_source {
+                    cx.drop_image(frame.source.thumbnail.clone(), None);
+                }
+            }
+            if collect {
+                ImageCache::schedule_collect(cx);
+            }
+        });
     }
 }
 
@@ -173,50 +236,71 @@ fn wallpaper_schemes(thumbnail: &RenderImage) -> Option<Schemes> {
     Some(ThemeBuilder::with_source(seed).build().schemes)
 }
 
+struct WallpaperFile {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl WallpaperFile {
+    fn open(path: &Path) -> Result<Self, &'static str> {
+        let metadata = path.metadata().map_err(|_| UNAVAILABLE)?;
+        if !metadata.is_file() {
+            return Err(UNAVAILABLE);
+        }
+        let len = metadata.len();
+        if len > MAX_FILE {
+            return Err("请选择不超过 48 MB 的图片");
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            len,
+            modified: metadata.modified().ok(),
+        })
+    }
+
+    fn decode(&self, target: WallpaperTarget) -> Result<raster::Decoded, &'static str> {
+        let file = File::open(&self.path).map_err(|_| UNAVAILABLE)?;
+        let metadata = file.metadata().map_err(|_| UNAVAILABLE)?;
+        if metadata.len() != self.len || metadata.modified().ok() != self.modified {
+            return Err(CHANGED);
+        }
+        let mut bytes = Vec::with_capacity(self.len as usize + 1);
+        file.take(self.len + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| UNAVAILABLE)?;
+        if bytes.len() as u64 != self.len {
+            return Err(CHANGED);
+        }
+        raster::decode(&bytes, |dimensions| {
+            let edge = px(target.decode_edge(source_size(dimensions)) as f32);
+            (cover_size(edge, edge, 1.), raster::Fit::Inside)
+        })
+        .ok_or(INVALID)
+    }
+}
+
 pub struct WallpaperImage {
-    pub original: Arc<RenderImage>,
+    file: WallpaperFile,
+    size: Size<u32>,
     reduced: RgbaImage,
-    tones: Tones,
     pub thumbnail: Arc<RenderImage>,
     has_alpha: bool,
     schemes: OnceLock<Option<Schemes>>,
 }
 
 impl WallpaperImage {
-    fn load(path: &Path) -> Result<Arc<Self>, &'static str> {
-        let unavailable = "无法读取图片，请重新选择";
-        if !path.is_file() {
-            return Err(unavailable);
-        }
-        let file = File::open(path).map_err(|_| unavailable)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_FILE + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| unavailable)?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err("请选择不超过 48 MB 的图片");
-        }
-        let invalid = "无法解码图片，请选择 JPG、PNG、WebP 或 GIF";
-        let decoded = raster::decode(&bytes, |(w, h)| {
-            let ratio = (MAX_AREA / (w as f32 * h as f32)).sqrt().min(1.);
-            let edge = |n: u32| px((n as f32 * ratio).min(MAX_EDGE));
-            (cover_size(edge(w), edge(h), 1.), raster::Fit::Inside)
-        })
-        .ok_or(invalid)?;
-        Self::from_image(decoded.image, decoded.has_alpha).ok_or(invalid)
-    }
-
-    fn from_image(original: Arc<RenderImage>, has_alpha: bool) -> Option<Arc<Self>> {
-        let reduced = reduced_copy(&original, PREVIEW_EDGE, FilterType::Box, has_alpha)?;
-        let tones = Tones::sample(&reduced);
+    fn new(file: WallpaperFile, decoded: &raster::Decoded) -> Option<Arc<Self>> {
+        let has_alpha = decoded.has_alpha;
+        let reduced = reduced_copy(&decoded.image, PREVIEW_EDGE, FilterType::Box, has_alpha)?;
         let (w, h) = reduced.dimensions();
         let size = scaled_size(w, h, THUMBNAIL_EDGE);
         let thumbnail = raster::resize_bgra(&reduced, (w, h), size, FilterType::Box, has_alpha)?;
         Some(Arc::new(Self {
-            original,
+            file,
+            size: source_size(decoded.dimensions),
             thumbnail: raster::render_bgra(thumbnail),
             reduced,
-            tones,
             has_alpha,
             schemes: OnceLock::new(),
         }))
@@ -230,40 +314,40 @@ impl WallpaperImage {
         self.schemes.get().is_some()
     }
 
-    fn size(&self) -> Size<u32> {
-        self.original.size(0).map(u32::from)
-    }
-
-    pub fn sharp(self: &Arc<Self>) -> WallpaperFrame {
-        let size = self.size();
-        WallpaperFrame {
-            image: self.original.clone(),
-            source: self.clone(),
-            edge: size.width.max(size.height),
-            blur: 0,
-            tones: self.tones,
+    fn frame(
+        self: &Arc<Self>,
+        target: WallpaperTarget,
+        original: impl FnOnce() -> Result<Arc<RenderImage>, &'static str>,
+    ) -> PreparedWallpaper {
+        let edge = target.edge(self.size);
+        if target.blur == 0 {
+            let image = if edge <= PREVIEW_EDGE {
+                raster::render_bgra(self.reduced.clone())
+            } else {
+                original()?
+            };
+            return Ok(WallpaperFrame {
+                image,
+                source: self.clone(),
+                edge,
+                blur: 0,
+                tones: Tones::sample(&self.reduced),
+            });
         }
-    }
-
-    pub fn render(self: &Arc<Self>, target: WallpaperTarget) -> WallpaperFrame {
-        if target.is_sharp() {
-            return self.sharp();
-        }
-        let edge = target.edge(self.size());
         let sigma = f32::from(target.blur) * edge as f32 / BLUR_REFERENCE;
         let pixels = if edge > PREVIEW_EDGE {
-            reduced_copy(&self.original, edge, gaussian_filter(sigma), self.has_alpha)
-                .unwrap_or_else(|| self.blur_preview(target.blur))
+            let image = original()?;
+            reduced_copy(&image, edge, gaussian_filter(sigma), self.has_alpha).ok_or(INVALID)?
         } else {
             self.blur_preview(target.blur)
         };
-        WallpaperFrame {
+        Ok(WallpaperFrame {
             source: self.clone(),
             edge,
             blur: target.blur,
             tones: Tones::sample(&pixels),
             image: raster::render_bgra(pixels),
-        }
+        })
     }
 
     fn blur_preview(&self, blur: u8) -> RgbaImage {
@@ -353,7 +437,7 @@ pub fn layer(
     let mask = tint.opacity(adjustments.opacity(playback));
     let backdrop = frame.tones.background(palette.is_dark()).blend(mask);
     let palette = palette.with_wallpaper(adjustments, backdrop);
-    let bounds = cover_bounds(frame.source.size(), viewport);
+    let bounds = cover_bounds(frame.source.size, viewport);
     let layer = div()
         .absolute()
         .inset_0()
@@ -376,21 +460,25 @@ mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat, Rgba};
 
-    #[test]
-    fn startup_frame_is_ready_for_the_first_draw_and_reuses_its_source() {
+    fn wallpaper(pixels: RgbaImage) -> tempfile::NamedTempFile {
         let file = tempfile::NamedTempFile::new().unwrap();
-        let pixels = RgbaImage::from_pixel(900, 500, Rgba([190, 66, 132, 255]));
         DynamicImage::from(pixels)
             .write_to(&mut file.as_file(), ImageFormat::Png)
             .unwrap();
+        file
+    }
 
+    #[test]
+    fn startup_frame_is_ready_for_the_first_draw_and_reuses_its_source() {
+        let file = wallpaper(RgbaImage::from_pixel(900, 500, Rgba([190, 66, 132, 255])));
         for (blur, follow_colors) in [(0, false), (1, true), (24, true)] {
             let adjustments = WallpaperAdjustments { blur, follow_colors, ..Default::default() };
             let frame = WallpaperFrame::startup(file.path(), adjustments).unwrap();
             assert_eq!(frame.source.colors_ready(), follow_colors);
-            assert_eq!(Arc::ptr_eq(&frame.image, &frame.source.original), blur == 0);
+            assert_eq!(frame.source.size, size(900, 500));
             for viewport in [size(px(560.), px(320.)), size(px(3840.), px(2160.))] {
-                assert!(frame.matches(WallpaperTarget { viewport: Some(viewport), blur }));
+                let target = WallpaperTarget { viewport: Some(viewport), blur };
+                assert!(frame.edge >= target.edge(frame.source.size));
                 for base in [Palette::LIGHT, Palette::DARK] {
                     let (palette, _) = layer(&frame, adjustments, base, false, viewport);
                     assert!(palette.has_wallpaper());
@@ -423,13 +511,16 @@ mod tests {
 
     #[test]
     fn wallpaper_colors_survive_blur_resize_and_mode_changes_without_replacing_presets() {
-        let reduced = RgbaImage::from_pixel(100, 50, Rgba([85, 170, 20, 255]));
-        let photo = WallpaperImage::from_image(raster::render_bgra(reduced), true).unwrap();
+        let file = wallpaper(RgbaImage::from_pixel(100, 50, Rgba([20, 170, 85, 255])));
+        let original = WallpaperFrame::startup(file.path(), WallpaperAdjustments::default()).unwrap();
+        let photo = &original.source;
         for base in [Palette::LIGHT, Palette::DARK] {
             for blur in [0, 24, 60] {
                 let viewport = size(px(500. + f32::from(blur) * 10.), px(600.));
-                let frame = photo.render(WallpaperTarget { viewport: Some(viewport), blur });
-                assert!(Arc::ptr_eq(&frame.source, &photo));
+                let frame = original
+                    .render(WallpaperTarget { viewport: Some(viewport), blur })
+                    .unwrap();
+                assert!(Arc::ptr_eq(&frame.source, photo));
                 for follow_colors in [false, true, false] {
                     let prefs = WallpaperAdjustments { follow_colors, blur, ..Default::default() };
                     if follow_colors {
@@ -467,23 +558,19 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_retains_the_original_and_blurs_a_bounded_copy() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let image = RgbaImage::from_fn(800, 400, |x, _| {
+    fn blurred_wallpaper_releases_sharp_pixels_and_recovers_detail_on_demand() {
+        let file = wallpaper(RgbaImage::from_fn(800, 400, |x, _| {
             let shade = if x < 400 { 0 } else { 255 };
             Rgba([shade, shade, shade, 255])
-        });
-        DynamicImage::from(image)
-            .write_to(&mut file.as_file(), ImageFormat::Png)
-            .unwrap();
-        let photo = WallpaperImage::load(file.path()).unwrap();
-        assert!(!photo.colors_ready());
-        assert_eq!(photo.thumbnail.size(0).map(u32::from), size(112, 56));
+        }));
         let viewport = size(px(800.), px(400.));
         let target = |blur| WallpaperTarget { viewport: Some(viewport), blur };
-        assert!(Arc::ptr_eq(&photo.original, &photo.render(target(0)).image));
-        assert_eq!(photo.original.as_bytes(0).unwrap().len(), 800 * 400 * 4);
-        let light_blur = photo.render(target(1));
+        let sharp = WallpaperFrame::load(file.path(), target(0), false).unwrap();
+        let original = Arc::downgrade(&sharp.image);
+        assert_eq!(sharp.image.as_bytes(0).unwrap().len(), 800 * 400 * 4);
+        let light_blur = sharp.render(target(1)).unwrap();
+        drop(sharp);
+        assert!(original.upgrade().is_none());
         assert!(light_blur.matches(target(1)));
         assert!(!light_blur.matches(target(0)));
         assert!(
@@ -495,7 +582,9 @@ mod tests {
         assert!((1..255).contains(&pixels[width / 2 * 4]));
         assert_eq!(pixels[0], 0);
         assert_eq!(pixels[(width - 1) * 4], 255);
-        let blurred = photo.render(target(60));
+        let blurred = light_blur.render(target(60)).unwrap();
+        let photo = &blurred.source;
+        assert_eq!(photo.thumbnail.size(0).map(u32::from), size(112, 56));
         let bytes = blurred.image.as_bytes(0).unwrap();
         let light = |mask| {
             layer(
@@ -521,7 +610,9 @@ mod tests {
         assert!(dark(0).muted > dark(90).muted);
         assert_eq!(bytes.len(), 384 * 192 * 4);
         assert!((1..255).contains(&bytes[192 * 4]));
-        assert_eq!(photo.original.as_bytes(0).unwrap()[400 * 4], 255);
+        let restored = blurred.render(target(0)).unwrap();
+        assert_eq!(restored.image.as_bytes(0).unwrap()[400 * 4], 255);
+        assert!(Arc::ptr_eq(photo, &restored.source));
         assert!(!photo.colors_ready());
         photo.prepare_colors();
         assert!(photo.colors_ready());
@@ -529,6 +620,37 @@ mod tests {
         let prefs = WallpaperAdjustments { follow_colors: true, ..Default::default() };
         let fallback = layer(&blurred, prefs, Palette::DARK, false, viewport).0;
         assert!(fallback == dark(prefs.mask));
+    }
+
+    #[test]
+    fn preview_blurs_do_not_need_the_file_and_missing_detail_does_not_replace_the_frame() {
+        let file = wallpaper(RgbaImage::from_pixel(1200, 600, Rgba([190, 66, 132, 255])));
+        let target = |blur| WallpaperTarget { viewport: None, blur };
+        let decoded = WallpaperFile::open(file.path()).unwrap().decode(target(24)).unwrap();
+        assert_eq!(decoded.image.size(0).map(u32::from), size(384, 192));
+        let frame = WallpaperFrame::load(file.path(), target(24), false).unwrap();
+        drop(file);
+        let blurred = frame.render(target(60)).unwrap();
+        assert!(blurred.render(target(0)).is_err());
+        assert!(blurred.matches(target(60)));
+    }
+
+    #[test]
+    fn sharp_wallpaper_resizes_in_steps_and_keeps_the_same_preview() {
+        let file = wallpaper(RgbaImage::from_pixel(1200, 600, Rgba([190, 66, 132, 255])));
+        let target = |width| WallpaperTarget { viewport: Some(size(px(width), px(320.))), blur: 0 };
+        let small = WallpaperFrame::load(file.path(), target(650.), false).unwrap();
+        assert_eq!(small.image.size(0).map(u32::from), size(768, 384));
+        assert!(small.matches(target(700.)));
+        assert!(!small.matches(target(1150.)));
+        let large = small.render(target(1150.)).unwrap();
+        assert_eq!(large.image.size(0).map(u32::from), size(1200, 600));
+        assert!(!large.matches(target(650.)));
+        let shrunk = large.render(target(650.)).unwrap();
+        assert_eq!(shrunk.image.size(0), small.image.size(0));
+        assert!(Arc::ptr_eq(&shrunk.source, &small.source));
+        std::fs::write(file.path(), b"replaced").unwrap();
+        assert_eq!(shrunk.render(target(1150.)).err(), Some(CHANGED));
     }
 
     #[test]
@@ -549,7 +671,11 @@ mod tests {
     fn blur_resolution_accounts_for_the_covered_area_and_display_scale() {
         let source = size(3840, 2160);
         let at = |w, h, blur| WallpaperTarget { viewport: Some(size(px(w), px(h))), blur }.edge(source);
-        assert_eq!(at(1200., 675., 0), 3840);
+        assert_eq!(at(1200., 675., 0), 1280);
+        assert_eq!(at(1210., 675., 0), 1280);
+        assert_eq!(at(2400., 1350., 0), 2560);
+        assert_eq!(at(900., 1400., 0), 2560);
+        assert_eq!(at(4000., 2500., 0), 3840);
         assert_eq!(at(1200., 675., 1), 1280);
         assert_eq!(at(1210., 675., 1), 1280);
         assert_eq!(at(2400., 1350., 1), 2560);
@@ -569,12 +695,12 @@ mod tests {
 
     #[test]
     fn light_blur_preserves_details_in_small_sources() {
-        let reduced = RgbaImage::from_fn(200, 100, |x, _| {
+        let file = wallpaper(RgbaImage::from_fn(200, 100, |x, _| {
             let value = if x < 100 { 0 } else { 255 };
             Rgba([value, value, value, 255])
-        });
-        let photo = WallpaperImage::from_image(raster::render_bgra(reduced), true).unwrap();
-        let edge = |blur| photo.blur_preview(blur).get_pixel(99, 40)[0];
+        }));
+        let frame = WallpaperFrame::startup(file.path(), WallpaperAdjustments::default()).unwrap();
+        let edge = |blur| frame.source.blur_preview(blur).get_pixel(99, 40)[0];
         assert!(edge(1) > 0 && edge(1) < edge(4));
         assert!(edge(4) < edge(24));
     }
@@ -583,8 +709,8 @@ mod tests {
     fn missing_and_invalid_images_are_rejected() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("test.jpg");
-        assert!(WallpaperImage::load(&path).is_err());
+        assert!(WallpaperFrame::startup(&path, WallpaperAdjustments::default()).is_err());
         std::fs::write(&path, b"invalid").unwrap();
-        assert!(WallpaperImage::load(&path).is_err());
+        assert!(WallpaperFrame::startup(&path, WallpaperAdjustments::default()).is_err());
     }
 }

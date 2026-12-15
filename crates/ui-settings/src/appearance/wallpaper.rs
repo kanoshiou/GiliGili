@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
 use gpui_kit::{
     App, Context, Div, Entity, ObjectFit, Subscription, Task, Window,
@@ -34,8 +34,9 @@ pub(crate) struct WallpaperEditor {
     displayed: Option<WallpaperFrame>,
     expanded: bool,
     error: Option<String>,
+    render_error: Option<&'static str>,
     loading: Option<Task<()>>,
-    blurring: Option<Task<()>>,
+    rendering: Option<Task<()>>,
     blur: Entity<SliderState>,
     mask: Entity<SliderState>,
     opacity: Entity<SliderState>,
@@ -93,8 +94,9 @@ impl WallpaperEditor {
             displayed: None,
             expanded: false,
             error: None,
+            render_error: None,
             loading: None,
-            blurring: None,
+            rendering: None,
             blur,
             mask,
             opacity,
@@ -167,36 +169,21 @@ impl WallpaperEditor {
     }
 
     fn display(&mut self, frame: WallpaperFrame, window: &mut Window, cx: &mut Context<SettingsView>) {
-        self.clear_images(cx);
+        self.rendering = None;
+        self.extracting = None;
         self.bounds = Some(cx.observe_window_bounds(window, |view, window, cx| {
             view.wallpaper.update_frame(window, cx);
         }));
-        self.displayed = Some(frame);
+        WallpaperFrame::replace(&mut self.displayed, Some(frame), cx);
         self.prepare_colors(window, cx);
         self.update_frame(window, cx);
     }
 
-    fn replace_display(&mut self, next: Option<WallpaperFrame>, cx: &mut App) {
-        let clearing = next.is_none();
-        let Some(frame) = std::mem::replace(&mut self.displayed, next) else {
-            return;
-        };
-        cx.defer(move |cx| {
-            if !Arc::ptr_eq(&frame.image, &frame.source.original) {
-                cx.drop_image(frame.image, None);
-            }
-            if clearing {
-                cx.drop_image(frame.source.original.clone(), None);
-                cx.drop_image(frame.source.thumbnail.clone(), None);
-            }
-        });
-    }
-
     pub(crate) fn clear_images(&mut self, cx: &mut App) {
         self.bounds = None;
-        self.blurring = None;
+        self.rendering = None;
         self.extracting = None;
-        self.replace_display(None, cx);
+        WallpaperFrame::replace(&mut self.displayed, None, cx);
     }
 
     fn prepare_colors(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
@@ -229,31 +216,31 @@ impl WallpaperEditor {
     fn update_frame(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         let Some(frame) = &self.displayed else { return };
         let target = self.target(window, cx);
-        if frame.matches(target) {
+        self.render_error = None;
+        if frame.matches(target) || self.rendering.is_some() {
             return;
         }
-        if target.is_sharp() {
-            self.replace_display(Some(frame.source.sharp()), cx);
-            return;
-        }
-        if self.blurring.is_some() {
-            return;
-        }
-        let source = frame.source.clone();
-        self.blurring = Some(cx.spawn_in(window, async move |view, cx| {
-            let frame = cx
+        let frame = frame.clone();
+        self.rendering = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
                 .background_executor()
-                .spawn(async move { source.render(target) })
+                .spawn(async move { frame.render(target) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 let editor = &mut view.wallpaper;
-                editor.blurring = None;
-                if frame.matches(editor.target(window, cx)) {
-                    editor.replace_display(Some(frame), cx);
-                    window.refresh();
-                    cx.notify();
-                } else {
-                    editor.update_frame(window, cx);
+                editor.rendering = None;
+                let current = editor.target(window, cx);
+                match result {
+                    Ok(frame) if frame.matches(current) => {
+                        WallpaperFrame::replace(&mut editor.displayed, Some(frame), cx);
+                        window.refresh();
+                        cx.notify();
+                    }
+                    Err(message) if current == target => {
+                        editor.render_error = Some(message);
+                        cx.notify();
+                    }
+                    _ => editor.update_frame(window, cx),
                 }
             });
         }));
@@ -263,8 +250,8 @@ impl WallpaperEditor {
         let configured = self.saved.path.is_some();
         let status = if self.loading.is_some() {
             Some("正在加载…")
-        } else if let Some(error) = &self.error {
-            Some(error.as_str())
+        } else if let Some(error) = self.error.as_deref().or(self.render_error) {
+            Some(error)
         } else if !configured {
             Some("未设置")
         } else {
@@ -275,7 +262,9 @@ impl WallpaperEditor {
             .max_w_full()
             .children(status.map(|message| {
                 hint(message.to_owned(), cx)
-                    .when(self.error.is_some(), |el| el.text_color(rgb(palette.danger.ink)))
+                    .when(self.error.is_some() || self.render_error.is_some(), |el| {
+                        el.text_color(rgb(palette.danger.ink))
+                    })
             }))
             .children(self.displayed.as_ref().map(|frame| {
                 img(frame.source.thumbnail.clone())
