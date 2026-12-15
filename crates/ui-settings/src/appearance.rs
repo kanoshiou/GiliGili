@@ -1,13 +1,15 @@
 mod colors;
 mod wallpaper;
 
+pub(crate) use colors::ThemeEditor;
 pub(crate) use wallpaper::WallpaperEditor;
 
-pub(crate) use colors::ThemeEditor;
-
 use gpui_kit::{
-    AnyElement, App, Context, Div, IntoElement, Rems, SharedString, Stateful, Window,
-    component::{ThemeMode, searchable_list::SearchableListItem},
+    Context, Div, IntoElement, Stateful, Window,
+    component::{
+        Sizable, ThemeMode,
+        button::{Button, ButtonVariants},
+    },
     div,
     prelude::*,
     rems, rgb,
@@ -15,62 +17,69 @@ use gpui_kit::{
 
 use crate::{
     Card, InterfaceFonts, SettingsView,
-    controls::{disclosure_button, segmented, segmented_control},
+    controls::{disclosure_button, segmented, segmented_control, toggle_chip},
     preferences::{AppearanceMode, CardDensity, DarkTheme, LightTheme, ThemeColors, ThemePreset},
     ui::Palette,
 };
 
-use ui_kit::ui::settings::{SettingRow, SettingsChoice, action_flow};
+use ui_kit::ui::settings::{
+    CONTROL_HEIGHT, CONTROL_RADIUS, SECTION_PADDING, SettingRow, action_flow, hint, row_inset,
+};
 
 const MODE_LABEL: &str = "外观模式";
-const LIGHT_LABEL: &str = "浅色主题";
-const DARK_LABEL: &str = "深色主题";
-const THEME_LABEL: &str = "主题配色";
+const SOURCE_LABEL: &str = "配色来源";
 const DENSITY_LABEL: &str = "卡片密度";
 const WIDTH_LABEL: &str = "卡片最小宽度";
+const MODES: [(ThemeMode, &str); 2] = [(ThemeMode::Light, "浅色"), (ThemeMode::Dark, "深色")];
 
-fn theme_width(mode: AppearanceMode) -> Rems {
-    if mode == AppearanceMode::System {
-        crate::controls::SELECT_WIDTH
-    } else {
-        rems(186. / 14.)
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Preset,
+    Generated,
+    Wallpaper,
+}
+
+impl Source {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Preset, "预设"),
+        (Self::Generated, "主色生成"),
+        (Self::Wallpaper, "跟随壁纸"),
+    ];
 }
 
 pub(super) fn matches_display(title: &str, query: &str) -> bool {
     let matches = |label: &str| label.to_lowercase().contains(query);
-    let palette = [
-        THEME_LABEL,
-        "自定义配色",
-        "自定义主题配色",
-        "强调色",
-        "主题色",
-        "页面背景",
-        "侧栏与标题栏",
-        "恢复预设",
-    ]
-    .into_iter()
-    .any(matches);
-    let light = || {
-        palette
-            || [LIGHT_LABEL]
-                .into_iter()
-                .chain(LightTheme::ALL.map(LightTheme::label))
-                .any(matches)
-    };
-    let dark = || {
-        palette
-            || [DARK_LABEL]
-                .into_iter()
-                .chain(DarkTheme::ALL.map(DarkTheme::label))
-                .any(matches)
-    };
     match title {
-        MODE_LABEL => light() || dark() || AppearanceMode::ALL.iter().any(|(_, label)| matches(label)),
-        THEME_LABEL => light() || dark(),
-        wallpaper::LABEL => [
-            wallpaper::FOLLOW,
+        MODE_LABEL | SOURCE_LABEL => [
+            "显示与主题",
+            "浅色主题",
+            "深色主题",
+            "主题配色",
+            "配色来源",
+            "自定义配色",
+            "自定义主题配色",
+            "微调配色",
+            "强调色",
+            "主题色",
+            "随机生成主题",
+            "随机换色",
+            "预览",
+            "页面背景",
+            "侧栏与标题栏",
+            "恢复预设",
+            "重置微调",
+            "更改主色",
+            "预设主题",
+            "跟随壁纸配色",
             "自动取色",
+        ]
+        .into_iter()
+        .chain(Source::ALL.map(|(_, label)| label))
+        .chain(AppearanceMode::ALL.map(|(_, label)| label))
+        .chain(LightTheme::ALL.map(LightTheme::label))
+        .chain(DarkTheme::ALL.map(DarkTheme::label))
+        .any(matches),
+        wallpaper::LABEL => [
             wallpaper::BLUR,
             wallpaper::MASK,
             wallpaper::OPACITY,
@@ -79,6 +88,7 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
             "卡片透明度",
             "壁纸",
             "选择图片",
+            "壁纸效果",
         ]
         .into_iter()
         .any(matches),
@@ -89,62 +99,46 @@ pub(super) fn matches_display(title: &str, query: &str) -> bool {
             .into_iter()
             .any(matches),
         "界面字体" => matches("导入字体"),
-        LIGHT_LABEL => light(),
-        DARK_LABEL => dark(),
         _ => false,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ThemeOption<T> {
-    preset: T,
-    label: &'static str,
-    palette: Palette,
+fn inset(palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .mx(rems(SECTION_PADDING / 14.))
+        .mb_3()
+        .rounded(CONTROL_RADIUS)
+        .bg(if palette.has_wallpaper() {
+            palette.surface_fill()
+        } else {
+            rgb(palette.ink).opacity(0.035)
+        })
 }
 
-impl<T> ThemeOption<T> {
-    fn content(&self) -> Div {
-        let swatch = div()
-            .flex()
-            .w(rems(28. / 14.))
-            .h(rems(1.))
-            .flex_none()
-            .rounded_sm()
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.background))
-            .child(div().w(rems(7. / 14.)).h_full().bg(rgb(self.palette.primary_fill())))
-            .child(div().w(rems(9. / 14.)).h_full().bg(rgb(self.palette.chrome)));
-        div()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .min_w_0()
-            .text_size(rems(12. / 14.))
-            .child(swatch)
-            .child(div().min_w_0().truncate().child(self.label))
-    }
-}
-
-impl<T: Clone + Eq + 'static> SearchableListItem for ThemeOption<T> {
-    type Value = T;
-
-    fn title(&self) -> SharedString {
-        self.label.into()
-    }
-
-    fn value(&self) -> &T {
-        &self.preset
-    }
-
-    fn display_title(&self) -> Option<AnyElement> {
-        Some(self.content().into_any_element())
-    }
-
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.content()
-    }
+fn swatch(palette: Palette, label: impl IntoElement) -> Div {
+    let colors = div()
+        .flex()
+        .w(rems(2.))
+        .h(rems(1.))
+        .flex_none()
+        .rounded_sm()
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.background))
+        .child(div().w(rems(7. / 14.)).h_full().bg(rgb(palette.primary_fill())))
+        .child(div().w(rems(9. / 14.)).h_full().bg(rgb(palette.chrome)));
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .min_w_0()
+        .text_size(rems(12. / 14.))
+        .child(colors)
+        .child(label)
 }
 
 impl SettingsView {
@@ -154,76 +148,32 @@ impl SettingsView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Vec<(Card, Stateful<Div>)> {
-        let card = Card::Display;
         let mut rows = Vec::new();
-        let mut push = |title: &'static str, row: Div| rows.push((card, row.id(title)));
-        let mode = self.settings.theme.mode();
-        if matches(card, MODE_LABEL) {
+        if matches(Card::Theme, MODE_LABEL) {
             let control = segmented(
                 "appearance-mode",
                 AppearanceMode::ALL,
-                mode,
+                self.settings.theme.mode(),
                 |view, mode, window, cx| {
+                    view.theme_editor = None;
                     view.edit_settings(window, cx, |settings| settings.theme.set_mode(mode));
                 },
                 cx,
             );
-            push(MODE_LABEL, SettingRow::new(MODE_LABEL, control).render(cx));
+            rows.push((Card::Theme, SettingRow::new(MODE_LABEL, control).render(cx).id(MODE_LABEL)));
         }
-        let theme = match mode {
-            AppearanceMode::Light => LIGHT_LABEL,
-            AppearanceMode::Dark => DARK_LABEL,
-            AppearanceMode::System => THEME_LABEL,
-        };
-        if matches(card, theme) && self.wallpaper.following() {
-            let label = if self.wallpaper.colors_ready() && !palette.follows_wallpaper() {
-                "未提取到合适颜色，沿用主题配色"
-            } else {
-                "跟随壁纸"
-            };
-            let summary = ThemeOption { preset: (), label, palette }.content();
-            push(theme, SettingRow::new(theme, summary).render(cx));
-        } else if matches(card, theme) {
-            let prefs = &self.settings.theme;
-            let changed = (mode != AppearanceMode::Dark
-                && prefs.colors(ThemePreset::Light(prefs.light())) != ThemeColors::default())
-                || (mode != AppearanceMode::Light
-                    && prefs.colors(ThemePreset::Dark(prefs.dark())) != ThemeColors::default());
-            let customize = disclosure_button("custom-theme", "自定义", self.theme_editor.is_some())
-                .accessibility_label("自定义主题配色")
-                .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
-                .on_click(cx.listener(|view, _, window, cx| {
-                    if view.theme_editor.take().is_none() {
-                        view.edit_theme(
-                            view.settings.theme.effective_mode(window.appearance()),
-                            window,
-                            cx,
-                        );
-                    } else {
-                        window.refresh();
-                        cx.notify();
-                    }
-                }));
-            let controls = action_flow()
-                .max_w_full()
-                .justify_end()
-                .when(mode != AppearanceMode::Dark, |row| row.child(self.light_theme_control(cx)))
-                .when(mode != AppearanceMode::Light, |row| row.child(self.dark_theme_control(cx)))
-                .child(customize);
-            push(theme, SettingRow::new(theme, controls).render(cx));
-            if let Some(editor) = &self.theme_editor {
-                push("theme-editor", editor.render(prefs, palette, cx));
+        if matches(Card::Theme, SOURCE_LABEL) {
+            rows.push((Card::Theme, self.source_row(palette, cx).id(SOURCE_LABEL)));
+        }
+        if matches(Card::Wallpaper, wallpaper::LABEL) {
+            let mut row = div().child(self.wallpaper.controls(palette, cx));
+            if let Some(effects) = self.wallpaper.adjustment_rows(palette, cx) {
+                row = row.child(inset(palette).children(effects));
             }
+            rows.push((Card::Wallpaper, row.id(wallpaper::LABEL)));
         }
-        if matches(card, wallpaper::LABEL) {
-            push(wallpaper::LABEL, self.wallpaper.controls(palette, cx));
-            if let Some([follow, blur, mask, opacity]) = self.wallpaper.adjustment_rows(palette, cx) {
-                push(wallpaper::FOLLOW, follow);
-                push(wallpaper::BLUR, blur);
-                push(wallpaper::MASK, mask);
-                push(wallpaper::OPACITY, opacity);
-            }
-        }
+        let card = Card::Layout;
+        let mut push = |title: &'static str, row: Div| rows.push((card, row.id(title)));
         let font = "界面字体";
         if matches(card, font) {
             let note = cx.global::<InterfaceFonts>().restart_needed().then_some("需重启生效");
@@ -271,7 +221,12 @@ impl SettingsView {
                     div().flex().items_center().gap_2().text_sm().child(name).child(stepper)
                 }),
             );
-            push(WIDTH_LABEL, SettingRow::new(WIDTH_LABEL, controls).render(cx));
+            push(
+                WIDTH_LABEL,
+                inset(palette)
+                    .mt_2()
+                    .child(SettingRow::new(WIDTH_LABEL, controls).render(cx)),
+            );
         }
         rows
     }
@@ -307,47 +262,150 @@ impl SettingsView {
         action_flow().max_w_full().justify_end().child(presets).child(custom)
     }
 
-    fn light_theme_control(&self, cx: &Context<Self>) -> impl IntoElement {
-        let selected = self.settings.theme.light();
-        SettingsChoice::new(
-            "light-theme",
-            LIGHT_LABEL,
-            LightTheme::ALL.map(|preset| ThemeOption {
-                preset,
-                label: preset.label(),
-                palette: Palette::for_preset(&self.settings.theme, ThemePreset::Light(preset)),
-            }),
-            (selected, selected.label()),
-            |view: &mut SettingsView, preset, window, cx| {
-                view.edit_settings(window, cx, |settings| settings.theme.set_light(preset));
-                if view.theme_editor.is_some() && view.settings_error.is_none() {
-                    view.edit_theme(ThemeMode::Light, window, cx);
+    fn source_row(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        let prefs = &self.settings.theme;
+        let mode = match &self.theme_editor {
+            Some(ThemeEditor::Generate { return_mode, .. }) => *return_mode,
+            _ => palette.mode(),
+        };
+        let generator = self.theme_editor.as_ref().and_then(|e| e.generator(prefs, palette, cx));
+        let source = if generator.is_some() {
+            Source::Generated
+        } else if self.wallpaper.following() {
+            Source::Wallpaper
+        } else if prefs.preset(mode) == ThemePreset::generated(mode) && prefs.seed().is_some() {
+            Source::Generated
+        } else {
+            Source::Preset
+        };
+        let controls = action_flow()
+            .max_w_full()
+            .justify_end()
+            .when(prefs.mode() == AppearanceMode::System && generator.is_none(), |row| {
+                row.child(action_flow().child(hint("编辑", cx)).child(segmented(
+                    "edit-theme-mode",
+                    MODES,
+                    mode,
+                    |view, mode, window, cx| {
+                        if matches!(view.theme_editor, Some(ThemeEditor::Custom(_))) {
+                            view.edit_theme(mode, window, cx);
+                        } else {
+                            view.preview_mode(mode, window, cx);
+                        }
+                    },
+                    cx,
+                )))
+            })
+            .child(segmented(
+                "theme-source",
+                Source::ALL,
+                source,
+                move |view, source, window, cx| view.select_source(source, mode, window, cx),
+                cx,
+            ));
+        let row = div().child(SettingRow::new(SOURCE_LABEL, controls).render(cx));
+        if let Some(generator) = generator {
+            return row.child(inset(palette).child(generator));
+        }
+
+        let options = action_flow().min_w_0().max_w_full().gap_1();
+        let options =
+            match source {
+                Source::Preset => {
+                    let chip = |preset: ThemePreset, label: &'static str| {
+                        let selected = prefs.preset(mode) == preset;
+                        toggle_chip(label, "", label, selected, palette)
+                            .child(swatch(Palette::for_preset(prefs, preset), label))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                if !selected {
+                                    view.edit_settings(window, cx, |s| s.theme.set_preset(preset));
+                                }
+                            }))
+                    };
+                    match mode {
+                        ThemeMode::Light => options
+                            .children(LightTheme::ALL.map(|t| chip(ThemePreset::Light(t), t.label()))),
+                        ThemeMode::Dark => options
+                            .children(DarkTheme::ALL.map(|t| chip(ThemePreset::Dark(t), t.label()))),
+                    }
                 }
-            },
-            cx,
-        )
-        .dropdown(theme_width(self.settings.theme.mode()))
+                Source::Generated => options.when_some(prefs.seed(), |options, [r, g, b]| {
+                    options
+                        .gap_2()
+                        .child(swatch(palette, format!("主色 #{r:02X}{g:02X}{b:02X}")))
+                        .child(
+                            Button::new("edit-seed")
+                                .small()
+                                .secondary()
+                                .outline()
+                                .h(CONTROL_HEIGHT)
+                                .label("更改主色…")
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.generate_theme(mode, Some([r, g, b]), window, cx);
+                                })),
+                        )
+                }),
+                Source::Wallpaper => options.child(self.wallpaper.color_summary(palette, cx)),
+            };
+        let editable = source != Source::Wallpaper || palette.follows_wallpaper();
+        let expanded = matches!(self.theme_editor, Some(ThemeEditor::Custom(_)));
+        let summary = row_inset()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(options)
+            .when(editable, |row| {
+                let changed = self.color_target(mode).colors(&self.settings) != ThemeColors::default();
+                row.child(
+                    disclosure_button("custom-theme", "微调配色", expanded)
+                        .ml_auto()
+                        .when(changed, |b| b.text_color(rgb(palette.panel_accent())))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if expanded {
+                                view.preview_mode(mode, window, cx);
+                            } else {
+                                view.edit_theme(mode, window, cx);
+                            }
+                        })),
+                )
+            });
+        let mut panel = inset(palette).child(summary);
+        if editable && let Some(ThemeEditor::Custom(editor)) = &self.theme_editor {
+            panel = panel.child(editor.render(palette, cx));
+        }
+        row.child(panel)
     }
 
-    fn dark_theme_control(&self, cx: &Context<Self>) -> impl IntoElement {
-        let selected = self.settings.theme.dark();
-        SettingsChoice::new(
-            "dark-theme",
-            DARK_LABEL,
-            DarkTheme::ALL.map(|preset| ThemeOption {
-                preset,
-                label: preset.label(),
-                palette: Palette::for_preset(&self.settings.theme, ThemePreset::Dark(preset)),
-            }),
-            (selected, selected.label()),
-            |view: &mut SettingsView, preset, window, cx| {
-                view.edit_settings(window, cx, |settings| settings.theme.set_dark(preset));
-                if view.theme_editor.is_some() && view.settings_error.is_none() {
-                    view.edit_theme(ThemeMode::Dark, window, cx);
-                }
-            },
-            cx,
-        )
-        .dropdown(theme_width(self.settings.theme.mode()))
+    fn select_source(
+        &mut self,
+        source: Source,
+        mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if source != Source::Wallpaper {
+            self.wallpaper.cancel_follow();
+        }
+        if source == Source::Generated && self.settings.theme.seed().is_none() {
+            self.generate_theme(mode, None, window, cx);
+            return;
+        }
+        if source == Source::Wallpaper && self.settings.wallpaper.path.is_none() {
+            self.choose_wallpaper(wallpaper::Load::Follow, window, cx);
+            return;
+        }
+        self.edit_settings(window, cx, |s| {
+            s.wallpaper.adjustments.follow_colors = source == Source::Wallpaper;
+            match source {
+                Source::Preset => s.theme.use_preset(mode),
+                Source::Generated => s.theme.set_preset(ThemePreset::generated(mode)),
+                Source::Wallpaper => {}
+            }
+        });
+        if self.settings_error.is_none() {
+            self.sync_wallpaper(window, cx);
+            self.preview_mode(mode, window, cx);
+        }
     }
 }

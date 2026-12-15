@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use gpui_kit::{
     App, Context, Div, Entity, ObjectFit, Subscription, Task, Window,
-    assets::IconName,
     base::slider::{SliderEvent, SliderState},
     component::{
         Disableable, Sizable,
@@ -16,17 +15,23 @@ use gpui_kit::{
 use ui_core::preferences::{Wallpaper, WallpaperAdjustments};
 use ui_kit::ui::{
     Palette,
-    settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, settings_switch},
+    settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint},
     wallpaper::{PreparedWallpaper, WallpaperFrame, WallpaperTarget},
 };
 
 use crate::{SettingsView, controls::disclosure_button, data};
 
 pub(super) const LABEL: &str = "背景图片";
-pub(super) const FOLLOW: &str = "跟随壁纸配色";
 pub(super) const BLUR: &str = "背景模糊";
 pub(super) const MASK: &str = "遮罩浓度";
 pub(super) const OPACITY: &str = "界面不透明度";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Load {
+    Restore,
+    Select,
+    Follow,
+}
 
 pub(crate) struct WallpaperEditor {
     saved: Wallpaper,
@@ -35,7 +40,7 @@ pub(crate) struct WallpaperEditor {
     expanded: bool,
     error: Option<String>,
     render_error: Option<&'static str>,
-    loading: Option<Task<()>>,
+    loading: Option<(Load, Task<()>)>,
     rendering: Option<Task<()>>,
     blur: Entity<SliderState>,
     mask: Entity<SliderState>,
@@ -108,15 +113,18 @@ impl WallpaperEditor {
             if let Ok(result) = job.try_recv() {
                 editor.apply(result, window, cx);
             } else {
-                editor.loading = Some(cx.spawn_in(window, async move |view, cx| {
-                    let result = job.recv().await.unwrap_or(Err("背景图片加载失败，请重新选择"));
-                    let _ = view.update_in(cx, |view, window, cx| {
-                        view.wallpaper.apply(result, window, cx);
-                    });
-                }));
+                editor.loading = Some((
+                    Load::Restore,
+                    cx.spawn_in(window, async move |view, cx| {
+                        let result = job.recv().await.unwrap_or(Err("背景图片加载失败，请重新选择"));
+                        let _ = view.update_in(cx, |view, window, cx| {
+                            view.wallpaper.apply(result, window, cx);
+                        });
+                    }),
+                ));
             }
         } else if let Some(path) = editor.saved.path.clone() {
-            editor.load(path, false, window, cx);
+            editor.load(path, Load::Restore, window, cx);
         }
         editor
     }
@@ -134,35 +142,43 @@ impl WallpaperEditor {
     fn load(
         &mut self,
         path: PathBuf,
-        selecting: bool,
+        reason: Load,
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) {
         let target = self.target(window, cx);
-        let follow_colors = self.saved.adjustments.follow_colors;
+        let follow_colors = reason == Load::Follow || self.saved.adjustments.follow_colors;
         self.error = None;
-        self.loading = Some(cx.spawn_in(window, async move |view, cx| {
-            let worker_path = path.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { WallpaperFrame::load(&worker_path, target, follow_colors) })
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                if selecting && result.is_ok() {
-                    if let Err(error) =
-                        view.try_edit_settings(window, cx, |s| s.wallpaper.path = Some(path))
-                    {
-                        view.wallpaper.loading = None;
-                        view.wallpaper.error = Some(error);
-                        cx.notify();
-                        return;
+        self.loading = Some((
+            reason,
+            cx.spawn_in(window, async move |view, cx| {
+                let worker_path = path.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { WallpaperFrame::load(&worker_path, target, follow_colors) })
+                    .await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if reason != Load::Restore && result.is_ok() {
+                        let follow = matches!(view.wallpaper.loading, Some((Load::Follow, _)));
+                        if let Err(error) = view.try_edit_settings(window, cx, |s| {
+                            s.wallpaper.path = Some(path);
+                            s.wallpaper.adjustments.follow_colors |= follow;
+                        }) {
+                            view.wallpaper.loading = None;
+                            view.wallpaper.error = Some(error);
+                            cx.notify();
+                            return;
+                        }
+                        if follow {
+                            view.theme_editor = None;
+                        }
+                        view.wallpaper.saved = view.settings.wallpaper.clone();
+                        view.wallpaper.expanded = true;
                     }
-                    view.wallpaper.saved = view.settings.wallpaper.clone();
-                    view.wallpaper.expanded = true;
-                }
-                view.wallpaper.apply(result, window, cx);
-            });
-        }));
+                    view.wallpaper.apply(result, window, cx);
+                });
+            }),
+        ));
         cx.notify();
     }
 
@@ -289,23 +305,26 @@ impl WallpaperEditor {
                     .h(CONTROL_HEIGHT)
                     .label(if configured { "更换" } else { "选择图片…" })
                     .disabled(self.loading.is_some())
-                    .on_click(cx.listener(|view, _, window, cx| view.choose_wallpaper(window, cx))),
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.choose_wallpaper(Load::Select, window, cx)
+                    })),
             )
             .when(configured, |row| {
                 row.child(
                     Button::new("remove-wallpaper")
                         .small()
-                        .ghost()
-                        .icon(IconName::X)
+                        .secondary()
+                        .outline()
+                        .h(CONTROL_HEIGHT)
+                        .label("移除")
                         .accessibility_label("移除背景图片")
-                        .tooltip("移除背景图片")
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.edit_settings(window, cx, |s| s.wallpaper.path = None);
                         })),
                 )
             })
             .when(self.displayed.is_some(), |row| {
-                row.child(disclosure_button("adjust-wallpaper", "调节", self.expanded).on_click(
+                row.child(disclosure_button("adjust-wallpaper", "效果", self.expanded).on_click(
                     cx.listener(|view, _, _, cx| {
                         view.wallpaper.expanded = !view.wallpaper.expanded;
                         cx.notify();
@@ -325,19 +344,49 @@ impl WallpaperEditor {
         }
     }
 
-    pub(super) fn colors_ready(&self) -> bool {
-        self.displayed.as_ref().is_some_and(|frame| frame.source.colors_ready())
+    pub(super) fn palette(&self, base: Palette) -> Option<Palette> {
+        self.displayed.as_ref()?.source.palette(base)
     }
 
     pub(super) fn following(&self) -> bool {
-        self.displayed.is_some() && self.saved.adjustments.follow_colors
+        (self.saved.path.is_some() && self.saved.adjustments.follow_colors)
+            || matches!(self.loading, Some((Load::Follow, _)))
+    }
+
+    pub(super) fn cancel_follow(&mut self) {
+        if let Some((reason @ Load::Follow, _)) = &mut self.loading {
+            *reason = Load::Select;
+        }
+    }
+
+    pub(super) fn color_summary(&self, palette: Palette, cx: &Context<SettingsView>) -> Div {
+        if palette.follows_wallpaper() {
+            return super::swatch(palette, "浅色和深色均跟随壁纸");
+        }
+        if self.displayed.is_none() && self.loading.is_none() {
+            return action_flow().child(hint("壁纸不可用，暂用原配色", cx)).child(
+                Button::new("replace-wallpaper")
+                    .small()
+                    .secondary()
+                    .outline()
+                    .label("选择图片…")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.choose_wallpaper(Load::Follow, window, cx)
+                    })),
+            );
+        }
+        if self.displayed.as_ref().is_some_and(|frame| frame.source.colors_ready()) {
+            hint("未提取到合适颜色，沿用原配色", cx)
+        } else {
+            hint("正在提取壁纸配色…", cx)
+        }
     }
 
     pub(super) fn adjustment_rows(
         &self,
         palette: Palette,
         cx: &Context<SettingsView>,
-    ) -> Option<[Div; 4]> {
+    ) -> Option<[Div; 3]> {
         if !self.expanded || self.displayed.is_none() {
             return None;
         }
@@ -359,16 +408,7 @@ impl WallpaperEditor {
             SettingRow::new(label, control).render(cx)
         };
         let values = self.adjustments(cx);
-        let follow = settings_switch("follow-wallpaper-colors", FOLLOW, values.follow_colors, cx)
-            .on_change(cx.listener(|view, &checked, window, cx| {
-                view.edit_settings(window, cx, |settings| {
-                    settings.wallpaper.adjustments.follow_colors = checked;
-                });
-                view.sync_wallpaper(window, cx);
-                window.refresh();
-            }));
         Some([
-            SettingRow::new(FOLLOW, follow).render(cx),
             row(BLUR, &self.blur, values.blur.to_string()),
             row(MASK, &self.mask, format!("{}%", values.mask)),
             row(
@@ -382,23 +422,43 @@ impl WallpaperEditor {
 
 impl SettingsView {
     pub fn wallpaper(&self, cx: &App) -> Option<(&WallpaperFrame, WallpaperAdjustments)> {
-        Some((self.wallpaper.displayed.as_ref()?, self.wallpaper.adjustments(cx)))
+        let frame = self.wallpaper.displayed.as_ref()?;
+        let mut adjustments = self.wallpaper.adjustments(cx);
+        self.preview_wallpaper(&mut adjustments, cx);
+        Some((frame, adjustments))
     }
 
-    fn choose_wallpaper(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = cx.prompt_for_paths(data::file_picker("选择背景图片"));
-        self.wallpaper.loading = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = data::selected(prompt.await);
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.wallpaper.loading = None;
-                match result.map(data::first_path) {
-                    Ok(Some(path)) => view.wallpaper.load(path, true, window, cx),
-                    Ok(None) => {}
-                    Err(message) => view.wallpaper.error = Some(message),
-                }
+    pub(super) fn choose_wallpaper(
+        &mut self,
+        reason: Load,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((intent, _)) = &mut self.wallpaper.loading {
+            if reason == Load::Follow && *intent == Load::Select {
+                *intent = reason;
                 cx.notify();
-            });
-        }));
+            }
+            return;
+        }
+        let prompt = cx.prompt_for_paths(data::file_picker("选择背景图片"));
+        self.wallpaper.loading = Some((
+            reason,
+            cx.spawn_in(window, async move |view, cx| {
+                let result = data::selected(prompt.await);
+                let _ = view.update_in(cx, |view, window, cx| {
+                    let Some((reason, _)) = view.wallpaper.loading.take() else {
+                        return;
+                    };
+                    match result.map(data::first_path) {
+                        Ok(Some(path)) => view.wallpaper.load(path, reason, window, cx),
+                        Ok(None) => {}
+                        Err(message) => view.wallpaper.error = Some(message),
+                    }
+                    cx.notify();
+                });
+            }),
+        ));
         cx.notify();
     }
 

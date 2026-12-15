@@ -214,7 +214,8 @@ impl SettingsView {
                 title.to_lowercase().contains(query)
                     || card.heading().to_lowercase().contains(query)
                     || card.matches_location(query)
-                    || card == Card::Display && appearance::matches_display(title, query)
+                    || matches!(card, Card::Theme | Card::Wallpaper | Card::Layout)
+                        && appearance::matches_display(title, query)
                     || title == messages::UNREAD_BADGES
                         && crate::preferences::message_badge::BadgeSource::ALL.into_iter().any(
                             |source| {
@@ -606,7 +607,9 @@ impl SettingsView {
                 cards.push((card, vec![row]));
             }
         }
-        let show_data_notice = cards.iter().any(|(card, _)| *card == Card::Display);
+        let show_data_notice = cards
+            .iter()
+            .any(|(card, _)| matches!(card, Card::Theme | Card::Wallpaper | Card::Layout));
         reading_column
             .flex()
             .flex_col()

@@ -318,6 +318,7 @@ impl SettingsView {
         #[cfg(windows)]
         crate::system_switches::refresh_on_entry(section, cx);
         if visit.section.replace(section) != section {
+            self.theme_editor = None;
             visit.reset_search(window, cx);
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
