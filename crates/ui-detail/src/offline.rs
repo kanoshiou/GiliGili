@@ -871,7 +871,7 @@ fn media_information(status: Option<&Status>) -> MediaInformation {
         fps: video
             .and_then(|video| video.source_fps)
             .filter(|fps| fps.is_finite() && *fps > 0.)
-            .map(|fps| format!("{fps:.2} fps")),
+            .map(|fps| format!("{} fps", ui::player::statistics::source_fps(fps))),
         video_codec: video.and_then(|video| codec_label(video.codec.as_deref())),
         pixel_format: video.and_then(|video| video.color.pixel_format.clone()),
         bit_depth: video
@@ -1017,7 +1017,7 @@ mod tests {
         };
 
         let media = media_information(Some(&status));
-        assert_eq!(media.summary().as_deref(), Some("1920×1080 · 23.98 fps · HEVC · AAC"));
+        assert_eq!(media.summary().as_deref(), Some("1920×1080 · 23.976 fps · HEVC · AAC"));
         assert_eq!(media.audio().as_deref(), Some("AAC · 48000 Hz · 2 声道"));
         assert!(media_information(None).summary().is_none());
     }

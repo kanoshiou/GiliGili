@@ -9,7 +9,6 @@ mod windows;
 use std::{
     cell::Cell,
     ffi::{CStr, c_void},
-    marker::PhantomData,
     ptr::{self, NonNull},
     sync::Arc,
     time::{Duration, Instant},
@@ -191,7 +190,7 @@ impl<'mpv> Renderer<'mpv> {
                 }
                 let sr = &mut self.super_resolution;
                 let backend =
-                    if (mirrored && !cfg!(target_os = "macos")) || rotation.rem_euclid(360) != 0 {
+                    if (mirrored && cfg!(target_os = "windows")) || rotation.rem_euclid(360) != 0 {
                         FrameBackend::Pixels
                     } else {
                         renderer.backend()
@@ -252,6 +251,10 @@ impl<'mpv> Renderer<'mpv> {
         if !mirrored {
             return Ok(frame);
         }
+        #[cfg(target_os = "linux")]
+        if matches!(&frame, Some(Frame::Shared(SharedFrame::DmaBuf(_)))) {
+            return Ok(frame);
+        }
         #[cfg(target_os = "macos")]
         if matches!(&frame, Some(Frame::Shared(SharedFrame::CoreVideo(frame))) if frame.yuv().is_some())
         {
@@ -301,11 +304,29 @@ impl<'mpv> Renderer<'mpv> {
         self.context_mut().render_time.take()
     }
 
+    pub(super) fn take_target(&mut self) -> Option<Instant> {
+        self.context_mut().target.take()
+    }
+
     pub(super) fn trim(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Output::Gpu(renderer) = &mut self.output {
             renderer.trim();
         }
+    }
+
+    pub(super) fn skip_covered(
+        &mut self,
+        pacer: &media_core::playback::FramePacer,
+    ) -> Result<(), String> {
+        let context = self.context_mut();
+        if context
+            .next_target()
+            .is_some_and(|target| pacer.already_covered(target))
+        {
+            context.skip_frame()?;
+        }
+        Ok(())
     }
 
     pub(super) fn advance_frame(&mut self) -> Result<bool, String> {
@@ -325,9 +346,12 @@ impl<'mpv> Renderer<'mpv> {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn needs_retry(&self) -> bool {
-        matches!(&self.output, Output::Gpu(renderer) if renderer.needs_retry())
+        match &self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.needs_retry(),
+            Output::Software(_) => false,
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -335,14 +359,12 @@ impl<'mpv> Renderer<'mpv> {
         matches!(&self.output, Output::Gpu(renderer) if renderer.has_deferred_submission())
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn submission_blocked(&self) -> bool {
-        matches!(&self.output, Output::Gpu(renderer) if renderer.submission_blocked())
-    }
-
-    #[cfg(target_os = "macos")]
     pub(super) fn import_failed(&self) -> bool {
-        matches!(&self.output, Output::Gpu(renderer) if renderer.import_failed())
+        match &self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.import_failed(),
+            Output::Software(_) => false,
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -415,7 +437,8 @@ pub(super) fn render_image(
 pub(super) struct RenderContext<'mpv> {
     context: NonNull<sys::mpv_render_context>,
     render_time: Cell<Option<Duration>>,
-    mpv: PhantomData<&'mpv Mpv>,
+    target: Cell<Option<Instant>>,
+    mpv: &'mpv Mpv,
     wake: Option<Arc<Wake>>,
 }
 
@@ -439,7 +462,8 @@ impl<'mpv> RenderContext<'mpv> {
         Ok(Self {
             context: NonNull::new(context).ok_or("播放器未返回渲染上下文")?,
             render_time: Cell::default(),
-            mpv: PhantomData,
+            target: Cell::default(),
+            mpv,
             wake: None,
         })
     }
@@ -456,6 +480,23 @@ impl<'mpv> RenderContext<'mpv> {
     pub(super) fn has_frame(&self) -> bool {
         let flags = unsafe { sys::mpv_render_context_update(self.context.as_ptr()) };
         flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
+    }
+
+    fn next_target(&self) -> Option<Instant> {
+        let mut info = sys::mpv_render_frame_info { flags: 0, target_time: 0 };
+        let request = param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_NEXT_FRAME_INFO,
+            ptr::from_mut(&mut info).cast(),
+        );
+        if unsafe { sys::mpv_render_context_get_info(self.context.as_ptr(), request) } < 0
+            || info.flags != u64::from(sys::mpv_render_frame_info_flag_MPV_RENDER_FRAME_INFO_PRESENT)
+        {
+            return None;
+        }
+        let now = Instant::now();
+        let clock = unsafe { sys::mpv_get_time_ns(self.mpv.ctx.as_ptr()) };
+        let delta = target_offset(info.target_time, clock)?;
+        now.checked_add(delta)
     }
 
     pub(super) fn skip_frame(&self) -> Result<(), String> {
@@ -478,11 +519,28 @@ impl<'mpv> RenderContext<'mpv> {
         let skip = params
             .iter()
             .any(|param| param.type_ == sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING);
+        if !skip {
+            self.target.set(self.next_target());
+        }
         let start = Instant::now();
         check(unsafe { sys::mpv_render_context_render(self.context.as_ptr(), params.as_mut_ptr()) })?;
         self.render_time.set((!skip).then(|| start.elapsed()));
         Ok(())
     }
+}
+
+fn target_offset(target: i64, clock_ns: i64) -> Option<Duration> {
+    if target <= 0 || clock_ns <= 0 {
+        return None;
+    }
+    let micros = target.saturating_mul(1000);
+    let nanos = if micros.abs_diff(clock_ns) < target.abs_diff(clock_ns) {
+        micros
+    } else {
+        target
+    };
+    let delay = Duration::from_nanos(u64::try_from(nanos - clock_ns).ok()?);
+    (delay <= super::VIDEO_RENDER_LEAD).then_some(delay)
 }
 
 impl Drop for RenderContext<'_> {
@@ -507,4 +565,20 @@ fn check(code: i32) -> Result<(), String> {
         return Err(sys::mpv_error_str(code).into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_clock_accepts_microseconds_and_nanoseconds_but_never_waits_on_stale_targets() {
+        let clock = 150_000_000_000;
+        for target in [150_012_000, 150_012_000_000] {
+            assert_eq!(target_offset(target, clock), Some(Duration::from_millis(12)));
+        }
+        for target in [0, -1, clock - 1, clock + 2_000_000_000, i64::MAX] {
+            assert_eq!(target_offset(target, clock), None);
+        }
+    }
 }

@@ -109,6 +109,7 @@ pub(super) struct SharedPool {
     pub(super) slots: Vec<Slot>,
     interop: Rc<Interop>,
     gbm: Device<File>,
+    mirror: Option<Framebuffer>,
     pub(super) hdr: bool,
 }
 
@@ -125,6 +126,7 @@ impl SharedPool {
             slots: Vec::with_capacity(POOL_SIZE),
             interop,
             gbm,
+            mirror: None,
             hdr,
         };
         let probe = pool.allocate(super::super::DEFAULT_SIZE, false)?;
@@ -168,27 +170,57 @@ impl SharedPool {
         Slot::new(self.interop.clone(), buffer)
     }
 
-    pub(super) fn acquire(
+    pub(super) fn trim(&mut self) {
+        self.slots.retain(Slot::is_leased);
+        self.mirror = None;
+    }
+
+    pub(super) fn render(
         &mut self,
+        context: &super::RenderContext<'_>,
         size: [u32; 2],
-        ten_bit: bool,
-    ) -> Result<Option<&mut Slot>, String> {
+        range: VideoRange,
+        mirrored: bool,
+    ) -> Result<Option<Arc<Frame>>, String> {
+        let pq = range == VideoRange::Pq;
+        if !mirrored {
+            self.mirror = None;
+        }
+        let Some(index) = self.acquire(size, pq)? else {
+            return Ok(None);
+        };
+        let slot = &mut self.slots[index];
+        if mirrored {
+            let mirror = match &mut self.mirror {
+                Some(mirror) => mirror,
+                None => self.mirror.insert(Framebuffer::new(self.interop.gl.clone())?),
+            };
+            mirror.resize(size, pq)?;
+            super::draw(context, size, mirror.fbo, pq)?;
+            mirror.flip_into(slot.fbo)?;
+        } else {
+            super::draw(context, size, slot.fbo, pq)?;
+        }
+        slot.publish(range).map(Some)
+    }
+
+    fn acquire(&mut self, size: [u32; 2], ten_bit: bool) -> Result<Option<usize>, String> {
         if let Some(index) = self
             .slots
             .iter()
             .position(|slot| !slot.is_leased() && slot.size() == size && slot.buffer.ten_bit == ten_bit)
         {
-            return Ok(Some(&mut self.slots[index]));
+            return Ok(Some(index));
         }
         if let Some(index) = self.slots.iter().position(|slot| !slot.is_leased()) {
             self.slots[index] = self.allocate(size, ten_bit)?;
-            return Ok(Some(&mut self.slots[index]));
+            return Ok(Some(index));
         }
         if self.slots.len() == POOL_SIZE {
             return Ok(None);
         }
         self.slots.push(self.allocate(size, ten_bit)?);
-        Ok(self.slots.last_mut())
+        Ok(Some(self.slots.len() - 1))
     }
 
     pub(super) fn import_failure(&self) -> Option<&str> {

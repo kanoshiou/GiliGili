@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{
+    cell::Cell,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     Application,
@@ -28,40 +32,71 @@ impl Services {
         cx: &mut App,
     ) {
         cx.set_global(Self { application, local_data, playback_backend });
-        MemoryPressure::install(cx);
+        CachePolicy::install(cx);
     }
 }
 
-pub struct MemoryPressure {
-    elevated: bool,
-    #[cfg(target_os = "macos")]
+pub struct CachePolicy {
+    pressure: bool,
+    deadline: Cell<Option<Instant>>,
     _monitor: gpui_kit::Task<()>,
 }
 
-impl Global for MemoryPressure {}
+impl Global for CachePolicy {}
 
-impl MemoryPressure {
+impl CachePolicy {
+    const IDLE_DELAY: Duration = Duration::from_secs(120);
+
     fn install(cx: &mut App) {
-        #[cfg(target_os = "macos")]
         let monitor = cx.spawn(async move |cx| {
             use platform::memory_pressure::{Monitor, Pressure};
 
             let monitor = Monitor::start();
             while let Ok(pressure) = monitor.recv().await {
-                cx.update(|cx| {
-                    cx.global_mut::<Self>().elevated = pressure == Pressure::Elevated;
-                });
+                cx.update(|cx| cx.global_mut::<Self>().pressure = pressure == Pressure::Elevated);
             }
+            cx.update(|cx| cx.global_mut::<Self>().pressure = false);
         });
         cx.set_global(Self {
-            elevated: false,
-            #[cfg(target_os = "macos")]
+            pressure: false,
+            deadline: Cell::default(),
             _monitor: monitor,
         });
+        Self::record_activity(cx);
     }
 
-    pub fn elevated(cx: &App) -> bool {
-        cx.try_global::<Self>().is_some_and(|state| state.elevated)
+    pub fn constrained(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|state| state.pressure || state.deadline.get().is_none())
+    }
+
+    pub fn record_activity(cx: &App) {
+        let Some(state) = cx.try_global::<Self>() else {
+            return;
+        };
+        let deadline = cx.background_executor().now() + Self::IDLE_DELAY;
+        if state.deadline.replace(Some(deadline)).is_some() {
+            return;
+        }
+        cx.spawn(async move |cx| {
+            let mut due = deadline;
+            loop {
+                let executor = cx.background_executor();
+                executor.timer(due.saturating_duration_since(executor.now())).await;
+                let Some(next) = cx.update(|cx| {
+                    let deadline = cx.global::<Self>().deadline.get()?;
+                    if deadline > cx.background_executor().now() {
+                        return Some(deadline);
+                    }
+                    cx.global_mut::<Self>().deadline.set(None);
+                    None
+                }) else {
+                    break;
+                };
+                due = next;
+            }
+        })
+        .detach();
     }
 }
 
@@ -165,5 +200,44 @@ impl LocalHistory {
         options.normalize();
         store.set_player_options(&options).map_err(|error| error.to_string())?;
         Ok(options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Task, TestAppContext, TestDispatcher};
+
+    #[test]
+    fn activity_delays_one_idle_trim_and_does_not_override_system_pressure() {
+        let app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(|cx| {
+            cx.set_global(CachePolicy {
+                pressure: false,
+                deadline: Cell::default(),
+                _monitor: Task::ready(()),
+            });
+            CachePolicy::record_activity(cx);
+        });
+        let advance = |by| {
+            app.dispatcher.advance_clock(by);
+            app.run_until_parked();
+            app.update(|cx| CachePolicy::constrained(cx))
+        };
+        app.run_until_parked();
+        let half = CachePolicy::IDLE_DELAY / 2;
+        assert!(!advance(half));
+        app.update(|cx| CachePolicy::record_activity(cx));
+        assert!(!advance(half));
+        assert!(advance(half));
+        assert!(!app.dispatcher.advance_clock_to_next_timer());
+        app.update(|cx| {
+            cx.global_mut::<CachePolicy>().pressure = true;
+            CachePolicy::record_activity(cx);
+            assert!(CachePolicy::constrained(cx));
+            cx.global_mut::<CachePolicy>().pressure = false;
+            assert!(!CachePolicy::constrained(cx));
+        });
+        assert!(advance(CachePolicy::IDLE_DELAY));
     }
 }

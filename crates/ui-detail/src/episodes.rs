@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use app_core::list::{EpisodeHistory, EpisodeWatchStatus, ListAction, PlaylistStart};
 use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{
@@ -1160,7 +1161,7 @@ impl DetailView {
             || status.duration <= 0.
             || self.private_playback
             || cx.global::<Incognito>().is_enabled()
-            || ui_core::services::MemoryPressure::elevated(cx)
+            || ui_core::services::CachePolicy::constrained(cx)
             || self.timer.read(cx).waiting_for_end()
             || self.media.is_preview()
             || self.interaction.active_cid().is_some()
@@ -1248,7 +1249,7 @@ impl DetailView {
         self.episode_queue.related_request = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor();
             let entries = executor
-                .spawn(async move {
+                .spawn_read(Priority::Playback, async move {
                     let local = local?;
                     if let Some(mut cards) = cached {
                         cards.retain(|card| card.owner_id.is_none_or(|id| !local.contains_key(&id)));
@@ -1279,7 +1280,9 @@ impl DetailView {
                         let client = api.clone();
                         let candidate = link.id.clone();
                         let detail = executor
-                            .spawn(async move { playback.detail(&client, &candidate) })
+                            .spawn_read(Priority::Playback, async move {
+                                playback.detail(&client, &candidate)
+                            })
                             .await;
                         if detail.is_ok_and(|detail| detail.part(None).is_ok()) {
                             found = Some((link, None));

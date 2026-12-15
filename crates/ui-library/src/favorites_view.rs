@@ -3,6 +3,7 @@ mod paging;
 mod render;
 mod reorder;
 
+use ui_core::network::{Priority, ReadExecutor};
 use directory::{CollapsedGroups, Directory};
 use paging::{Append, Page, Resources};
 
@@ -736,7 +737,9 @@ impl FavoritesView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { request.favorites().owned_favorite_folders(uid, &cookie) })
+                .spawn_read(Priority::Interactive, async move {
+                    request.favorites().owned_favorite_folders(uid, &cookie)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 if revision != AccountChanges::revision(cx, Purpose::Main) {
@@ -810,7 +813,7 @@ impl FavoritesView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let account = identity.as_deref().map(VideoIdentity::account);
                     let cookie = account.as_ref().map(|account| account.cookie);
                     let mut folders = None;

@@ -8,8 +8,10 @@ use app_core::{
     links::{Bvid, VideoLink},
     pgc::PlaybackEpisode,
     streams::{CatalogRequest, PlaybackRestriction, StreamCatalog},
+    network::NetworkFailure,
 };
-use gpui_kit::{BackgroundExecutor, Task};
+use gpui_kit::BackgroundExecutor;
+use ui_core::network::{Priority, ReadExecutor, ReadTask};
 use media_core::playback::{StartupStage, StartupTrace};
 
 const NEXT_EPISODE_TTL: Duration = Duration::from_secs(60);
@@ -29,7 +31,7 @@ pub(super) struct PreparedEpisode {
 pub(super) struct NextEpisode {
     link: VideoLink,
     since: Instant,
-    task: Task<Option<PreparedEpisode>>,
+    task: ReadTask<Option<PreparedEpisode>>,
 }
 
 impl NextEpisode {
@@ -45,7 +47,7 @@ impl NextEpisode {
     ) -> Self {
         let target = link.clone();
         let background = executor.clone();
-        let task = executor.spawn_with_priority(gpui::Priority::Low, async move {
+        let task = executor.spawn_read(Priority::Background, async move {
             let account = api.playback_account().ok()?;
             let (media, detail) = if let Some(media) = media {
                 (media, None)
@@ -79,7 +81,8 @@ impl NextEpisode {
                 account,
                 translation: None,
             };
-            let catalog = PrefetchedCatalog::spawn(request, api, None, &background, gpui::Priority::Low);
+            let catalog =
+                PrefetchedCatalog::spawn(request, api, None, &background, Priority::Background);
             Some(PreparedEpisode { detail, catalog })
         });
         Self { link, since: Instant::now(), task }
@@ -91,7 +94,7 @@ impl NextEpisode {
         Some(Self {
             link: self.link,
             since: self.since,
-            task: Task::ready(Some(prepared)),
+            task: ReadTask::ready(Some(prepared)),
         })
     }
 
@@ -103,7 +106,7 @@ impl NextEpisode {
 
 pub(super) struct PrefetchedCatalog {
     pub(super) request: CatalogRequest,
-    task: Task<Result<StreamCatalog, RequestError>>,
+    task: ReadTask<Result<StreamCatalog, RequestError>>,
 }
 
 impl PrefetchedCatalog {
@@ -112,11 +115,10 @@ impl PrefetchedCatalog {
         api: Application,
         trace: Option<StartupTrace>,
         executor: &BackgroundExecutor,
-        priority: gpui::Priority,
+        priority: Priority,
     ) -> Self {
         let query = request.clone();
-        let task =
-            executor.spawn_with_priority(priority, async move { fetch_catalog(&query, &api, trace) });
+        let task = executor.spawn_read(priority, async move { fetch_catalog(&query, &api, trace) });
         Self { request, task }
     }
 }
@@ -131,7 +133,11 @@ pub(super) async fn resolve_catalog(
         return fetch();
     };
     let result = prefetched.task.await;
-    if matches!(result, Err(RequestError::Retryable(_))) {
+    if matches!(
+        result,
+        Err(RequestError::Retryable(_)
+            | RequestError::Network(NetworkFailure::Timeout | NetworkFailure::Unreachable))
+    ) {
         return fetch();
     }
     if let Some(trace) = trace {
@@ -207,7 +213,7 @@ mod tests {
     ) -> RequestError {
         let prefetched = PrefetchedCatalog {
             request: early,
-            task: Task::ready(Err(early_error)),
+            task: ReadTask::ready(Err(early_error)),
         };
         let result = pin!(resolve_catalog(Some(prefetched), &confirmed, None, || {
             Err(RequestError::SignIn("confirmed".into()))
@@ -229,7 +235,7 @@ mod tests {
         let mut next = NextEpisode {
             link: link.clone(),
             since: Instant::now(),
-            task: Task::ready(None),
+            task: ReadTask::ready(None),
         };
         assert!(next.matches(&VideoLink { start: Some(Duration::ZERO), ..link.clone() }));
         assert!(!next.matches(&VideoLink { part: std::num::NonZeroU32::new(2), ..link.clone() }));
@@ -246,6 +252,14 @@ mod tests {
         assert!(matches!(
             selected(request(), request(), RequestError::Unavailable("prefetched".into())),
             RequestError::Unavailable(reason) if reason == "prefetched"
+        ));
+    }
+
+    #[test]
+    fn confirmed_request_does_not_repeat_an_offline_prefetch() {
+        assert!(matches!(
+            selected(request(), request(), RequestError::Network(NetworkFailure::Offline)),
+            RequestError::Network(NetworkFailure::Offline)
         ));
     }
 

@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use app_core::{
     RequestError,
     history::SearchHint,
@@ -179,7 +180,7 @@ impl BrowseHints {
         cx.notify();
     }
 
-    fn sync_hint<T: Send + 'static>(
+    fn sync_hint<T: Send + Unpin + 'static>(
         &mut self,
         hint: SearchHint,
         slot: fn(&mut Self) -> &mut Option<BrowseHint<T>>,
@@ -203,7 +204,7 @@ impl BrowseHints {
         false
     }
 
-    fn load<T: Send + 'static>(
+    fn load<T: Send + Unpin + 'static>(
         &mut self,
         hint: SearchHint,
         slot: fn(&mut Self) -> &mut Option<BrowseHint<T>>,
@@ -215,30 +216,24 @@ impl BrowseHints {
         let anonymous = self.account == SearchAccount::Incognito;
         let previous = slot(self).take().and_then(BrowseHint::into_snapshot);
         let request = cx.spawn(async move |hints, cx| {
-            let response =
-                cx.background_executor()
-                    .spawn(async move {
-                        api.search_cookie(anonymous)
-                            .and_then(|cookie| read(api.search(), cookie.as_ref()))
-                            .inspect_err(|error| {
-                                let operation = match hint {
-                                    SearchHint::Hot => "无法加载热门搜索",
-                                    SearchHint::Discovery => "无法加载搜索发现",
-                                    SearchHint::Default => "无法加载默认搜索词",
-                                    SearchHint::Suggestions => unreachable!(),
-                                };
-                                let kind = match error {
-                                    RequestError::Retryable(_) => "Retryable",
-                                    RequestError::InvalidResponse(_) => "InvalidResponse",
-                                    RequestError::Unavailable(_)
-                                    | RequestError::PlaybackRestricted(_) => "Unavailable",
-                                    RequestError::SignIn(_) => "SignIn",
-                                };
-                                local.record_error(operation, kind);
-                            })
-                            .ok()
-                    })
-                    .await;
+            let response = cx
+                .background_executor()
+                .spawn_read(Priority::Background, async move {
+                    api.search_cookie(anonymous)
+                        .and_then(|cookie| read(api.search(), cookie.as_ref()))
+                        .inspect_err(|error| {
+                            let operation = match hint {
+                                SearchHint::Hot => "无法加载热门搜索",
+                                SearchHint::Discovery => "无法加载搜索发现",
+                                SearchHint::Default => "无法加载默认搜索词",
+                                SearchHint::Suggestions => unreachable!(),
+                            };
+                            let kind = error.diagnostic();
+                            local.record_error(operation, kind);
+                        })
+                        .ok()
+                })
+                .await;
             let _ = hints.update(cx, |hints, cx| {
                 let state = slot(hints);
                 let snapshot = state.take().and_then(BrowseHint::into_snapshot);

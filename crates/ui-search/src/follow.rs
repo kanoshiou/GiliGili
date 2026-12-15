@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{collections::HashMap, num::NonZeroU64};
 
 use app_core::{
@@ -198,7 +199,9 @@ impl SearchView {
                 let cookie = identity.account().cookie.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.live_directory().live_following(page, &cookie) })
+                    .spawn_read(Priority::Background, async move {
+                        api.live_directory().live_following(page, &cookie)
+                    })
                     .await;
                 let Ok(batch) = result else {
                     eprintln!("Search live following: failed to load page {page}");

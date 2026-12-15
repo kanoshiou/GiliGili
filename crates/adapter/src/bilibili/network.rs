@@ -1,6 +1,7 @@
 #[cfg(target_os = "linux")]
 mod desktop_proxy;
 mod dns;
+mod reads;
 
 pub(crate) use app_core::network::*;
 use std::{
@@ -9,7 +10,10 @@ use std::{
     error::Error as _,
     fmt,
     io::{self, Read},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -36,6 +40,8 @@ pub(super) enum HttpError {
     StatusCode(u16),
     Cooldown(CooldownReason, Duration),
     Timeout,
+    Offline,
+    Cancelled,
     InvalidResponse,
     InvalidJson {
         category: serde_json::error::Category,
@@ -64,22 +70,43 @@ impl fmt::Display for HttpError {
                 let seconds = delay.as_secs().saturating_add(u64::from(delay.subsec_nanos() > 0));
                 write!(f, "{}，请在 {seconds} 秒后重试。", reason.explanation())
             }
-            Self::Timeout => f.write_str("网络请求超时。"),
+            Self::Timeout => f.write_str(NetworkFailure::Timeout.explanation()),
+            Self::Offline => f.write_str(NetworkFailure::Offline.explanation()),
+            Self::Cancelled => f.write_str("请求已取消。"),
             Self::InvalidResponse | Self::InvalidJson { .. } => {
                 f.write_str("返回的数据超过大小限制或格式有误。")
             }
-            Self::Transport => f.write_str("无法完成网络请求。"),
+            Self::Transport => f.write_str(NetworkFailure::Unreachable.explanation()),
         }
     }
 }
 
 impl From<reqwest::Error> for HttpError {
     fn from(error: reqwest::Error) -> Self {
+        Self::from(&error)
+    }
+}
+
+impl From<&reqwest::Error> for HttpError {
+    fn from(error: &reqwest::Error) -> Self {
         if let Some(status) = error.status() {
             Self::StatusCode(status.as_u16())
         } else if error.is_timeout() {
             Self::Timeout
         } else {
+            let mut source = error.source();
+            while let Some(cause) = source {
+                if let Some(io) = cause.downcast_ref::<io::Error>() {
+                    match io.kind() {
+                        io::ErrorKind::NetworkDown | io::ErrorKind::NetworkUnreachable => {
+                            return Self::Offline;
+                        }
+                        io::ErrorKind::TimedOut => return Self::Timeout,
+                        _ => {}
+                    }
+                }
+                source = cause.source();
+            }
             Self::Transport
         }
     }
@@ -113,6 +140,10 @@ impl From<serde_json::Error> for HttpError {
 
 #[derive(Clone)]
 pub(super) struct Transport {
+    #[cfg(feature = "memory-soak")]
+    pub(super) replay: bool,
+    reads: reads::Reads,
+    revision: Arc<AtomicU64>,
     redirect: Client,
     direct: Client,
     grpc: Client,
@@ -175,6 +206,66 @@ impl Cooldown {
     }
 }
 
+fn lock_cooldowns(cooldowns: &Mutex<Cooldowns>) -> MutexGuard<'_, Cooldowns> {
+    cooldowns.lock().unwrap_or_else(|error| {
+        let guard = error.into_inner();
+        cooldowns.clear_poison();
+        guard
+    })
+}
+
+fn check_cooldown(cooldowns: &Mutex<Cooldowns>, url: &Url) -> Result<(), HttpError> {
+    if let Some(host) = bilibili_host(url)
+        && let Some(cooldown) = lock_cooldowns(cooldowns)
+            .get(host)
+            .and_then(|paths| paths.get(url.path()))
+    {
+        let remaining = cooldown.remaining(Instant::now());
+        if !remaining.is_zero() {
+            return Err(HttpError::Cooldown(cooldown.reason, remaining));
+        }
+    }
+    Ok(())
+}
+
+fn cool_down(cooldowns: &Mutex<Cooldowns>, url: &Url, reason: CooldownReason, delay: Duration) {
+    let Some(host) = bilibili_host(url) else {
+        return;
+    };
+    let mut cooldowns = lock_cooldowns(cooldowns);
+    let now = Instant::now();
+    cooldowns.retain(|_, paths| {
+        paths.retain(|_, cooldown| !cooldown.remaining(now).is_zero());
+        !paths.is_empty()
+    });
+    let paths = cooldowns.entry(host.to_owned()).or_default();
+    if paths
+        .get(url.path())
+        .is_none_or(|cooldown| cooldown.remaining(now) <= delay)
+    {
+        paths.insert(url.path().to_owned(), Cooldown { reason, delay, started: now });
+    }
+}
+
+fn check_response_status(
+    cooldowns: &Mutex<Cooldowns>,
+    url: &Url,
+    status: StatusCode,
+    headers: &header::HeaderMap,
+) -> Result<(), HttpError> {
+    if let Some(reason) = CooldownReason::from_status(status)
+        && bilibili_host(url).is_some()
+    {
+        let delay = retry_after(headers).unwrap_or_else(|| reason.default_delay());
+        cool_down(cooldowns, url, reason, delay);
+        Err(HttpError::Cooldown(reason, delay))
+    } else if status.is_client_error() || status.is_server_error() {
+        Err(HttpError::StatusCode(status.as_u16()))
+    } else {
+        Ok(())
+    }
+}
+
 impl Transport {
     pub(super) fn new(prefs: &NetworkPrefs) -> Result<Self, String> {
         let manual_proxy = prefs
@@ -196,17 +287,28 @@ impl Transport {
         } else {
             direct.clone()
         };
+        let cooldowns = Arc::default();
+        let retry_delay =
+            Duration::from_millis(prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS));
         Ok(Self {
+            reads: reads::Reads::new(
+                api_proxy.clone(),
+                prefs.http2,
+                prefs.proxy.is_none(),
+                Arc::clone(&cooldowns),
+                retry_delay,
+            )?,
+            revision: Arc::default(),
+            #[cfg(feature = "memory-soak")]
+            replay: false,
             redirect: build(Policy::limited(10), prefs.http2)?,
             direct,
             grpc,
             manual_proxy,
             http2: prefs.http2,
             retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
-            retry_delay: Duration::from_millis(
-                prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS),
-            ),
-            cooldowns: Arc::default(),
+            retry_delay,
+            cooldowns,
         })
     }
 
@@ -223,65 +325,27 @@ impl Transport {
         })
     }
 
-    fn lock_cooldowns(&self) -> MutexGuard<'_, Cooldowns> {
-        self.cooldowns.lock().unwrap_or_else(|error| {
-            let cooldowns = error.into_inner();
-            self.cooldowns.clear_poison();
-            cooldowns
-        })
+    pub(super) fn check_cooldown(&self, url: &Url) -> Result<(), HttpError> {
+        check_cooldown(&self.cooldowns, url)
     }
 
-    pub(super) fn check_cooldown(&self, url: &Url) -> Result<(), HttpError> {
-        if let Some(host) = bilibili_host(url)
-            && let Some(cooldown) =
-                self.lock_cooldowns().get(host).and_then(|paths| paths.get(url.path()))
-        {
-            let remaining = cooldown.remaining(Instant::now());
-            if !remaining.is_zero() {
-                return Err(HttpError::Cooldown(cooldown.reason, remaining));
-            }
-        }
-        Ok(())
+    pub(super) fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn invalidate(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(super) fn observe_api_code(&self, url: &Url, code: i32) {
         if let Some(reason) = CooldownReason::from_api_code(code) {
-            self.cool_down(url, reason, reason.default_delay());
-        }
-    }
-
-    fn cool_down(&self, url: &Url, reason: CooldownReason, delay: Duration) {
-        let Some(host) = bilibili_host(url) else {
-            return;
-        };
-        let mut cooldowns = self.lock_cooldowns();
-        let now = Instant::now();
-        cooldowns.retain(|_, paths| {
-            paths.retain(|_, cooldown| !cooldown.remaining(now).is_zero());
-            !paths.is_empty()
-        });
-        let paths = cooldowns.entry(host.to_owned()).or_default();
-        if paths
-            .get(url.path())
-            .is_none_or(|cooldown| cooldown.remaining(now) <= delay)
-        {
-            paths.insert(url.path().to_owned(), Cooldown { reason, delay, started: now });
+            cool_down(&self.cooldowns, url, reason, reason.default_delay());
         }
     }
 
     fn check_status(&self, response: Response) -> Result<Response, HttpError> {
-        let status = response.status();
-        if let Some(reason) = CooldownReason::from_status(status)
-            && bilibili_host(response.url()).is_some()
-        {
-            let delay = retry_after(&response).unwrap_or_else(|| reason.default_delay());
-            self.cool_down(response.url(), reason, delay);
-            Err(HttpError::Cooldown(reason, delay))
-        } else if status.is_client_error() || status.is_server_error() {
-            Err(HttpError::StatusCode(status.as_u16()))
-        } else {
-            Ok(response)
-        }
+        check_response_status(&self.cooldowns, response.url(), response.status(), response.headers())?;
+        Ok(response)
     }
 
     pub(super) fn get(&self, url: impl IntoUrl) -> Request<'_> {
@@ -306,8 +370,10 @@ impl Transport {
         Request {
             transport: self,
             builder: client.request(method, url).timeout(REQUEST_TIMEOUT),
+            buffered: matches!(route, Route::FollowRedirects),
             route,
             retry,
+            limit: BODY_LIMIT,
         }
     }
 }
@@ -338,25 +404,27 @@ impl UpdateRequests {
     }
 }
 
-fn client_builder(redirect: Policy, http2: bool) -> ClientBuilder {
-    let builder = Client::builder()
+fn client_builder(redirect: Policy, http2: bool) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
         .tls_backend_native()
         .user_agent(USER_AGENT)
         .https_only(true)
-        .timeout(REQUEST_TIMEOUT)
         .redirect(redirect)
         .referer(false)
         .retry(reqwest::retry::never());
     if http2 { builder } else { builder.http1_only() }
 }
 
-fn build_client(builder: ClientBuilder, proxy: Option<Proxy>) -> Result<Client, String> {
+fn build_client(builder: reqwest::ClientBuilder, proxy: Option<Proxy>) -> Result<Client, String> {
     let builder = if let Some(proxy) = proxy {
         builder.proxy(proxy)
     } else {
         builder
     };
-    builder.build().map_err(|_| "无法初始化网络客户端。".to_owned())
+    ClientBuilder::from(builder)
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        .map_err(|_| "无法初始化网络客户端。".to_owned())
 }
 
 fn https_environment_proxy() -> Option<Proxy> {
@@ -382,6 +450,15 @@ fn https_proxy(value: &str) -> Option<Proxy> {
     }
 }
 
+fn carries_credentials(request: &reqwest::blocking::Request) -> bool {
+    let headers = request.headers();
+    headers.contains_key(header::COOKIE)
+        || headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key(header::PROXY_AUTHORIZATION)
+        || !request.url().username().is_empty()
+        || request.url().password().is_some()
+}
+
 enum Route<'a> {
     FollowRedirects,
     Fixed(Cow<'a, Client>),
@@ -392,6 +469,8 @@ pub(super) struct Request<'a> {
     builder: RequestBuilder,
     route: Route<'a>,
     retry: bool,
+    buffered: bool,
+    limit: u64,
 }
 
 impl Request<'_> {
@@ -405,6 +484,16 @@ impl Request<'_> {
         if matches!(self.route, Route::FollowRedirects) {
             self.route = Route::Fixed(Cow::Borrowed(&self.transport.direct));
         }
+        self
+    }
+
+    pub(super) fn independent(mut self) -> Self {
+        self.buffered = false;
+        self
+    }
+
+    pub(super) fn limit(mut self, limit: u64) -> Self {
+        self.limit = limit;
         self
     }
 
@@ -480,14 +569,56 @@ impl Request<'_> {
         self.execute(true)
     }
 
-    fn execute(self, allow_not_found: bool) -> Result<Response, HttpError> {
+    pub(super) fn bytes(self) -> Result<(Response, Arc<[u8]>), HttpError> {
+        self.read(false, None)
+    }
+
+    pub(super) fn asset(self, generation: u64) -> Result<(Response, Arc<[u8]>), HttpError> {
+        self.read(false, Some(generation))
+    }
+
+    fn read(
+        self,
+        allow_not_found: bool,
+        asset: Option<u64>,
+    ) -> Result<(Response, Arc<[u8]>), HttpError> {
         let request = self.builder.build()?;
-        let headers = request.headers();
-        let carries_credentials = headers.contains_key(header::COOKIE)
-            || headers.contains_key(header::AUTHORIZATION)
-            || headers.contains_key(header::PROXY_AUTHORIZATION)
-            || !request.url().username().is_empty()
-            || request.url().password().is_some();
+        #[cfg(feature = "memory-soak")]
+        if self.transport.replay {
+            return super::soak::response(request.url());
+        }
+        let context = if asset.is_some() {
+            ReadContext::for_asset()
+        } else {
+            ReadContext::current()
+        };
+        let query = reads::Query {
+            redirect: matches!(self.route, Route::FollowRedirects) && !carries_credentials(&request),
+            request,
+            retries: if self.retry { self.transport.retry_count } else { 0 },
+            limit: self.limit,
+            generation: asset.map_or_else(
+                || reads::Generation::Api(self.transport.revision()),
+                reads::Generation::Asset,
+            ),
+            allow_not_found,
+        };
+        let reply = self.transport.reads.get(query, context)?;
+        let bytes = reply.body().clone();
+        let response = Response::from(reply.map(hyper::body::Bytes::from_owner));
+        Ok((response, bytes))
+    }
+
+    fn execute(self, allow_not_found: bool) -> Result<Response, HttpError> {
+        #[cfg(feature = "memory-soak")]
+        if self.transport.replay {
+            return self.read(allow_not_found, None).map(|(response, _)| response);
+        }
+        if self.buffered {
+            return self.read(allow_not_found, None).map(|(response, _)| response);
+        }
+        let request = self.builder.build()?;
+        let carries_credentials = carries_credentials(&request);
         let client = match &self.route {
             Route::FollowRedirects if !carries_credentials => &self.transport.redirect,
             Route::FollowRedirects => &self.transport.direct,
@@ -519,7 +650,12 @@ impl Request<'_> {
             thread::sleep(delay.max(self.transport.retry_delay * u32::from(attempt)));
         }
         self.transport.check_cooldown(request.url())?;
-        check_status(client.execute(request)?)
+        let write = request.method() == Method::POST;
+        let response = client.execute(request)?;
+        if write {
+            self.transport.invalidate();
+        }
+        check_status(response)
     }
 }
 
@@ -529,21 +665,27 @@ fn bilibili_host(url: &Url) -> Option<&str> {
 }
 
 fn response_retry_delay(request_url: &Url, response: &Response) -> Option<Duration> {
-    if bilibili_host(request_url).is_some() || bilibili_host(response.url()).is_some() {
+    retry_status(request_url, response.url(), response.status(), response.headers())
+}
+
+fn retry_status(
+    request_url: &Url,
+    url: &Url,
+    status: StatusCode,
+    headers: &header::HeaderMap,
+) -> Option<Duration> {
+    if bilibili_host(request_url).is_some() || bilibili_host(url).is_some() {
         return None;
     }
-    if matches!(response.status().as_u16(), 408 | 429 | 500 | 502 | 503 | 504) {
-        let delay = retry_after(response).unwrap_or_default();
+    if matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504) {
+        let delay = retry_after(headers).unwrap_or_default();
         return (delay <= REQUEST_TIMEOUT).then_some(delay);
     }
     None
 }
 
-fn retry_after(response: &Response) -> Option<Duration> {
-    let value = response
-        .headers()
-        .get(header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())?;
+fn retry_after(headers: &header::HeaderMap) -> Option<Duration> {
+    let value = headers.get(header::RETRY_AFTER).and_then(|value| value.to_str().ok())?;
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
     }
@@ -554,7 +696,7 @@ fn retry_after(response: &Response) -> Option<Duration> {
 
 fn retry_error(request_url: &Url, error: &reqwest::Error) -> bool {
     if bilibili_host(request_url).is_some() || error.url().and_then(bilibili_host).is_some() {
-        return error.is_connect();
+        return error.is_connect() && !matches!(HttpError::from(error), HttpError::Offline);
     }
     if error.is_timeout() {
         return true;
@@ -650,7 +792,7 @@ mod tests {
         assert!(transport.check_cooldown(&other_path).is_ok());
         assert!(transport.check_cooldown(&other_host).is_ok());
 
-        transport.cool_down(&other_path, CooldownReason::RiskControl, Duration::ZERO);
+        cool_down(&transport.cooldowns, &other_path, CooldownReason::RiskControl, Duration::ZERO);
         assert!(transport.check_cooldown(&other_path).is_ok());
     }
 
@@ -658,7 +800,7 @@ mod tests {
     fn cooldown_survives_a_poisoned_lock() {
         let transport = Transport::new(&NetworkPrefs::default()).unwrap();
         let url = Url::parse("https://api.bilibili.com/x/feed").unwrap();
-        transport.cool_down(&url, CooldownReason::RateLimited, Duration::MAX);
+        cool_down(&transport.cooldowns, &url, CooldownReason::RateLimited, Duration::MAX);
 
         let cooldowns = &transport.cooldowns;
         let result = std::panic::catch_unwind(|| {

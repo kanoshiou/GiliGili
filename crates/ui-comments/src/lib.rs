@@ -4,6 +4,7 @@ mod feed;
 mod format;
 pub mod inline;
 mod keyboard;
+use ui_core::network::{Priority, ReadExecutor};
 use ui_kit::gallery::pictures;
 mod render;
 mod scroll;
@@ -586,7 +587,9 @@ impl CommentsView {
             self.request = Some(cx.spawn(async move |view, cx| {
                 let content = cx
                     .background_executor()
-                    .spawn(async move { api.comments().comment_content(source, cookie.as_ref()) })
+                    .spawn_read(Priority::Interactive, async move {
+                        api.comments().comment_content(source, cookie.as_ref())
+                    })
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     view.request.take();
@@ -757,7 +760,7 @@ impl CommentsView {
         self.request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(!reset && locate.is_none()), async move {
                     let located =
                         locate.map(|id| api.comments().comment_at(subject, id, cookie.as_ref()));
                     let page =
@@ -1047,7 +1050,7 @@ impl CommentsView {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move { guest_visible(&api, subject, anchor) })
+                .spawn_read(Priority::Background, async move { guest_visible(&api, subject, anchor) })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.checks.retain(|(pending, _)| *pending != id);

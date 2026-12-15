@@ -99,7 +99,7 @@ ui-messages = { path = "crates/ui-messages" }
 ui-search = { path = "crates/ui-search" }
 ui-settings = { path = "crates/ui-settings" }
 url = "2"
-video-frame = { package = "gpui_video_frame", git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
+video-frame = { package = "gpui_video_frame", git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
 uuid = { version = "1", features = ["v4"] }
 wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
@@ -123,6 +123,12 @@ workspace = true
 
 [features]
 driver = ["platform/driver"]
+memory-soak = ["adapter/memory-soak", "app-ui/memory-soak"]
+
+[[test]]
+name = "memory"
+harness = false
+required-features = ["memory-soak"]
 
 [dependencies]
 adapter.workspace = true
@@ -141,24 +147,29 @@ embed-resource = "3.0.12"
 image = { workspace = true, features = ["ico"] }
 resvg.workspace = true
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dev-dependencies]
+libc = "0.2"
+
 [dev-dependencies]
+media-core.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [patch.crates-io]
 libmpv2-sys = { path = "vendor/libmpv2-sys" }
 cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "8195b1160ea3aaa7c0fd1b079158de808dc027fb" }
-gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui-macros = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_bench_metrics = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_http_client = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_platform = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_platform_linux = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_platform_macos = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_platform_web = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_refineable = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_shared_string = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_sum_tree = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
-gpui_util = { git = "https://github.com/mengdehong/gpui.git", rev = "94ce7ccdd44c31316aa4e3adefcb3c59bceea248" }
+gpui = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui-macros = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_bench_metrics = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_http_client = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_platform = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_platform_linux = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_platform_macos = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_platform_web = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_refineable = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_shared_string = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_sum_tree = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
+gpui_util = { git = "https://github.com/mengdehong/gpui.git", rev = "74fb3a1fc74d5df39cf5aea9498106537c1986c2" }
 khronos-egl = { path = "vendor/khronos-egl" }
 png = { git = "https://github.com/image-rs/image-png.git", rev = "b2f10c6a7e3127d4aaf231f3eae731a33e6eb0bc" }
 

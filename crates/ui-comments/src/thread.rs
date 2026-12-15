@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -442,7 +443,9 @@ impl CommentsView {
                 let cookie = cookie.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.comments().replies(subject, root, page, cookie.as_ref()) })
+                    .spawn_read(Priority::Interactive, async move {
+                        api.comments().replies(subject, root, page, cookie.as_ref())
+                    })
                     .await;
                 let next = view
                     .update(cx, |view, cx| {

@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     collections::{HashSet, VecDeque},
     num::NonZeroU64,
@@ -390,7 +391,9 @@ impl DynamicsView {
             _task: cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref()) })
+                    .spawn_read(Priority::Interactive, async move {
+                        api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref())
+                    })
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     let current_revision = Self::revision(cx);
@@ -450,7 +453,7 @@ impl DynamicsView {
                     let api = api.clone();
                     let cookie = cookie.clone();
                     executor
-                        .spawn(async move {
+                        .spawn_read(Priority::Background, async move {
                             api.dynamic_feed().has_dynamic_feed_updates(
                                 source,
                                 &baseline,
@@ -465,7 +468,7 @@ impl DynamicsView {
                     Ok(Some(false)) => Ok(None),
                     Ok(_) => {
                         executor
-                            .spawn(async move {
+                            .spawn_read(Priority::Background, async move {
                                 api.dynamic_feed().dynamic_feed(source, None, cookie.as_ref()).map(Some)
                             })
                             .await

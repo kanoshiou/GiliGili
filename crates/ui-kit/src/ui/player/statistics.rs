@@ -1,4 +1,7 @@
-use std::fmt::Write as _;
+use std::{
+    fmt::Write as _,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{Div, div, prelude::*, px, rgb};
 use media_core::playback::{
@@ -12,9 +15,53 @@ pub const WIDTH: f32 = 360.;
 const KEY_WIDTH: f32 = 84.;
 const UNKNOWN: &str = "未报告";
 
-pub fn body(status: Option<&Status>, media_id: Option<String>, palette: Palette) -> Div {
+#[derive(Clone, Copy, Default)]
+pub struct ViewRates {
+    pub(super) interval: Option<Duration>,
+    pub(super) ui: Option<f64>,
+    pub(super) danmaku: Option<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct PaintRate {
+    start: Option<Instant>,
+    last: Option<Instant>,
+    count: u32,
+    rate: Option<f64>,
+}
+
+impl PaintRate {
+    pub(super) fn record(&mut self, now: Instant) {
+        if self.last.is_some_and(|last| now <= last) {
+            return;
+        }
+        if self.last.is_some_and(|last| now - last > Duration::from_secs(1)) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
+        let elapsed = now - *self.start.get_or_insert(now);
+        if elapsed >= Duration::from_secs(1) {
+            self.rate = Some(f64::from(self.count) / elapsed.as_secs_f64());
+            self.start = Some(now);
+            self.count = 0;
+        }
+        self.count += 1;
+    }
+
+    pub(super) fn fps(&self) -> Option<f64> {
+        self.rate
+            .filter(|_| self.last.is_some_and(|at| at.elapsed() < Duration::from_secs(1)))
+    }
+}
+
+pub fn body(
+    status: Option<&Status>,
+    media_id: Option<String>,
+    rates: ViewRates,
+    palette: Palette,
+) -> Div {
     let body = div().text_size(px(12.)).line_height(px(18.));
-    match report(status, media_id) {
+    match report(status, media_id, rates) {
         Some(groups) => {
             body.children(groups.into_iter().filter(|group| !group.is_empty()).map(|group| {
                 div()
@@ -37,11 +84,12 @@ pub fn body(status: Option<&Status>, media_id: Option<String>, palette: Palette)
 }
 
 pub fn changed(previous: &Status, current: &Status) -> bool {
-    report(Some(previous), None) != report(Some(current), None)
+    report(Some(previous), None, ViewRates::default())
+        != report(Some(current), None, ViewRates::default())
 }
 
-pub fn copy_text(status: &Status, media_id: Option<String>) -> Option<String> {
-    let groups = report(Some(status), media_id)?;
+pub fn copy_text(status: &Status, media_id: Option<String>, rates: ViewRates) -> Option<String> {
+    let groups = report(Some(status), media_id, rates)?;
     let info = status.info.as_deref()?;
     let mut text = String::from("视频统计信息\n");
     for row in groups.into_iter().flatten() {
@@ -70,9 +118,8 @@ pub fn copy_text(status: &Status, media_id: Option<String>) -> Option<String> {
         ] {
             write_field(&mut text, label, count.map(|value| value.to_string()).as_deref());
         }
-        text.push_str("\n帧率口径  播放器交付 / 片源");
         if let Some(call) = status.stats.render_call {
-            let _ = write!(text, "\n渲染调用样本  {} 次 libmpv 调用，含同步等待", call.samples);
+            let _ = write!(text, "\n渲染调用样本  {} 次 libmpv 调用，不含交付调度", call.samples);
         }
         if let Some(interval) = status.stats.delivery_interval {
             let _ = write!(
@@ -95,7 +142,7 @@ fn write_field(text: &mut String, label: &str, field: Option<&str>) {
     }
 }
 
-fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>; 3]> {
+fn report(status: Option<&Status>, media_id: Option<String>, rates: ViewRates) -> Option<[Vec<Row>; 3]> {
     let status = status?;
     let info = status.info.as_deref()?;
     let stats = &status.stats;
@@ -112,10 +159,22 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
                 ]),
             ),
             Row {
-                key: "帧率与掉帧",
+                key: "交付 / 片源",
                 value: frame_rate(stats.render_fps, video.source_fps),
                 drops: drop_count(stats),
             },
+            Row::new(
+                "显示器",
+                rates.interval.filter(|i| !i.is_zero()).map_or_else(
+                    || UNKNOWN.to_owned(),
+                    |interval| format!("{:.2} Hz", 1. / interval.as_secs_f64()),
+                ),
+            ),
+            Row::new("重绘帧率", {
+                let rate =
+                    |fps: Option<f64>| fps.map_or_else(|| "—".to_owned(), |fps| format!("{fps:.1}"));
+                format!("界面 {} · 弹幕 {} fps", rate(rates.ui), rate(rates.danmaku))
+            }),
             Row::new("色彩空间", color_summary(&video.color)),
             Row::new(
                 "解码方式",
@@ -291,16 +350,15 @@ fn frame_rate(render: Option<f64>, source: Option<f64>) -> String {
         return UNKNOWN.to_owned();
     }
     let render = render.map_or_else(|| "—".to_owned(), |fps| format!("{fps:.1}"));
-    let source = source.map_or_else(
-        || "—".to_owned(),
-        |fps| {
-            format!("{fps:.2}")
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_owned()
-        },
-    );
+    let source = source.map_or_else(|| "—".to_owned(), source_fps);
     format!("{render} / {source} fps")
+}
+
+pub fn source_fps(fps: f64) -> String {
+    format!("{fps:.3}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
 }
 
 fn color_summary(color: &VideoColor) -> String {
@@ -432,6 +490,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn video_delivery_and_overlay_paints_have_independent_rates() {
+        let mut overlay = PaintRate::default();
+        let start = Instant::now();
+        for n in 0..=120 {
+            let now = start + Duration::from_secs_f64(f64::from(n) / 120.);
+            overlay.record(now);
+            overlay.record(now);
+        }
+        let status = Status {
+            info: Some(Arc::new(PlaybackInfo {
+                video: Some(VideoStreamInfo {
+                    source_fps: Some(24_000. / 1001.),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+            stats: PlaybackStats { render_fps: Some(24.), ..Default::default() },
+            ..Status::default()
+        };
+        let rates = ViewRates {
+            interval: Some(Duration::from_secs_f64(1. / 120.)),
+            ui: Some(3.),
+            danmaku: overlay.fps(),
+        };
+        let text = copy_text(&status, None, rates).unwrap_or_default();
+        assert!(text.contains("24.0 / 23.976 fps"));
+        assert!(text.contains("120.00 Hz"));
+        assert!(text.contains("界面 3.0 · 弹幕 120.0 fps"));
+    }
+
+    #[test]
     fn profiler_uses_playback_rate_and_distinguishes_delivery_from_render_calls() {
         use std::time::Duration;
         let mut status = Status {
@@ -447,7 +536,7 @@ mod tests {
             p50: Duration::from_millis(16),
             p95: Duration::from_millis(18),
         });
-        let direct = copy_text(&status, None).unwrap_or_default();
+        let direct = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(direct.contains("交付间隔  P95 18.00 ms · 预算 16.67 ms"));
         assert!(!direct.contains("渲染调用"));
         status.stats.render_call = Some(FrameTimings {
@@ -456,10 +545,10 @@ mod tests {
             p95: Duration::from_millis(7),
         });
         status.speed = 0.;
-        let copied = copy_text(&status, None).unwrap_or_default();
+        let copied = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(!copied.contains("预算"));
         assert!(copied.contains("渲染调用  中位 1.50 · P95 7.00 ms"));
-        assert!(copied.contains("60 次 libmpv 调用，含同步等待"));
+        assert!(copied.contains("60 次 libmpv 调用，不含交付调度"));
         assert!(copied.contains("59 次 · 中位 16.00 ms"));
     }
 
@@ -472,7 +561,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        let copied = |status: &Status| copy_text(status, None).unwrap_or_default();
+        let copied = |status: &Status| copy_text(status, None, ViewRates::default()).unwrap_or_default();
         assert!(copied(&status).contains("\n画面增强  原画\n"));
         status.super_resolution = Enhancement {
             requested: SuperResolution::Automatic,
@@ -532,7 +621,8 @@ mod tests {
             info: Some(Arc::new(info.clone())),
             ..Status::default()
         };
-        let copied = copy_text(&status, Some("BV1xx411c7mD · CID 1".to_owned())).unwrap_or_default();
+        let copied = copy_text(&status, Some("BV1xx411c7mD · CID 1".to_owned()), ViewRates::default())
+            .unwrap_or_default();
         assert!(copied.contains("\nCDN  media.example\n"));
         assert!(copied.contains("\n视频 CDN URL  https://media.example/video.m4s"));
         assert!(copied.contains("\n音频 CDN URL  https://media.example/audio.m4s"));
@@ -575,8 +665,8 @@ mod tests {
             },
             ..Status::default()
         };
-        let initial = copy_text(&status, None).unwrap_or_default();
-        assert!(initial.contains("帧率与掉帧  59.9 / 60 fps · 丢帧 0"));
+        let initial = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
+        assert!(initial.contains("交付 / 片源  59.9 / 60 fps · 丢帧 0"));
         assert!(initial.contains("mpv 解码丢帧  0"));
         assert!(initial.contains("mpv 输出丢帧  0"));
         assert!(initial.contains("解码方式  VideoToolbox (硬解)"));
@@ -594,7 +684,7 @@ mod tests {
         };
         status.stats.av_offset_seconds = Some(0.0012);
         status.stats.buffer_seconds = Some(4.5);
-        let next = copy_text(&status, None).unwrap_or_default();
+        let next = copy_text(&status, None, ViewRates::default()).unwrap_or_default();
         assert!(next.contains("性能降级  番剧 · 质量 → 番剧 · 性能"));
         assert!(next.contains("画面增强  番剧 · 性能 · Anime4K ×2 S + CfL"));
         assert!(next.contains("音画偏移  +1.2 ms"));

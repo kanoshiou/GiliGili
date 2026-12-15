@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::sync::Arc;
 use std::{num::NonZeroU64, time::Duration};
@@ -226,7 +227,7 @@ impl DetailView {
             _task: cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_read(Priority::Background, async move {
                         let account = api.playback_account()?;
                         api.seasons().related_seasons(id, account.cookie.as_ref())
                     })
@@ -239,14 +240,7 @@ impl DetailView {
                     season.recommendations = match result {
                         Ok(cards) => SeasonRecommendations::Ready(cards),
                         Err(error) => {
-                            let reason = match error {
-                                RequestError::Retryable(_) => "请求失败",
-                                RequestError::InvalidResponse(_) => "响应格式有误",
-                                RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => {
-                                    "服务不可用"
-                                }
-                                RequestError::SignIn(_) => "需要登录",
-                            };
+                            let reason = error.diagnostic();
                             eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
                             SeasonRecommendations::Failed(error)
                         }
@@ -385,7 +379,9 @@ impl DetailView {
         season.follow.pending = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.seasons().season_follow(id, &identity.account()) })
+                .spawn_read(Priority::Interactive, async move {
+                    api.seasons().season_follow(id, &identity.account())
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 let Some(season) = view.mode.season_mut() else {

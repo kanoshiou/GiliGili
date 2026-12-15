@@ -4,7 +4,7 @@ use gpui::{
     Pixels, Point, RenderOnce, Stateful, StyleRefinement, Styled, Window, canvas, point,
     prelude::FluentBuilder as _, px,
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc};
 
 use crate::{ActiveTheme as _, ThemeStyled as _};
 use crate::{
@@ -13,17 +13,11 @@ use crate::{
     styled::{popover_ring, popover_shadow},
     v_flex,
 };
-use gpui_base::Placement;
 use gpui_base::Popover as BasePopover;
 pub use gpui_base::PopoverState;
+use gpui_base::{Placement, Presence, Transition};
 
 pub(crate) fn init(_: &mut App) {}
-
-/// How long a dropdown takes to settle into place after it opens.
-///
-/// This is shadcn/ui's figure: its popup surfaces carry `animate-in`, whose
-/// duration is 150ms.
-const DROPDOWN_ENTER_DURATION: Duration = Duration::from_millis(150);
 
 /// Where a dropdown starts out, relative to where it comes to rest.
 ///
@@ -96,7 +90,7 @@ pub(crate) fn dropdown_popup(
 
     dropdown_positioner(bounds).child(surface.with_animation(
         id,
-        Animation::new(DROPDOWN_ENTER_DURATION).with_easing(ease_out_cubic),
+        Animation::new(cx.theme().motion_tokens().duration_fast).with_easing(ease_out_cubic),
         move |surface, delta| {
             surface
                 .top(px(travel * (1. - delta)))
@@ -312,7 +306,7 @@ impl Popover {
     pub(crate) fn render_popover_content(
         anchor: Anchor,
         appearance: bool,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Stateful<Div> {
         v_flex()
@@ -320,11 +314,34 @@ impl Popover {
             .occlude()
             .tab_group()
             .when(appearance, |this| this.popover_style(cx).p_3())
+            .map(|this| enter_surface(this, "hover-card", appearance, window, cx))
             .map(|this| match anchor {
                 Anchor::TopLeft | Anchor::TopCenter | Anchor::TopRight => this.top_1(),
                 Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => this.bottom_1(),
                 Anchor::LeftCenter | Anchor::RightCenter => this.top_1(), // Fallback for centered
             })
+    }
+}
+
+pub(crate) fn enter_surface<T: Styled>(
+    surface: T,
+    id: impl Into<ElementId>,
+    shadow: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> T {
+    let progress = Presence::new((id.into(), "surface"), true)
+        .transition(Transition::new(cx.theme().motion_tokens().duration_fast))
+        .sample(window, cx)
+        .progress;
+    if progress >= 1. {
+        return surface;
+    }
+    let surface = surface.opacity(progress);
+    if shadow {
+        surface.shadow(popover_shadow(popover_ring(cx), progress.powi(3)))
+    } else {
+        surface
     }
 }
 
@@ -368,7 +385,10 @@ impl RenderOnce for Popover {
                     .id("content")
                     .occlude()
                     .tab_group()
-                    .when(appearance, |this| this.popover_style(cx).p_3())
+                    .when(appearance, |this| {
+                        let surface = this.popover_style(cx).p_3();
+                        enter_surface(surface, ElementId::View(cx.entity_id()), true, window, cx)
+                    })
                     .when_some(content, |this, content| {
                         this.child((content)(state, window, cx))
                     })
@@ -1059,7 +1079,7 @@ mod tests {
         let opening = window.debug_bounds("surface").unwrap().origin;
 
         // The animation runs on the test clock, so settling is stepped.
-        executor.advance_clock(DROPDOWN_ENTER_DURATION * 4);
+        executor.advance_clock(crate::theme::MotionTokens::default().duration_fast * 4);
         window.update(|window, cx| crate::test_redraw(window, cx));
         let settled = window.debug_bounds("surface").unwrap().origin;
 

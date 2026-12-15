@@ -1,5 +1,6 @@
 mod library;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     borrow::Cow,
     cell::{OnceCell, RefCell},
@@ -721,7 +722,9 @@ impl MainView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { request.fetch(&api, page, &identity.reader(&api)?) })
+                .spawn_read(Priority::Background, async move {
+                    request.fetch(&api, page, &identity.reader(&api)?)
+                })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
@@ -773,6 +776,7 @@ impl MainView {
                 .as_ref()
                 .map_or(SnapshotLookup::Miss, |_| request.read_snapshot(api.snapshots(), uid))
         });
+        let priority = Priority::page(cached.is_some() && mode == LoadMode::Open);
         if (state.cards(list).head.is_none() || state.cards(list).query_changed)
             && let Some(page) = cached
         {
@@ -789,7 +793,7 @@ impl MainView {
             let request_api = api.clone();
             let (request, result) = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(priority, async move {
                     let result =
                         reader.and_then(|reader| request.fetch(&request_api, NonZeroU32::MIN, &reader));
                     (request, result)
@@ -871,7 +875,7 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(hydrated), async move {
                     request
                         .season_directory()
                         .pgc_index_filters(category, reader?.cookie().as_ref())
@@ -943,7 +947,9 @@ impl MainView {
             let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { request.season_directory().pgc_schedule(reader?.cookie().as_ref()) })
+                .spawn_read(Priority::page(hydrated), async move {
+                    request.season_directory().pgc_schedule(reader?.cookie().as_ref())
+                })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;

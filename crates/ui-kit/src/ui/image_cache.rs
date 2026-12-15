@@ -1,3 +1,4 @@
+use app_core::network::{Priority, ReadContext, ReadScope};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -9,7 +10,7 @@ use gpui_kit::{
 };
 
 use super::image_policy::{Budget, Motion, Uploads, Visibility, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
-use ui_core::services::MemoryPressure;
+use ui_core::services::CachePolicy;
 use super::player::danmaku::ColoredLine;
 use super::{CoverImage, CoverSource, CoverVariant};
 use crate::gallery::pictures::{ThumbnailAsset, ThumbnailSource};
@@ -116,7 +117,7 @@ impl WindowClaims {
 }
 
 enum Status {
-    Pending,
+    Pending { scope: ReadScope, priority: Priority },
     Ready(usize),
     Failed,
 }
@@ -150,7 +151,7 @@ impl ImageCache {
                 .values()
                 .filter_map(|entry| match entry.status {
                     Status::Ready(bytes) => Some(bytes as u64),
-                    Status::Pending | Status::Failed => None,
+                    Status::Pending { .. } | Status::Failed => None,
                 })
                 .sum()
         })
@@ -159,10 +160,20 @@ impl ImageCache {
     fn ensure(cx: &mut App) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
-            cx.observe_global::<MemoryPressure>(|cx| {
-                if MemoryPressure::elevated(cx) {
+            cx.observe_global::<CachePolicy>(|cx| {
+                if CachePolicy::constrained(cx) {
+                    for claims in cx.global_mut::<Self>().windows.values_mut() {
+                        claims.nearby.clear();
+                    }
                     Self::trim(cx, None, true);
                     super::feed_cover::reclaim(cx);
+                    let app = ui_core::services::application(cx);
+                    cx.background_executor()
+                        .spawn(async move {
+                            app.catalog().release_disk_backed_cache();
+                            memory_allocator::collect();
+                        })
+                        .detach();
                 }
             })
             .detach();
@@ -216,11 +227,17 @@ impl ImageCache {
             }
             return;
         }
-        let _ = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
+        #[cfg(feature = "memory-soak")]
+        let id = image.id;
+        let _painted = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
+        #[cfg(feature = "memory-soak")]
+        if _painted.is_ok() {
+            super::feed_cover::painted(id, cx);
+        }
     }
 
     pub(super) fn pressured(cx: &App) -> bool {
-        MemoryPressure::elevated(cx) || cx.try_global::<Self>().is_some_and(|cache| cache.gpu_pressure)
+        CachePolicy::constrained(cx) || cx.try_global::<Self>().is_some_and(|cache| cache.gpu_pressure)
     }
 
     #[cfg(target_os = "macos")]
@@ -315,7 +332,7 @@ impl ImageCache {
         Self::ensure(cx);
         let key = A::key(source);
         let id = window.window_handle().window_id();
-        if !Self::ensure_started::<A>(source, &key, cx) {
+        if !Self::ensure_started::<A>(source, &key, Priority::Cover, cx) {
             cx.global_mut::<Self>()
                 .windows
                 .entry(id)
@@ -335,7 +352,7 @@ impl ImageCache {
             && cache.pending < MAX_LOADS_WHILE_WARMING
             && cache.windows.values().all(|window| window.waiting.is_empty())
         {
-            Self::ensure_started::<A>(source, &A::key(source), cx);
+            Self::ensure_started::<A>(source, &A::key(source), Priority::Background, cx);
         }
     }
 
@@ -373,7 +390,7 @@ impl ImageCache {
                     preview = Some(source);
                     best_width = size.width.get();
                 }
-                Some(Status::Pending) if !variants.contains(&requested.variant) => {
+                Some(Status::Pending { .. }) if !variants.contains(&requested.variant) => {
                     load = source;
                 }
                 _ => {}
@@ -388,7 +405,23 @@ impl ImageCache {
         Some(image)
     }
 
-    fn ensure_started<A: PageImage>(source: &A::Source, key: &ImageKey, cx: &mut App) -> bool {
+    pub(crate) fn read_context(key: &ImageKey, cx: &App) -> ReadContext {
+        match cx
+            .try_global::<Self>()
+            .and_then(|cache| cache.entries.get(key))
+            .map(|entry| &entry.status)
+        {
+            Some(Status::Pending { scope, priority }) => scope.context(*priority),
+            _ => ReadContext::current(),
+        }
+    }
+
+    fn ensure_started<A: PageImage>(
+        source: &A::Source,
+        key: &ImageKey,
+        priority: Priority,
+        cx: &mut App,
+    ) -> bool {
         let now = Instant::now();
         let cache = cx.global::<Self>();
         let expired = match cache.entries.get(key) {
@@ -413,7 +446,7 @@ impl ImageCache {
         cache.entries.insert(
             key.clone(),
             Entry {
-                status: Status::Pending,
+                status: Status::Pending { scope: ReadScope::default(), priority },
                 used: now,
                 scene_read,
                 last_visit: None,
@@ -464,7 +497,7 @@ impl ImageCache {
         let Some(entry) = cache.entries.get_mut(key) else {
             return;
         };
-        if entry.scene_read.entity_id() != load_id || !matches!(entry.status, Status::Pending) {
+        if entry.scene_read.entity_id() != load_id || !matches!(entry.status, Status::Pending { .. }) {
             return;
         }
         cache.pending -= 1;
@@ -505,7 +538,7 @@ impl ImageCache {
                 Status::Ready(bytes) if !active(key, entry) => {
                     unused.push((entry.used, bytes, key.clone()));
                 }
-                Status::Pending if cancel_inactive && !active(key, entry) => {
+                Status::Pending { .. } if cancel_inactive && !active(key, entry) => {
                     evicted.push(key.clone());
                 }
                 Status::Failed if !active(key, entry) => failures.push((entry.used, key.clone())),
@@ -529,7 +562,7 @@ impl ImageCache {
             let cache = cx.global_mut::<Self>();
             if let Some(entry) = cache.entries.remove(&key) {
                 match entry.status {
-                    Status::Pending => {
+                    Status::Pending { .. } => {
                         cache.pending -= 1;
                         freed_slot = true;
                     }

@@ -216,6 +216,14 @@ impl<'mpv> GpuRenderer<'mpv> {
         matches!(&self.output, Output::Shared(pool) if pool.hdr && pool.import_failure().is_none())
     }
 
+    pub(super) fn needs_retry(&self) -> bool {
+        self.redraw
+    }
+
+    pub(super) fn import_failed(&self) -> bool {
+        matches!(&self.output, Output::Shared(pool) if pool.import_failure().is_some())
+    }
+
     pub(super) fn redraw(&mut self) {
         self.redraw = true;
     }
@@ -226,7 +234,7 @@ impl<'mpv> GpuRenderer<'mpv> {
 
     pub(super) fn trim(&mut self) {
         match &mut self.output {
-            Output::Shared(pool) => pool.slots.retain(Slot::is_leased),
+            Output::Shared(pool) => pool.trim(),
             Output::Pixels { framebuffer, retired } => {
                 retired.retain(Slot::is_leased);
                 framebuffer.trim();
@@ -259,22 +267,15 @@ impl<'mpv> GpuRenderer<'mpv> {
         let frame = match &mut self.output {
             Output::Pixels { framebuffer, .. } => framebuffer.render(&self.context, size)?,
             Output::Shared(pool) => {
-                let frame = match pool.acquire(size, pq) {
-                    Ok(Some(slot)) => {
-                        draw(&self.context, size, slot.fbo, pq)?;
-                        slot.publish(presentation.range)
-                    }
+                match pool.render(&self.context, size, presentation.range, mirrored) {
+                    Ok(Some(frame)) => Frame::Shared(SharedFrame::DmaBuf(frame)),
                     Ok(None) => {
                         if has_frame {
                             self.context.skip_frame()?;
-                            self.redraw = true;
                         }
+                        self.redraw = true;
                         return Ok(None);
                     }
-                    Err(error) => Err(error),
-                };
-                match frame {
-                    Ok(frame) => Frame::Shared(SharedFrame::DmaBuf(frame)),
                     Err(error) => {
                         self.redraw = true;
                         let output = self.output.fallback(&error)?;
@@ -366,6 +367,7 @@ struct Framebuffer {
     gl: Rc<glow::Context>,
     fbo: glow::NativeFramebuffer,
     color: glow::NativeRenderbuffer,
+    pq: bool,
     size: [u32; 2],
 }
 
@@ -374,7 +376,7 @@ impl Framebuffer {
         unsafe {
             let fbo = gl.create_framebuffer()?;
             let color = gl.create_renderbuffer().inspect_err(|_| gl.delete_framebuffer(fbo))?;
-            Ok(Self { gl, fbo, color, size: [0, 0] })
+            Ok(Self { gl, fbo, color, pq: false, size: [0, 0] })
         }
     }
 
@@ -389,15 +391,19 @@ impl Framebuffer {
         }
     }
 
-    fn resize(&mut self, size: [u32; 2]) -> Result<(), String> {
-        if self.size == size {
+    fn resize(&mut self, size: [u32; 2], pq: bool) -> Result<(), String> {
+        if self.size == size && self.pq == pq {
             return Ok(());
         }
         let [width, height] = size.map(|axis| axis as i32);
         let status = unsafe {
             self.gl.bind_renderbuffer(glow::RENDERBUFFER, Some(self.color));
-            self.gl
-                .renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width, height);
+            self.gl.renderbuffer_storage(
+                glow::RENDERBUFFER,
+                if pq { glow::RGB10_A2 } else { glow::RGBA8 },
+                width,
+                height,
+            );
             self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
             self.gl.framebuffer_renderbuffer(
@@ -414,11 +420,28 @@ impl Framebuffer {
             return Err(format!("OpenGL 帧缓冲不可用（{status:#x}）"));
         }
         self.size = size;
+        self.pq = pq;
+        Ok(())
+    }
+
+    fn flip_into(&self, destination: glow::NativeFramebuffer) -> Result<(), String> {
+        let [w, h] = self.size.map(|side| side as i32);
+        let gl = &self.gl;
+        let error = unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.fbo));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(destination));
+            gl.blit_framebuffer(0, 0, w, h, w, 0, 0, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.get_error()
+        };
+        if error != glow::NO_ERROR {
+            return Err(format!("OpenGL 镜像输出失败（{error:#x}）"));
+        }
         Ok(())
     }
 
     fn render(&mut self, context: &RenderContext<'_>, size: [u32; 2]) -> Result<Frame, String> {
-        self.resize(size)?;
+        self.resize(size, false)?;
         draw(context, size, self.fbo, false)?;
         let pixels = read_pixels(&self.gl, self.fbo, size)?;
         Ok(Frame::Pixels(render_image(size, pixels, 0)?))

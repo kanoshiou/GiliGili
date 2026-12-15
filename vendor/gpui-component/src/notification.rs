@@ -7,31 +7,36 @@ use std::{
 };
 
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent,
-    Context, DismissEvent, ElementId, Entity, EventEmitter, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, SystemNotification,
-    SystemNotificationResponse, WeakEntity, Window, WindowId, div, prelude::FluentBuilder, px,
-    relative, rems,
+    Anchor, AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, DismissEvent,
+    ElementId, Entity, EventEmitter, FocusHandle, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, SystemNotification, SystemNotificationResponse,
+    WeakEntity, Window, WindowId, div, prelude::FluentBuilder, px, relative, rems,
 };
 use gpui_base::{
-    LogicalStyledExt as _, Toast as BaseToast, ToastManager, ToastMotion, ToastOptions, ToastStack,
-    ToastStackState, ToastTransitionStatus,
+    LogicalStyledExt as _, Presence, Toast as BaseToast, ToastManager, ToastMotion, ToastOptions,
+    ToastStack, ToastStackState, ToastTransitionStatus, Transition,
 };
 
 use crate::{
     ActiveTheme as _, Edges, Icon, IconName, Sizable as _, StyledExt, TITLE_BAR_HEIGHT,
-    animation::cubic_bezier,
     button::{Button, ButtonVariants as _},
     styled::toast_shadow,
     v_flex,
 };
 
-const NOTIFICATION_TRANSITION_DURATION: Duration = Duration::from_millis(400);
-const NOTIFICATION_EXIT_DURATION: Duration = Duration::from_millis(200);
-const NOTIFICATION_TRANSITION_OFFSET: Pixels = px(96.);
+fn toast_motion(cx: &App) -> ToastMotion {
+    let tokens = cx.theme().motion_tokens();
+    ToastMotion {
+        duration: tokens.duration_normal,
+        exit_duration: tokens.duration_fast,
+        ..ToastMotion::sonner()
+    }
+}
+
 const DEFAULT_NOTIFICATION_WIDTH: Pixels = px(382.);
 const NOTIFICATION_ADVANCE_INTERVAL: Duration = Duration::from_millis(50);
+const TRANSITION_INTERVAL: Duration = Duration::from_millis(20);
 struct DismissRequest;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -423,7 +428,16 @@ impl Render for Notification {
             None => self.icon.clone(),
             Some(type_) => Some(type_.icon(cx)),
         };
-        let placement = self.placement.unwrap_or(cx.theme().notification.placement);
+        let motion = toast_motion(cx);
+        let duration = if closing {
+            motion.exit_duration
+        } else {
+            motion.duration
+        };
+        let opacity = Presence::new("toast", !closing)
+            .transition(Transition::new(duration))
+            .sample(window, cx)
+            .progress;
 
         BaseToast::new("notification")
             .transition_status(transition_status)
@@ -437,7 +451,9 @@ impl Render for Notification {
             .border_color(cx.theme().border)
             .bg(cx.theme().tokens.popover)
             .rounded(cx.theme().radius_lg)
-            .shadow(toast_shadow(1.))
+            .opacity(opacity)
+            .when(closing && opacity == 0., |this| this.invisible())
+            .shadow(toast_shadow(opacity.powi(3)))
             .py_3p5()
             .px_4()
             .gap_3()
@@ -507,54 +523,6 @@ impl Render for Notification {
                     view.dismiss(window, cx);
                 }
             }))
-            .with_animation(
-                ElementId::NamedInteger("slide-down".into(), closing as u64),
-                Animation::new(if closing {
-                    NOTIFICATION_EXIT_DURATION
-                } else {
-                    NOTIFICATION_TRANSITION_DURATION
-                })
-                .with_easing(cubic_bezier(0.25, 0.1, 0.25, 1.)),
-                move |this, delta| {
-                    if closing {
-                        let opacity = 1. - delta;
-                        let that = this.opacity(opacity).shadow(toast_shadow(opacity.powi(3)));
-                        let y_offset = match placement {
-                            Anchor::TopLeft | Anchor::TopRight | Anchor::TopCenter => {
-                                -delta * NOTIFICATION_TRANSITION_OFFSET
-                            }
-                            Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => {
-                                delta * NOTIFICATION_TRANSITION_OFFSET
-                            }
-                            _ => px(0.),
-                        };
-                        that.top(y_offset)
-                    } else {
-                        let y_offset = match placement {
-                            Anchor::TopLeft | Anchor::TopRight | Anchor::TopCenter => {
-                                -NOTIFICATION_TRANSITION_OFFSET
-                                    + delta * NOTIFICATION_TRANSITION_OFFSET
-                            }
-                            Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => {
-                                NOTIFICATION_TRANSITION_OFFSET
-                                    - delta * NOTIFICATION_TRANSITION_OFFSET
-                            }
-                            _ => px(0.),
-                        };
-                        let opacity = delta;
-                        // GPUI paints a drop shadow *under* the card and has no
-                        // group compositing, so a card that is still translucent
-                        // does not hide its own shadow and it shows through as a
-                        // dark slab. Ramping the ink by the cube of the fade
-                        // keeps it out of sight until the card can cover it —
-                        // where this used to drop the shadow outright past a
-                        // threshold, which popped.
-                        this.top(px(0.) + y_offset)
-                            .opacity(opacity)
-                            .shadow(toast_shadow(opacity.powi(3)))
-                    }
-                },
-            )
     }
 }
 
@@ -741,7 +709,7 @@ pub struct NotificationList {
 impl NotificationList {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            notifications: ToastManager::new(ToastMotion::sonner()),
+            notifications: ToastManager::new(toast_motion(cx)),
             stacks: Vec::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
             autohide_ids: HashSet::new(),
@@ -764,18 +732,17 @@ impl NotificationList {
         // Detached rather than kept as a `Task`: the loop ends itself, and a
         // handle on the list would have to be dropped from inside its own future.
         cx.spawn_in(window, async move |view, cx| {
+            let mut interval = TRANSITION_INTERVAL;
             loop {
-                cx.background_executor()
-                    .timer(NOTIFICATION_ADVANCE_INTERVAL)
-                    .await;
-                let running = view.update_in(cx, |view, window, cx| {
+                cx.background_executor().timer(interval).await;
+                let next = view.update_in(cx, |view, window, cx| {
                     view.advance(window, cx);
-                    view.is_advancing = view.needs_clock();
-                    view.is_advancing
+                    let next = view.next_interval();
+                    view.is_advancing = next.is_some();
+                    next
                 });
-                if !matches!(running, Ok(true)) {
-                    break;
-                }
+                let Ok(Some(next)) = next else { break };
+                interval = next;
             }
         })
         .detach();
@@ -783,13 +750,17 @@ impl NotificationList {
 
     /// Whether a mounted notification is in transition or counting down to
     /// autohide. A paused countdown still needs its last sample kept current.
-    fn needs_clock(&self) -> bool {
-        self.notifications
-            .iter()
-            .any(|(id, _, status)| match status {
-                ToastTransitionStatus::Present => self.autohide_ids.contains(id),
-                ToastTransitionStatus::Starting | ToastTransitionStatus::Ending => true,
-            })
+    fn next_interval(&self) -> Option<Duration> {
+        let mut next = None;
+        for (id, _, status) in self.notifications.iter() {
+            if status != ToastTransitionStatus::Present {
+                return Some(TRANSITION_INTERVAL);
+            }
+            if self.autohide_ids.contains(id) {
+                next = Some(NOTIFICATION_ADVANCE_INTERVAL);
+            }
+        }
+        next
     }
 
     fn is_expanded(&self) -> bool {
@@ -1083,7 +1054,7 @@ impl Render for NotificationList {
             items
                 .into_iter()
                 .fold(
-                    ToastStack::new(stack_id, stack.state.clone()),
+                    ToastStack::new(stack_id, stack.state.clone()).motion(toast_motion(cx)),
                     |stack, (id, item)| stack.item(format!("{id:?}"), item),
                 )
                 .placement(anchor)
@@ -1145,8 +1116,9 @@ mod tests {
     /// Drive the dismiss animation timer + propagate the resulting `DismissEvent`
     /// so that closed notifications are removed from the list.
     fn flush_dismiss(cx: &mut VisualTestContext) {
-        cx.background_executor
-            .advance_clock(NOTIFICATION_EXIT_DURATION + Duration::from_millis(50));
+        cx.background_executor.advance_clock(
+            crate::theme::MotionTokens::default().duration_fast + Duration::from_millis(50),
+        );
         cx.run_until_parked();
     }
 
@@ -1326,8 +1298,9 @@ mod tests {
             list.close(TypeId::of::<FooKind>(), window, cx);
         });
 
-        cx.background_executor
-            .advance_clock(NOTIFICATION_EXIT_DURATION - Duration::from_millis(1));
+        cx.background_executor.advance_clock(
+            crate::theme::MotionTokens::default().duration_fast - Duration::from_millis(1),
+        );
         cx.run_until_parked();
         assert_eq!(ids(&list, cx).len(), 1);
 
@@ -1358,8 +1331,9 @@ mod tests {
         assert!(list.read_with(cx, |list, _| list.is_advancing));
 
         // Autohide expiry plus the exit transition stops the clock with it.
-        cx.background_executor
-            .advance_clock(NOTIFICATION_TRANSITION_DURATION + Duration::from_secs(5));
+        cx.background_executor.advance_clock(
+            crate::theme::MotionTokens::default().duration_normal + Duration::from_secs(5),
+        );
         cx.run_until_parked();
         flush_dismiss(cx);
         assert!(ids(&list, cx).is_empty());
@@ -1370,8 +1344,9 @@ mod tests {
             list.push(Notification::info("again").id::<BarKind>(), window, cx);
         });
         assert!(list.read_with(cx, |list, _| list.is_advancing));
-        cx.background_executor
-            .advance_clock(NOTIFICATION_TRANSITION_DURATION + Duration::from_secs(5));
+        cx.background_executor.advance_clock(
+            crate::theme::MotionTokens::default().duration_normal + Duration::from_secs(5),
+        );
         cx.run_until_parked();
         flush_dismiss(cx);
         assert!(ids(&list, cx).is_empty());
@@ -1405,8 +1380,9 @@ mod tests {
         assert!(list.read_with(cx, |list, _| list.is_advancing));
 
         // Once both have entered, nothing is left to time.
-        cx.background_executor
-            .advance_clock(NOTIFICATION_TRANSITION_DURATION + NOTIFICATION_ADVANCE_INTERVAL);
+        cx.background_executor.advance_clock(
+            crate::theme::MotionTokens::default().duration_normal + NOTIFICATION_ADVANCE_INTERVAL,
+        );
         cx.run_until_parked();
         assert!(!list.read_with(cx, |list, _| list.is_advancing));
         assert_eq!(ids(&list, cx).len(), 2);
@@ -1447,7 +1423,7 @@ mod tests {
         });
 
         cx.background_executor
-            .advance_clock(NOTIFICATION_TRANSITION_DURATION);
+            .advance_clock(crate::theme::MotionTokens::default().duration_normal);
         cx.run_until_parked();
         let note = list.read_with(cx, |list, _| {
             list.notifications
@@ -1482,7 +1458,7 @@ mod tests {
         });
 
         cx.background_executor
-            .advance_clock(NOTIFICATION_TRANSITION_DURATION);
+            .advance_clock(crate::theme::MotionTokens::default().duration_normal);
         cx.run_until_parked();
         let note = list.read_with(cx, |list, _| {
             list.notifications
@@ -1877,8 +1853,9 @@ mod tests {
             );
             window.remove_notification::<FooKind>(cx);
         });
-        cx.background_executor
-            .advance_clock(NOTIFICATION_EXIT_DURATION + Duration::from_millis(50));
+        cx.background_executor.advance_clock(
+            crate::theme::MotionTokens::default().duration_fast + Duration::from_millis(50),
+        );
         cx.run_until_parked();
 
         cx.update(|window, cx| {

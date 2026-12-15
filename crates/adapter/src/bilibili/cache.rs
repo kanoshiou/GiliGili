@@ -83,44 +83,83 @@ fn header_expiry(headers: &header::HeaderMap, kind: Kind, now: SystemTime) -> Op
     (!freshness.is_zero()).then(|| now + freshness)
 }
 
-type AssetResult = Result<Arc<[u8]>, app_core::RequestError>;
-type AssetRead = Arc<OnceLock<(u64, AssetResult)>>;
-
-#[derive(Default)]
-pub(super) struct AssetReads {
-    running: Mutex<BTreeMap<(u64, Key), AssetRead>>,
+type CredentialDigest = Option<[u8; 32]>;
+fn credential(cookie: Option<&header::HeaderValue>) -> CredentialDigest {
+    cookie.map(|cookie| Sha256::digest(cookie.as_bytes()).into())
 }
 
-impl AssetReads {
-    pub(super) fn get(
-        &self,
+#[derive(PartialEq, Eq)]
+pub(super) struct DetailKey {
+    id: super::VideoId,
+    cookie: CredentialDigest,
+    generation: u64,
+    revision: u64,
+}
+
+impl DetailKey {
+    pub(super) fn new(
+        id: &super::VideoId,
+        cookie: Option<&header::HeaderValue>,
         generation: u64,
-        key: Key,
-        limit: u64,
-        fetch: impl Fn() -> AssetResult,
-    ) -> AssetResult {
-        let id = (generation, key);
-        let lock = || self.running.lock().unwrap_or_else(|err| err.into_inner());
-        loop {
-            let read = lock().entry(id).or_default().clone();
-            let (started_limit, result) = read.get_or_init(|| (limit, fetch()));
-            let mut running = lock();
-            if running.get(&id).is_some_and(|current| Arc::ptr_eq(current, &read)) {
-                running.remove(&id);
-            }
-            drop(running);
-            match result {
-                Ok(bytes) if bytes.len() as u64 > limit => {
-                    return Err(super::http_error(super::HttpError::InvalidResponse));
-                }
-                Err(app_core::RequestError::InvalidResponse(_)) if *started_limit < limit => continue,
-                _ => return result.clone(),
-            }
+        revision: u64,
+    ) -> Self {
+        Self {
+            id: id.clone(),
+            cookie: credential(cookie),
+            generation,
+            revision,
         }
     }
 }
 
-type CredentialDigest = Option<[u8; 32]>;
+struct RecentDetail {
+    key: DetailKey,
+    expires: SystemTime,
+    bytes: Arc<[u8]>,
+}
+
+#[derive(Default)]
+pub(super) struct RecentDetails(Mutex<Vec<RecentDetail>>);
+
+impl RecentDetails {
+    fn entries(&self) -> MutexGuard<'_, Vec<RecentDetail>> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(super) fn get(&self, key: &DetailKey) -> Option<Arc<[u8]>> {
+        let now = SystemTime::now();
+        self.entries()
+            .iter()
+            .find(|entry| &entry.key == key && now < entry.expires)
+            .map(|entry| entry.bytes.clone())
+    }
+
+    pub(super) fn store(&self, key: DetailKey, expires: SystemTime, bytes: Arc<[u8]>, budget: u64) {
+        let budget = budget.min(1024 * 1024);
+        if bytes.len() as u64 > budget {
+            return;
+        }
+        let mut entries = self.entries();
+        let now = SystemTime::now();
+        entries.retain(|entry| entry.key != key && entry.expires > now);
+        entries.insert(0, RecentDetail { key, expires, bytes });
+        let mut remaining = budget;
+        entries.truncate(8);
+        entries.retain(|entry| {
+            if let Some(next) = remaining.checked_sub(entry.bytes.len() as u64) {
+                remaining = next;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    pub(super) fn clear(&self) {
+        self.entries().clear();
+    }
+}
+
 type Read<T, E> = Arc<OnceLock<Result<Cached<T>, E>>>;
 
 pub(super) struct CookieReads<T, E> {
@@ -159,7 +198,7 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
         clock: impl Fn() -> Instant,
         load: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let scope = cookie.map(|cookie| Sha256::digest(cookie.as_bytes()).into());
+        let scope = credential(cookie);
         let entry = {
             let mut entries = self.lock_entries();
             let now = clock();
@@ -174,8 +213,10 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
             }
             Arc::clone(entry)
         };
-        let result =
-            entry.get_or_init(|| load().map(|value| Cached { value, expires: clock() + self.ttl }));
+        let result = entry.get_or_init(|| {
+            app_core::network::ReadContext::shared(load)
+                .map(|value| Cached { value, expires: clock() + self.ttl })
+        });
         let mut entries = self.lock_entries();
         entries.retain(|_, entry| !matches!(entry.get(), Some(Err(_))));
         if entries.len() > Self::MAX_SCOPES {
@@ -198,66 +239,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overlapping_reads_share_one_buffer_and_do_not_retain_responses() {
-        let reads = AssetReads::default();
-        let key = Key::new(Kind::Image, [1; 32]);
-        std::thread::scope(|scope| {
-            let (started, wait) = std::sync::mpsc::channel();
-            let reads = &reads;
-            let first = scope.spawn(move || {
-                reads
-                    .get(1, key, 4, || {
-                        started.send(()).unwrap();
-                        let end = Instant::now() + Duration::from_secs(5);
-                        while !reads
-                            .running
-                            .lock()
-                            .unwrap()
-                            .values()
-                            .any(|entry| Arc::strong_count(entry) == 3)
-                        {
-                            assert!(Instant::now() < end);
-                            std::thread::yield_now();
-                        }
-                        Ok(Arc::from([1]))
-                    })
-                    .unwrap()
-            });
-            wait.recv().unwrap();
-            let second = reads.get(1, key, 8, || unreachable!()).unwrap();
-            assert!(Arc::ptr_eq(&second, &first.join().unwrap()));
-        });
-        assert!(reads.running.lock().unwrap().is_empty());
-        assert_eq!(&*reads.get(1, key, 4, || Ok(Arc::from([2]))).unwrap(), &[2]);
-    }
-
-    #[test]
-    fn shared_responses_still_enforce_the_callers_download_limit() {
-        let reads = AssetReads::default();
-        let key = Key::new(Kind::Image, [1; 32]);
-        let insert = |limit, result| {
-            reads
-                .running
-                .lock()
-                .unwrap()
-                .insert((1, key), Arc::new(OnceLock::from((limit, result))));
-        };
-        insert(8, Ok(Arc::from([1, 2, 3, 4, 5])));
-        assert!(reads.get(1, key, 4, || unreachable!()).is_err());
-        insert(4, Err(app_core::RequestError::InvalidResponse(String::new())));
-        assert_eq!(&*reads.get(1, key, 8, || Ok(Arc::from([2]))).unwrap(), &[2]);
-    }
-
-    #[test]
-    fn changed_generation_never_joins_an_earlier_fetch() {
-        let reads = AssetReads::default();
-        let key = Key::new(Kind::Image, [1; 32]);
-        let result = reads.get(1, key, 4, || {
-            assert_eq!(&*reads.get(2, key, 4, || Ok(Arc::from([2])))?, &[2]);
-            Err(app_core::RequestError::Retryable(String::new()))
-        });
-        assert!(result.is_err());
-        assert!(reads.running.lock().unwrap().is_empty());
+    fn details_are_short_lived_and_isolated_across_accounts_writes_and_cache_clears() {
+        let cache = RecentDetails::default();
+        let id = super::super::VideoId::Av(std::num::NonZeroU64::MIN);
+        let first = header::HeaderValue::from_static("user=one");
+        let second = header::HeaderValue::from_static("user=two");
+        let key = || DetailKey::new(&id, Some(&first), 1, 0);
+        let expires = SystemTime::now() + Duration::from_secs(15);
+        cache.store(key(), expires, Arc::from([1, 2]), 4);
+        assert_eq!(cache.get(&key()).as_deref(), Some([1, 2].as_slice()));
+        assert!(cache.get(&DetailKey::new(&id, Some(&second), 1, 0)).is_none());
+        assert!(cache.get(&DetailKey::new(&id, Some(&first), 2, 0)).is_none());
+        assert!(cache.get(&DetailKey::new(&id, Some(&first), 1, 1)).is_none());
+        cache.store(key(), SystemTime::UNIX_EPOCH, Arc::from([3]), 4);
+        assert!(cache.get(&key()).is_none());
+        cache.store(key(), expires, Arc::from([1, 2]), 0);
+        assert!(cache.get(&key()).is_none());
     }
 
     #[test]

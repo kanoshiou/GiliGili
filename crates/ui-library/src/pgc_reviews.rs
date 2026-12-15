@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -310,7 +311,7 @@ impl PgcReviews {
         self.list_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     api.reviews()
                         .pgc_reviews(media_id, kind, sort, cursor.as_ref(), cookie.as_ref())
                 })
@@ -358,7 +359,9 @@ impl PgcReviews {
         self.own_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.reviews().own_pgc_short_review(media_id, &cookie) })
+                .spawn_read(Priority::Interactive, async move {
+                    api.reviews().own_pgc_short_review(media_id, &cookie)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.own_request.take();

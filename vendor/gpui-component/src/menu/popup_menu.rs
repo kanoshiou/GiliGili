@@ -1831,6 +1831,7 @@ impl Render for PopupMenu {
             .on_action(cx.listener(Self::dismiss))
             .on_mouse_down_out(cx.listener(Self::on_mouse_down_out))
             .popover_style(cx)
+            .map(|surface| crate::popover::enter_surface(surface, "popup-menu", true, window, cx))
             .text_color(cx.theme().popover_foreground)
             .relative()
             .occlude()

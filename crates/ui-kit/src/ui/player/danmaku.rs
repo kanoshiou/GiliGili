@@ -80,6 +80,7 @@ pub struct Overlay {
 #[derive(Default)]
 struct State {
     clock: Clock,
+    paints: super::statistics::PaintRate,
     next_paint: Option<f64>,
     seek_revision: u64,
     layout: Option<Layout>,
@@ -177,6 +178,10 @@ impl VisibleMask<'_> {
 }
 
 impl Overlay {
+    pub fn fps(&self) -> Option<f64> {
+        self.state.borrow().paints.fps()
+    }
+
     pub fn set_video_clock(&self, clock: Clock, window: &mut Window, cx: &mut Context<Self>) {
         let mut state = self.state.borrow_mut();
         if state.clock == clock && clock.position(Instant::now()).is_none_or(|(_, moving)| !moving) {
@@ -229,11 +234,16 @@ impl Overlay {
                 interactive.then(|| hitbox_state.borrow_mut().interaction.prepaint(bounds, window))
             },
             move |bounds, hitbox, window, cx| {
+                if !window.is_visible() || bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    state.borrow_mut().interaction.clear();
+                    return;
+                }
                 let painting = state.clone();
                 window.paint_region(bounds, cx, move |window, cx| {
                     let mut frame = painting.borrow_mut();
                     let State {
                         clock,
+                        paints,
                         next_paint,
                         seek_revision: current_revision,
                         layout,
@@ -329,6 +339,9 @@ impl Overlay {
                     }
                     let has_animation = layout.has_animation();
                     let animate = moving && has_animation;
+                    if animate {
+                        paints.record(frame_time);
+                    }
                     *next_paint = match timeline {
                         Timeline::Video { .. } if !moving && has_animation => Some(position),
                         Timeline::Video { .. } if !has_animation => layout.next_visual_change(),

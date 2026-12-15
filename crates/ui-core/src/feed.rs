@@ -14,6 +14,7 @@ use futures_util::{FutureExt, future::Shared};
 use gpui_kit::{App, Global, Pixels, Point, Task, Window, WindowId};
 use http::HeaderValue;
 
+use crate::network::{Priority, ReadExecutor, ReadTask};
 use crate::{incognito::Incognito, services::LocalHistory};
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -31,7 +32,7 @@ impl PlatformBlocks {
     }
 }
 
-pub type PreparedDetail = Shared<Task<Option<(PlaybackAccount, VideoDetail)>>>;
+pub type PreparedDetail = Shared<ReadTask<Option<(PlaybackAccount, VideoDetail)>>>;
 
 #[derive(Default)]
 pub struct VideoIntent {
@@ -72,7 +73,7 @@ impl VideoIntent {
         if !pressed
             && (!window.is_window_active()
                 || cx.global::<Incognito>().is_enabled()
-                || crate::services::MemoryPressure::elevated(cx))
+                || crate::services::CachePolicy::constrained(cx))
         {
             return;
         }
@@ -105,7 +106,7 @@ impl VideoIntent {
             return;
         }
         if pressed {
-            Self::prepare(gpui::Priority::High, cx);
+            Self::prepare(Priority::Playback, cx);
         } else {
             let handle = window.window_handle();
             let task = cx.spawn(async move |cx| {
@@ -115,7 +116,7 @@ impl VideoIntent {
                         && window.is_window_hovered()
                         && (window.mouse_position() - origin).magnitude() <= 6.
                     {
-                        Self::prepare(gpui::Priority::Low, cx);
+                        Self::prepare(Priority::Background, cx);
                     }
                 });
             });
@@ -123,7 +124,7 @@ impl VideoIntent {
         }
     }
 
-    fn prepare(priority: gpui::Priority, cx: &mut App) {
+    fn prepare(priority: Priority, cx: &mut App) {
         let api = crate::services::application(cx);
         let intent = cx.global::<Self>();
         let Some(target) = &intent.target else { return };
@@ -135,7 +136,7 @@ impl VideoIntent {
         }
         let slot = intent.slot.clone();
         let id = target.id.clone();
-        let task = cx.background_executor().spawn_with_priority(priority, async move {
+        let task = cx.background_executor().spawn_read(priority, async move {
             let _slot = slot;
             let account = api.playback_account().ok()?;
             let detail = api

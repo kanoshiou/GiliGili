@@ -181,7 +181,7 @@ impl DetailView {
             });
         };
         let (frame, picture) =
-            render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output);
+            render_frame(player.as_ref(), fit, status.display_size, &self.frame, available, output, cx);
         stage.flex().items_center().justify_center().child(frame).children(
             self.danmaku_overlay(status, progress, false, picture, None, cx)
                 .map(|overlay| div().absolute().inset_0().child(overlay)),
@@ -195,7 +195,7 @@ impl PipSource for DetailView {
     }
 
     fn pip_changed(&mut self, window: &Window, cx: &App) {
-        self.sync_idle_sleep_inhibition(window, cx);
+        self.sync_playback_resources(window, cx);
         self.sync_menu_controls(window, cx);
     }
 

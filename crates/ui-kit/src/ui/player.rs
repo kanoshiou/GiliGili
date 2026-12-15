@@ -484,9 +484,9 @@ pub fn presence(
     let duration = if immediate {
         tokens.duration_instant
     } else if visible {
-        tokens.duration_fast
+        tokens.duration_hover
     } else {
-        tokens.duration_normal
+        tokens.duration_fast
     };
     Presence::new(id.into(), visible)
         .transition(Transition::new(duration))
@@ -566,7 +566,6 @@ impl Hint {
 }
 
 const WAIT_DELAY: Duration = Duration::from_millis(200);
-const WAIT_SCRIM_EXIT: Duration = Duration::from_millis(150);
 const WAIT_SPINNER_PERIOD: Duration = Duration::from_millis(900);
 
 #[derive(IntoElement)]
@@ -620,7 +619,7 @@ impl gpui_kit::RenderOnce for Waiting {
         let duration = if visible.is_some() {
             Duration::ZERO
         } else {
-            WAIT_SCRIM_EXIT
+            super::motion::MENU
         };
         let scrim = Presence::new("player-wait-scrim", visible.is_some())
             .transition(Transition::new(duration))
@@ -635,7 +634,7 @@ impl gpui_kit::RenderOnce for Waiting {
                 waiting.bg(black().opacity(0.25 * scrim.progress))
             })
             .children(visible.map(|(label, elapsed)| {
-                let angle = if cx.reduce_motion() {
+                let angle = if !window.is_window_active() || !window.is_visible() || cx.reduce_motion() {
                     -TAU / 4.
                 } else {
                     window.request_animation_frame();

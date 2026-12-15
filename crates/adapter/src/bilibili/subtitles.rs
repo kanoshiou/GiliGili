@@ -42,6 +42,7 @@ impl Api {
     fn subtitle_body(&self, track: &OnlineTrack, referer: &str) -> Result<String, RequestError> {
         self.transport
             .get(track.url().as_str())
+            .limit(BODY_LIMIT)
             .header(header::REFERER, referer)
             .call()
             .map_err(http_error)?

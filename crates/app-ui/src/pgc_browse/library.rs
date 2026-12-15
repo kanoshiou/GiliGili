@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
@@ -489,7 +490,7 @@ impl MainView {
             let cancel = is_cancelled.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     FollowLibrary::load(request.season_directory(), kind, &identity.account(), || {
                         cancel.load(Ordering::Relaxed)
                     })
@@ -526,7 +527,7 @@ impl MainView {
             let request = api.clone();
             let history = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Background, async move {
                     FollowLibrary::watch_history(
                         request.season_directory(),
                         identity.account().cookie,

@@ -80,11 +80,21 @@ impl Default for PageSnapshotCache {
 impl Global for PageSnapshotCache {}
 
 impl PageSnapshotCache {
+    #[cfg(feature = "memory-soak")]
+    pub(crate) fn usage(cx: &App) -> (usize, usize) {
+        cx.try_global::<Self>().map_or((0, 0), |cache| {
+            (cache.0.pages.len(), cache.0.pages.iter().map(|page| page.bytes).sum())
+        })
+    }
+
     pub(crate) fn new_snapshot(
         key: VisitKey,
         snapshot: PageSnapshot,
         cx: &mut App,
     ) -> Option<SnapshotRevision> {
+        if ui_core::services::CachePolicy::constrained(cx) {
+            return None;
+        }
         let bytes = snapshot.estimated_bytes();
         cx.default_global::<Self>().0.insert(key, Rc::new(snapshot), bytes)
     }

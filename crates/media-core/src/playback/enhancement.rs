@@ -197,10 +197,22 @@ impl VideoCapabilities {
         source: Option<[u32; 2]>,
         size: [u32; 2],
     ) -> [u32; 2] {
-        if self.backend != FrameBackend::Pixels
-            && matches!(pipeline, Some(EnhancementPipeline::D3d11 | EnhancementPipeline::Bilinear))
+        let Some([w, h]) = source else {
+            return size;
+        };
+        if self.backend == FrameBackend::Pixels || w == 0 || h == 0 {
+            return size;
+        }
+        let [width, height] = size;
+        let aspect_error = (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width));
+        if matches!(
+            pipeline,
+            None | Some(EnhancementPipeline::D3d11 | EnhancementPipeline::Bilinear)
+        ) && w <= width
+            && h <= height
+            && aspect_error <= u64::from(w.max(h))
         {
-            source.unwrap_or(size)
+            [w, h]
         } else {
             size
         }
@@ -453,6 +465,23 @@ mod tests {
         );
         caps.backend = FrameBackend::Pixels;
         assert_eq!(caps.render_size(Some(EnhancementPipeline::Bilinear), input, output), output);
+    }
+
+    #[test]
+    fn shared_frames_skip_redundant_upscaling_but_keep_filters_and_pixel_aspect() {
+        let source = Some([1280, 720]);
+        let full = [3840, 2160];
+        for backend in [FrameBackend::D3d11, FrameBackend::DmaBuf, FrameBackend::CoreVideo] {
+            let caps = VideoCapabilities { backend, ..Default::default() };
+            assert_eq!(caps.render_size(None, source, full), [1280, 720]);
+            assert_eq!(caps.render_size(None, source, [640, 360]), [640, 360]);
+            assert_eq!(caps.render_size(None, Some([720, 576]), full), full);
+            assert_eq!(
+                caps.render_size(Some(EnhancementPipeline::Preset(SuperResolution::Fsr)), source, full),
+                full
+            );
+        }
+        assert_eq!(VideoCapabilities::default().render_size(None, source, full), full);
     }
 
     #[test]

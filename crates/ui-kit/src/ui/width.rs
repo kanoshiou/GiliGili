@@ -22,8 +22,6 @@ pub const MIN_READING_WIDTH: f32 = 440.;
 const SNAP_DISTANCE: f32 = 16.;
 const DRAG_THRESHOLD: f32 = 3.;
 const RAIL_HOVER_DELAY: Duration = Duration::from_millis(120);
-const RAIL_FADE: Duration = Duration::from_millis(100);
-const HUD_FADE: Duration = Duration::from_millis(180);
 
 pub trait WidthTarget: Copy + Eq + 'static {
     fn delayed(self) -> bool {
@@ -182,7 +180,11 @@ impl<T: WidthTarget> WidthResize<T> {
         window: &mut Window,
         cx: &mut gpui_kit::App,
     ) -> Option<Div> {
-        let fade = if self.released { HUD_FADE } else { Duration::ZERO };
+        let fade = if self.released {
+            super::motion::MENU
+        } else {
+            Duration::ZERO
+        };
         let presence = Presence::new("content-width-hud", dragging)
             .transition(Transition::new(fade))
             .sample(window, cx);
@@ -332,7 +334,7 @@ pub trait WidthHost: Sized + 'static {
         let mut rail = rail.id(id);
         let opacity = if target.delayed() {
             let duration = if state == ResizeHandleState::Hovered {
-                RAIL_FADE
+                super::motion::HOVER
             } else {
                 Duration::ZERO
             };

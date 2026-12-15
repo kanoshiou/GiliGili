@@ -4,7 +4,7 @@ use app_core::favorites::{FavoriteResource, Folder, ResourceId, ResourceKind};
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
     Pixels, Window,
-    base::{Transition, TransitionState, animation::ease_in_out_cubic},
+    base::{Transition, TransitionState},
     component::ActiveTheme,
     point, px,
 };
@@ -201,8 +201,7 @@ impl Element for OrderRow {
                 position.revision = self.revision;
             }
             position.y = y;
-            let policy =
-                Transition::new(cx.theme().motion_tokens().duration_fast).ease(ease_in_out_cubic);
+            let policy = Transition::new(cx.theme().motion_tokens().duration_hover);
             let sample = position.transition.sample(position.target, policy, window, cx);
             (sample.value - position.target, position)
         });

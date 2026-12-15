@@ -129,6 +129,14 @@ impl<'mpv> D3d11Renderer<'mpv> {
         matches!(&self.output, Output::Shared(shared) if shared.target.supports_hdr() && shared.feedback.failure().is_none())
     }
 
+    pub(super) fn needs_retry(&self) -> bool {
+        self.redraw
+    }
+
+    pub(super) fn import_failed(&self) -> bool {
+        matches!(&self.output, Output::Shared(shared) if shared.feedback.failure().is_some())
+    }
+
     pub(super) fn redraw(&mut self) {
         self.redraw = true;
     }

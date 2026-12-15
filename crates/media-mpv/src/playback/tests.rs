@@ -115,6 +115,49 @@ fn changing_the_shader_restarts_profiling_before_the_next_sample() {
 }
 
 #[test]
+fn hidden_video_advances_without_frames_and_repaints_a_paused_seek_on_return() {
+    let backend = MpvBackend::default();
+    let video = video();
+    let (player, mut updates) = start(&backend, video.path(), false);
+    next_matching(&mut updates, |update| update.frame.is_some());
+    let gate = player.output_gate();
+    gate.set_video_visible(false);
+    player.send(Command::SetVolume(12));
+    let hidden = next_matching(&mut updates, |update| {
+        update.status.as_ref().is_some_and(|status| status.volume == Some(12))
+    });
+    assert!(hidden.frame.is_none());
+    let start = hidden.status.unwrap().position;
+    next_matching(&mut updates, |update| {
+        assert!(update.frame.is_none());
+        update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == Phase::Playing && status.position > start)
+    });
+    player.send(Command::SetPaused(true));
+    player.send(Command::SeekTo { position: 4., revision: 1 });
+    next_matching(&mut updates, |update| {
+        assert!(update.frame.is_none());
+        update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == Phase::Paused && status.seek_revision == 1)
+    });
+    gate.set_video_visible(true);
+    next_matching(&mut updates, |update| update.frame.is_some());
+    player.send(Command::SetPaused(false));
+    next_matching(&mut updates, |update| {
+        update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.phase == Phase::Playing && status.position > 4.)
+    });
+    drop(player);
+    backend.wait_for_stopped_players();
+}
+
+#[test]
 fn a_suspended_player_repaints_after_resuming_paused() {
     let backend = MpvBackend::default();
     let video = video();
@@ -261,7 +304,7 @@ fn preview_volume_and_session_do_not_replace_regular_playback() {
     let (preview, mut updates) = backend
         .start_preview(Source::File(video.path().to_owned()), String::new(), options, "GiliGili test")
         .unwrap();
-    preview.audio_gate().set_muted(true);
+    preview.output_gate().set_muted(true);
     let first = next_matching(&mut updates, |update| update.frame.is_some());
     assert!(
         first
@@ -275,9 +318,9 @@ fn preview_volume_and_session_do_not_replace_regular_playback() {
             .as_ref()
             .is_some_and(|status| status.phase == Phase::Playing && status.position > 0.)
     });
-    assert!(regular.is_running() && !regular.audio_gate().muted());
+    assert!(regular.is_running() && !regular.output_gate().muted());
     preview.send(Command::SetVolume(28));
-    preview.audio_gate().set_muted(false);
+    preview.output_gate().set_muted(false);
     next_matching(&mut updates, |update| {
         update.status.as_ref().is_some_and(|status| status.volume == Some(28))
     });
@@ -610,5 +653,61 @@ fn interpolation_keeps_original_pts_and_recovers_from_speed_changes_and_seeks() 
         }
     }
     drop(next);
+    backend.wait_for_stopped_players();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires DMA-BUF and native fence support"]
+fn paused_mirror_stays_shared_and_import_failure_recovers_without_playing() {
+    use media_core::playback::{Frame, Target};
+    let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+    video.write_all(b"YUV4MPEG2 W64 H32 F24:1 Ip A1:1 C420jpeg\n").unwrap();
+    for _ in 0..8 {
+        video.write_all(b"FRAME\n").unwrap();
+        for _ in 0..32 {
+            video.write_all(&[32; 32]).unwrap();
+            video.write_all(&[224; 32]).unwrap();
+        }
+        video.write_all(&[128; 1024]).unwrap();
+    }
+    let backend = MpvBackend::default();
+    let mut options = video_options(true);
+    options.target = Some(Target::DmaBuf(video_frame::linux::Target {
+        render_node: "/dev/dri/renderD128".into(),
+        hdr: false,
+    }));
+    let (player, mut updates) = backend
+        .start(Source::File(video.path().into()), String::new(), options, "GiliGili test")
+        .unwrap();
+    player.resize(128., 64., 1.);
+    let shared = |updates: &mut Updates| {
+        let update = next_matching(updates, |u| u.frame.is_some());
+        let Some(Frame::Shared(frame)) = update.frame else {
+            panic!("expected DMA-BUF")
+        };
+        assert_eq!(frame.size(), [64, 32]);
+        frame
+    };
+    let first = shared(&mut updates);
+    let capture = |frame| {
+        complete(player.capture(frame), Instant::now() + Duration::from_secs(5))
+            .unwrap()
+            .into_bgra()
+    };
+    let normal = capture(first);
+    assert!(normal.get_pixel(8, 8)[0] < normal.get_pixel(56, 8)[0]);
+    player.send(Command::SetMirror(true));
+    let mirrored = shared(&mut updates);
+    let image = capture(mirrored.clone());
+    assert!(image.get_pixel(8, 8)[0] > image.get_pixel(56, 8)[0]);
+    mirrored.reject_import(|| "test import failure".into());
+    let fallback = next_matching(&mut updates, |u| matches!(u.frame, Some(Frame::Pixels(_))));
+    let Some(Frame::Pixels(image)) = fallback.frame else {
+        unreachable!()
+    };
+    let image = image.into_bgra();
+    assert!(image.get_pixel(8, 8)[0] > image.get_pixel(image.width() - 8, 8)[0]);
+    drop(player);
     backend.wait_for_stopped_players();
 }

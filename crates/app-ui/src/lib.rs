@@ -13,6 +13,8 @@ mod offline_view;
 mod pgc_browse;
 mod playback;
 mod startup;
+#[cfg(feature = "memory-soak")]
+pub mod soak;
 
 use std::{
     cell::{Cell, RefCell},
@@ -215,6 +217,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    page_fade: navigation::chrome::PageFade,
     theater_view: Option<TheaterView>,
     playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
@@ -284,9 +287,6 @@ impl MainView {
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
             view.settings = settings.clone();
-            if cx.reduce_motion() {
-                view.reduce_live_preview_motion(window, cx);
-            }
             if !view.settings.media.home_mini_player {
                 view.close_embedded_player(window, cx);
             }
@@ -438,6 +438,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            page_fade: Default::default(),
             theater_view: None,
             playback_return: navigation::PlaybackReturn::default(),
             history_swipe: HistorySwipe::default(),
@@ -479,8 +480,8 @@ impl MainView {
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
-        cx.observe_global::<ui_core::services::MemoryPressure>(|_, cx| {
-            if ui_core::services::MemoryPressure::elevated(cx) {
+        cx.observe_global::<ui_core::services::CachePolicy>(|_, cx| {
+            if ui_core::services::CachePolicy::constrained(cx) {
                 ui_core::feed::VideoIntent::clear(cx);
             }
         })
@@ -1591,6 +1592,7 @@ impl MainView {
             }
             _ => {
                 if departure != Departure::SameView {
+                    self.leave_home_feed();
                     self.history.archive_inactive(&route, cx);
                 }
                 None
@@ -1746,6 +1748,8 @@ impl MainView {
                     view.stop_card_previews(Some(window), cx);
                     return;
                 }
+                #[cfg(any(target_os = "macos", windows))]
+                gpui_kit::base::apply_system_reduce_motion(cx);
                 if let Route::Dynamics { view, .. } = view.history.current()
                     && view.read(cx).feed_tab().is_some()
                 {
@@ -1772,8 +1776,8 @@ impl MainView {
             Route::Detail { view, .. } => {
                 view.update(cx, |detail, cx| detail.visibility_changed(visibility, cx))
             }
-            Route::Live { view, .. } if !visibility.is_visible() => {
-                view.update(cx, |live, cx| live.hide_overlay(cx))
+            Route::Live { view, .. } => {
+                view.update(cx, |live, cx| live.visibility_changed(visibility.is_visible(), cx))
             }
             _ => {}
         }
@@ -2077,6 +2081,11 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui_core::services::CachePolicy::record_activity(cx);
+        if cx.reduce_motion() {
+            self.reduce_live_preview_motion(window, cx);
+            self.reduce_feed_preview_motion(window, cx);
+        }
         let image_scope = self.history.current().image_claim_scope();
         ui::begin_image_cache_frame(window, self.history.current_visit_id(), image_scope, cx);
         let feed_cover_frame = match self.history.current() {
@@ -2117,7 +2126,8 @@ impl Render for MainView {
         let [viewport, mut height] =
             navigation::chrome::workspace_size(window, scale, player_fullscreen);
         let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
-        let sidebar_width = sidebar.as_ref().map(|layout| layout.width);
+        let sliding = sidebar.as_ref().is_some_and(|layout| layout.reserved != layout.width);
+        let sidebar_width = sidebar.as_ref().map(|layout| layout.reserved);
         let width = viewport - sidebar_width.unwrap_or(0.);
         let bottom_navigation = !player_fullscreen && !theater && sidebar.is_none();
         if bottom_navigation {
@@ -2337,6 +2347,12 @@ impl Render for MainView {
             })
             .on_scroll(cx.listener(Self::swipe_history))
             .child(content)
+            .children(self.page_fade.layer(
+                self.history.current_visit_id(),
+                !self.history.current().is_playback(),
+                palette,
+                cx,
+            ))
             .child(self.swipe_cue.clone());
         let workspace =
             div()
@@ -2514,26 +2530,33 @@ impl Render for MainView {
             .children(titlebar)
             .children(toolbar)
             .child(
-                div().flex().flex_1().min_h_0().children(sidebar_bar).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .children(self.link_status.as_ref().map(|status| {
-                            div()
-                                .px_4()
-                                .py_2()
-                                .text_sm()
-                                .text_color(rgb(palette.muted))
-                                .child(status.clone())
-                        }))
-                        .child(content)
-                        .children(self.audio_bar(palette, cx))
-                        .children(mini_player),
-                ),
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(sliding, |row| row.overflow_hidden())
+                    .children(sidebar_bar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .when(sliding, |body| body.flex_none().w(px(width)))
+                            .min_w_0()
+                            .min_h_0()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .children(self.link_status.as_ref().map(|status| {
+                                div()
+                                    .px_4()
+                                    .py_2()
+                                    .text_sm()
+                                    .text_color(rgb(palette.muted))
+                                    .child(status.clone())
+                            }))
+                            .child(content)
+                            .children(self.audio_bar(palette, cx))
+                            .children(mini_player),
+                    ),
             )
             .children(bar)
             .children(self.gallery.clone())
@@ -2546,6 +2569,15 @@ pub fn run(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl Backend + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+) {
+    run_with(local, playback_backend, connect, |_, _| {});
+}
+
+fn run_with(
+    local: impl LocalData<Settings> + 'static,
+    playback_backend: impl Backend + 'static,
+    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
 ) {
     #[cfg(any(target_os = "linux", windows))]
     let activations = match platform::desktop::links::start() {
@@ -2589,6 +2621,9 @@ pub fn run(
     };
     app.run(move |cx| {
         gpui_kit::init(cx);
+        gpui_kit::component::tooltip::TooltipDefaults::new()
+            .with_move_transition(false)
+            .install(cx);
         ui::icons::install(cx);
         let (data, fonts) = startup.finish().unwrap_or_else(|error| {
             local.record_error("无法初始化网络", &error);
@@ -2615,6 +2650,12 @@ pub fn run(
         application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());
         cx.set_global(incognito);
         SuspendedPlayback::init(ui::release_visit_images, cx);
+        cx.observe_global::<ui_core::services::CachePolicy>(|cx| {
+            if ui_core::services::CachePolicy::constrained(cx) {
+                navigation::PageSnapshotCache::clear(cx);
+            }
+        })
+        .detach();
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         let window_prefs = settings.window;
         sponsor::init(&settings.segments, cx);
@@ -2658,7 +2699,11 @@ pub fn run(
                         })
                         .detach();
                 });
-                cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
+                cx.new(|cx| {
+                    let view = MainView::new(startup, settings_error, true, window, cx);
+                    started(window, cx);
+                    view
+                })
             })
         });
         cx.spawn(async move |cx| {

@@ -15,6 +15,8 @@ pub mod live_events;
 pub mod live_interaction;
 pub mod messages;
 mod network;
+#[cfg(feature = "memory-soak")]
+pub(crate) mod soak;
 pub mod pgc;
 pub mod pgc_browse;
 pub mod pgc_reviews;
@@ -44,7 +46,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use url::Url;
 
-use app_core::network::NetworkPrefs;
+use app_core::network::{NetworkFailure, NetworkPrefs};
 pub(crate) use app_core::{
     Collection, Episode, RequestError, SITE, VideoDetail, VideoPart, bili_image_host, https_url,
     image_url, original_image_url,
@@ -91,7 +93,7 @@ impl Origin {
 pub(crate) struct Api {
     transport: Transport,
     cache: Arc<dyn ResponseCache>,
-    asset_reads: Arc<cache::AssetReads>,
+    recent_details: Arc<cache::RecentDetails>,
     wbi_keys: Arc<cache::CookieReads<[u8; 64], signing::WbiError>>,
     blocklists: Arc<cache::CookieReads<HashSet<NonZeroU64>, RequestError>>,
 }
@@ -170,7 +172,7 @@ impl Api {
         Ok(Self {
             transport: Transport::new(prefs)?,
             cache,
-            asset_reads: Arc::default(),
+            recent_details: Arc::default(),
             wbi_keys: Arc::new(cache::CookieReads::new(signing::WBI_KEY_TTL)),
             blocklists: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
         })
@@ -198,30 +200,20 @@ impl Api {
         } else {
             self.cache.generation()
         };
-        self.asset_reads.get(generation, key, size_limit, || {
-            if public {
-                let (current, cached) = self.cache.lookup(key);
-                if let Some(bytes) = cached
-                    && current == generation
-                {
-                    return Ok(bytes);
-                }
-            }
-            let mut response = self
-                .transport
-                .get(url.clone())
-                .header(header::REFERER, SITE)
-                .call()
-                .map_err(http_error)?;
-            let bytes: Arc<[u8]> = response.read_bytes(size_limit).map_err(http_error)?.into();
-            if public
-                && let Some(expires) = cache::expiry(&response, &url, kind)
-                && (kind == Kind::Network || image::guess_format(&bytes).is_ok())
-            {
-                self.cache.store(generation, key, bytes.clone(), expires);
-            }
-            Ok(bytes)
-        })
+        let (response, bytes) = self
+            .transport
+            .get(url.clone())
+            .header(header::REFERER, SITE)
+            .limit(size_limit)
+            .asset(generation)
+            .map_err(http_error)?;
+        if public
+            && let Some(expires) = cache::expiry(&response, &url, kind)
+            && (kind == Kind::Network || image::guess_format(&bytes).is_ok())
+        {
+            self.cache.store(generation, key, bytes.clone(), expires);
+        }
+        Ok(bytes)
     }
 
     fn public_envelope<T: DeserializeOwned>(
@@ -249,12 +241,11 @@ impl Api {
         if let PublicEndpoint::Popular = endpoint {
             request = request.no_redirect().header(header::ORIGIN, WEB_ORIGIN);
         }
-        let mut response = request.call().map_err(http_error)?;
+        let (response, bytes) = request.bytes().map_err(http_error)?;
         if !response.status().is_success() {
             return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
         }
         let expires = cache::expiry(&response, &url, Kind::Network);
-        let bytes = response.read_bytes(network::BODY_LIMIT).map_err(http_error)?;
         let wire = serde_json::from_slice(&bytes).map_err(|error| http_error(error.into()))?;
         let envelope = Envelope::decode(wire)?;
         self.transport.observe_api_code(response.url(), envelope.code);
@@ -262,7 +253,7 @@ impl Api {
             && envelope.code == 0
             && envelope.data.is_some()
         {
-            self.cache.store(generation, key, bytes.into(), expires);
+            self.cache.store(generation, key, bytes, expires);
         }
         Ok(envelope)
     }
@@ -334,16 +325,25 @@ impl app_core::Catalog for Api {
 
     fn clear_cache(&self) {
         self.cache.clear();
+        self.transport.invalidate();
+        self.recent_details.clear();
         self.wbi_keys.clear();
         self.blocklists.clear();
     }
 
+    fn release_disk_backed_cache(&self) {
+        self.cache.release_disk_backed();
+    }
+
     fn set_cache_max_bytes(&self, max_bytes: u64) {
         self.cache.set_max_bytes(max_bytes);
+        self.recent_details.clear();
     }
 
     fn set_persist_enabled(&self, enabled: bool) {
         self.cache.set_persist_enabled(enabled);
+        self.transport.invalidate();
+        self.recent_details.clear();
     }
 
     fn detail_for_playback(
@@ -352,6 +352,18 @@ impl app_core::Catalog for Api {
         cookie: Option<&HeaderValue>,
         authenticated: bool,
     ) -> Result<VideoDetail, RequestError> {
+        self.video_detail(id, cookie, authenticated)?
+            .into_video(id, authenticated)
+    }
+}
+
+impl Api {
+    fn video_detail(
+        &self,
+        id: &VideoId,
+        cookie: Option<&HeaderValue>,
+        authenticated: bool,
+    ) -> Result<Detail, RequestError> {
         let aid;
         let query = match id {
             VideoId::Bv(bvid) => ("bvid", bvid.as_str()),
@@ -360,13 +372,33 @@ impl app_core::Catalog for Api {
                 ("aid", aid.as_str())
             }
         };
-        let response = if cookie.is_none() && !authenticated {
-            self.public_envelope(PublicEndpoint::VideoDetail, [query])?
-        } else {
-            self.get_envelope(PublicEndpoint::VideoDetail.path(), SITE, [query], cookie)?
+        if cookie.is_none() && !authenticated {
+            return self
+                .public_envelope::<Detail>(PublicEndpoint::VideoDetail, [query])?
+                .into_data()?
+                .checked_id(id);
+        }
+        let key = cache::DetailKey::new(id, cookie, self.cache.generation(), self.transport.revision());
+        let decode = |bytes: &[u8]| {
+            let wire = serde_json::from_slice(bytes).map_err(|err| http_error(err.into()))?;
+            Envelope::<Detail>::decode(wire)
         };
-        let data: Detail = response.into_data()?;
-        data.into_video(id, authenticated)
+        if let Some(bytes) = self.recent_details.get(&key) {
+            return decode(&bytes)?.into_data();
+        }
+        let request = self.envelope_request(PublicEndpoint::VideoDetail.path(), SITE, [query], cookie);
+        let (response, bytes) = request.no_redirect().bytes().map_err(http_error)?;
+        if !response.status().is_success() {
+            return Err(http_error(HttpError::StatusCode(response.status().as_u16())));
+        }
+        let envelope = decode(&bytes)?;
+        self.transport.observe_api_code(response.url(), envelope.code);
+        let detail = envelope.into_data()?.checked_id(id)?;
+        if let Some(expires) = cache::expiry(&response, response.url(), Kind::Network) {
+            self.recent_details
+                .store(key, expires, bytes, self.cache.stats().max_bytes);
+        }
+        Ok(detail)
     }
 }
 
@@ -418,6 +450,7 @@ impl app_core::Assets for Api {
         let mut response = self
             .transport
             .get(url.as_str())
+            .independent()
             .header("Referer", SITE)
             .call()
             .map_err(http_error)?;
@@ -508,6 +541,16 @@ struct Detail {
 }
 
 impl Detail {
+    fn checked_id(self, id: &VideoId) -> Result<Self, RequestError> {
+        let matches = match id {
+            VideoId::Bv(bvid) => self.bvid == bvid.as_str(),
+            VideoId::Av(aid) => self.aid == Some(aid.get()),
+        };
+        matches
+            .then_some(self)
+            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩返回了其他视频的详情。".into()))
+    }
+
     fn into_video(self, id: &VideoId, authenticated: bool) -> Result<VideoDetail, RequestError> {
         let bvid = canonical_bvid(&self.bvid)
             .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回有效的 BV 号。".into()))?;
@@ -802,11 +845,17 @@ fn http_error(error: HttpError) -> RequestError {
         HttpError::StatusCode(404 | 410 | 451) => {
             RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
         }
-        HttpError::Timeout => RequestError::Retryable("请求哔哩哔哩超时。".into()),
+        HttpError::StatusCode(403) => RequestError::PermissionDenied,
+        HttpError::Timeout | HttpError::StatusCode(408 | 504) => {
+            RequestError::Network(NetworkFailure::Timeout)
+        }
+        HttpError::Offline => RequestError::Network(NetworkFailure::Offline),
+        HttpError::Transport => RequestError::Network(NetworkFailure::Unreachable),
+        HttpError::Cancelled => RequestError::Unavailable(error.to_string()),
         HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
             RequestError::InvalidResponse("哔哩哔哩返回的数据不完整或格式有误。".into())
         }
-        _ => RequestError::Retryable("无法完成对哔哩哔哩的请求。".into()),
+        HttpError::StatusCode(_) => RequestError::Retryable("哔哩哔哩接口请求失败，请稍后重试。".into()),
     }
 }
 
@@ -820,7 +869,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
             );
         }
         ALREADY_LIKED => return RequestError::Unavailable("已经点过赞啦~".into()),
-        -403 => return RequestError::Unavailable("此内容访问受限".into()),
+        -403 => return RequestError::PermissionDenied,
         -404 | 62002 | 62004 | 62012 => return RequestError::Unavailable("此内容不可用".into()),
         60004 => return RequestError::Unavailable("直播间不存在".into()),
         87008 => return RequestError::Unavailable("付费后可观看".into()),
@@ -871,6 +920,26 @@ mod tests {
     }
 
     #[test]
+    fn network_failures_and_permission_denials_have_distinct_retry_paths() {
+        use super::NetworkFailure;
+        assert!(matches!(
+            http_error(HttpError::Offline),
+            RequestError::Network(NetworkFailure::Offline)
+        ));
+        assert!(matches!(
+            http_error(HttpError::Timeout),
+            RequestError::Network(NetworkFailure::Timeout)
+        ));
+        assert!(matches!(http_error(HttpError::StatusCode(503)), RequestError::Retryable(_)));
+        assert!(http_error(HttpError::StatusCode(401)).needs_sign_in());
+        for error in [http_error(HttpError::StatusCode(403)), super::api_error(-403, None)] {
+            assert!(matches!(error, RequestError::PermissionDenied));
+            assert!(!error.can_retry());
+            assert!(!error.needs_sign_in());
+        }
+    }
+
+    #[test]
     fn request_validation_rejection_does_not_require_sign_in() {
         let error = Envelope::<u64>::decode(
             serde_json::from_str(r#"{"code":-111,"message":"csrf check failed"}"#).unwrap(),
@@ -918,7 +987,7 @@ mod tests {
         assert_eq!(error.to_string(), "服务暂不可用");
         assert_eq!(
             http_error(HttpError::StatusCode(503)).to_string(),
-            "无法完成对哔哩哔哩的请求。"
+            "哔哩哔哩接口请求失败，请稍后重试。"
         );
     }
 

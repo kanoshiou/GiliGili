@@ -205,10 +205,6 @@ impl<'mpv> NativeRenderer<'mpv> {
         self.submission == Submission::Ready
     }
 
-    pub(super) fn submission_blocked(&self) -> bool {
-        self.submission == Submission::Blocked
-    }
-
     pub(super) fn import_failed(&self) -> bool {
         self.native
             .as_ref()
@@ -858,7 +854,7 @@ fn draw(
         h: height as i32,
         internal_format: if pq { glow::RGB10_A2 } else { glow::RGBA8 } as i32,
     };
-    let mut block_for_target_time = 1;
+    let mut block_for_target_time = 0;
     context.render(&mut [
         param(
             sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,

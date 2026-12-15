@@ -41,11 +41,6 @@ impl Wake {
         self.notify(&self.render);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn render_pending(&self) -> bool {
-        self.render.load(Ordering::Acquire)
-    }
-
     pub(super) fn take_render(&self) -> bool {
         self.render.swap(false, Ordering::AcqRel)
     }
@@ -63,8 +58,8 @@ impl Wake {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
             if needs_maintenance()
-                || (deadline.is_none() || cfg!(target_os = "macos"))
-                    && (self.events.load(Ordering::Acquire) || self.render.load(Ordering::Acquire))
+                || self.events.load(Ordering::Acquire)
+                || self.render.load(Ordering::Acquire)
             {
                 return Ok(None);
             }

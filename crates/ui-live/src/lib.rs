@@ -10,6 +10,7 @@ mod related;
 mod render;
 mod snapshot;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use app_core::{
@@ -158,6 +159,7 @@ pub struct LiveView {
     shortcut_hints: ui_kit::ui::keycaps::ShortcutHints,
     room: NonZeroU64,
     surface: PlaybackSurface,
+    window_visible: bool,
     info: Option<Arc<LiveRoomInfo>>,
     anchor: Option<Anchor>,
     state: State,
@@ -272,6 +274,7 @@ impl LiveView {
         Self {
             room,
             surface: PlaybackSurface::Hidden,
+            window_visible: window.is_visible(),
             info,
             anchor,
             state: State::Idle,
@@ -353,6 +356,7 @@ impl LiveView {
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
+        self.window_visible = window.is_visible();
         if let State::Active(active) = &self.state {
             active.media_track.set_on_playback_page(true);
         }
@@ -375,7 +379,7 @@ impl LiveView {
         if matches!(self.state, State::Idle) {
             self.load(window, cx);
         } else {
-            self.sync_idle_sleep_inhibition(window, cx);
+            self.sync_playback_resources(window, cx);
             if window.is_window_active() {
                 self.focus_player(window, cx);
             }
@@ -406,7 +410,7 @@ impl LiveView {
             active.media_track.set_on_playback_page(false);
         }
         if let Some(presentation) = presentation {
-            self.sync_idle_sleep_inhibition(window, cx);
+            self.sync_playback_resources(window, cx);
             self.player_focus_lost();
             self.close_control_panel();
             self.hide_overlay(cx);
@@ -773,7 +777,7 @@ impl LiveView {
                 }
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_read(Priority::Playback, async move {
                         let account = api.playback_account()?;
                         let room = api.streams().live_room(
                             room,
@@ -857,6 +861,9 @@ impl LiveView {
                 application(cx).catalog().user_agent(),
             )
             .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
+        if !self.audio_only && !self.player_window.in_pip() {
+            VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
+        }
         let media_track = media_session::Track::new(
             media_session::Metadata {
                 title: title.into(),
@@ -877,7 +884,8 @@ impl LiveView {
             window,
             cx,
             Self::media_command,
-        );
+        )
+        .with_online_playback(true, cx);
         let track_id = media_track.id();
         self.state = State::Active(Active {
             player,
@@ -898,7 +906,7 @@ impl LiveView {
                     if let State::Active(active) = &mut view.state
                         && active.media_track.id() == track_id
                     {
-                        active.media_track.release_idle_sleep_inhibition();
+                        active.media_track.release_resources();
                     }
                 });
             }),
@@ -929,12 +937,10 @@ impl LiveView {
             .menu_state(self.can_open_pip(window) && self.frame.read(cx).current.is_some())
     }
 
-    fn sync_idle_sleep_inhibition(&mut self, window: &Window, cx: &App) {
+    fn sync_playback_resources(&mut self, window: &Window, cx: &App) {
         if let State::Active(active) = &mut self.state {
             let video_window = self.player_window.video_window(window, self.surface);
-            active
-                .media_track
-                .sync_idle_sleep_inhibition(&active.status, video_window, cx);
+            active.media_track.sync_resources(&active.status, video_window, cx);
         }
     }
 
@@ -1035,7 +1041,7 @@ impl LiveView {
             {
                 self.toggle_fullscreen(window, cx);
             }
-            self.sync_idle_sleep_inhibition(window, cx);
+            self.sync_playback_resources(window, cx);
             self.sync_trace(window, cx);
         } else {
             active.media_track.update_menu_controls(|controls| controls.pip = pip);

@@ -1,5 +1,6 @@
 mod render;
 
+use ui_core::network::{Priority, ReadExecutor};
 use ui_dynamics::{DynamicsView, DynamicsEvent, Screen, FeedTab, compose::ResolveComposerChrome};
 
 use std::{
@@ -557,7 +558,7 @@ impl SpaceView {
                 let stats = fetch_count.then(|| {
                     let api = api.clone();
                     let client = client.clone();
-                    executor.spawn(async move {
+                    executor.spawn_read(Priority::Background, async move {
                         let value = client?.mine_dynamic_count()?;
                         count.write_at(api.snapshots(), revision, &value);
                         Ok::<_, RequestError>(value)
@@ -565,10 +566,12 @@ impl SpaceView {
                 });
                 let details = fetch.then(|| {
                     let background = executor.clone();
-                    executor.spawn(async move {
+                    executor.spawn_read(Priority::Interactive, async move {
                         let client = client?;
                         let banner_client = client.clone();
-                        let banner = background.spawn(async move { banner_client.mine_banner() });
+                        let banner = background.spawn_read(Priority::Background, async move {
+                            banner_client.mine_banner()
+                        });
                         let value = client.mine_profile()?;
                         let mut expanded = value.clone();
                         let executor = background.clone();
@@ -681,12 +684,12 @@ impl SpaceView {
         let cursor = page.next.clone();
         let api = ui_core::services::application(cx);
         let task = cx.spawn(async move |view, cx| {
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        current_client(api, Some(uid))?.content(uid, kind, "", cursor.as_ref())
-                    })
-                    .await;
+            let result = cx
+                .background_executor()
+                .spawn_read(Priority::Background, async move {
+                    current_client(api, Some(uid))?.content(uid, kind, "", cursor.as_ref())
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 if revision != AccountChanges::revision(cx, Purpose::Main) {
                     return;
@@ -727,7 +730,7 @@ impl SpaceView {
         self.profile_request = Some(cx.spawn_in(window, async move |view, cx| {
             let response = cx
                 .background_executor()
-                .spawn(async move { client?.profile(uid) })
+                .spawn_read(Priority::Interactive, async move { client?.profile(uid) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.profile_request = None;
@@ -1026,7 +1029,7 @@ impl SpaceView {
         let task = cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let client = current_client(api, viewer)?;
                     source.fetch(&client, uid, cursor.as_ref())
                 })
@@ -1054,7 +1057,7 @@ impl SpaceView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Background, async move {
                     api.comments()
                         .comment_emotes(None)
                         .map(|emotes| emotes.into_iter().map(|emote| (emote.token, emote.url)).collect())
@@ -1093,7 +1096,9 @@ impl SpaceView {
                 let fetch = |cursor: Option<Cursor>| {
                     let client = client.clone();
                     let source = source.clone();
-                    executor.spawn(async move { source.fetch(&client, uid, cursor.as_ref()) })
+                    executor.spawn_read(Priority::Interactive, async move {
+                        source.fetch(&client, uid, cursor.as_ref())
+                    })
                 };
                 let (mut entries, mut next) = match first {
                     Some(first) => first,
@@ -1150,10 +1155,12 @@ impl SpaceView {
         let viewer = self.viewer;
         let api = ui_core::services::application(cx);
         let task = cx.spawn(async move |view, cx| {
-            let response = cx
-                .background_executor()
-                .spawn(async move { current_client(api, viewer)?.medals(uid) })
-                .await;
+            let response =
+                cx.background_executor()
+                    .spawn_read(Priority::Interactive, async move {
+                        current_client(api, viewer)?.medals(uid)
+                    })
+                    .await;
             let _ = view.update(cx, |view, cx| {
                 if let Panel::Medals(medals) = &mut view.panel {
                     *medals = response.into();
@@ -1209,7 +1216,8 @@ async fn expand_previews(
         let kind = *kind;
         if REACTIONS.contains(&kind) {
             let client = client.clone();
-            let task = executor.spawn(async move { client.content(uid, kind, "", None) });
+            let task = executor
+                .spawn_read(Priority::Background, async move { client.content(uid, kind, "", None) });
             requests.push((kind, preview, task));
         }
     }

@@ -2,6 +2,7 @@ mod actions;
 mod finished;
 mod panels;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     cell::{Cell, OnceCell},
     collections::BTreeMap,
@@ -768,7 +769,7 @@ impl DetailView {
                     let request_bvid = bvid.clone();
                     let api = api.clone();
                     let result = executor
-                        .spawn(async move {
+                        .spawn_read(Priority::Background, async move {
                             api.video_actions().video_online_total(
                                 &request_bvid,
                                 cid,
@@ -793,14 +794,7 @@ impl DetailView {
                             }
                         }
                         Err(error) => {
-                            let reason = match error {
-                                RequestError::Retryable(_) => "请求失败",
-                                RequestError::InvalidResponse(_) => "响应格式有误",
-                                RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => {
-                                    "服务不可用"
-                                }
-                                RequestError::SignIn(_) => "需要登录",
-                            };
+                            let reason = error.diagnostic();
                             eprintln!("读取 {bvid}（CID {cid}）的在看人数失败。{reason}。");
                         }
                     }
@@ -819,12 +813,12 @@ impl DetailView {
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
         self.tools.tags_request = Some(cx.spawn(async move |view, cx| {
-            let tags =
-                cx.background_executor()
-                    .spawn(async move {
-                        api.video_actions().video_tags(&bvid, identity.cookie(&api)?.as_ref())
-                    })
-                    .await;
+            let tags = cx
+                .background_executor()
+                .spawn_read(Priority::Background, async move {
+                    api.video_actions().video_tags(&bvid, identity.cookie(&api)?.as_ref())
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.tags = Some(tags.into());
                 view.tools.tags_request = None;

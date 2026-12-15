@@ -113,6 +113,8 @@ impl VideoDetail {
 
 #[derive(Clone, Debug)]
 pub enum RequestError {
+    Network(crate::network::NetworkFailure),
+    PermissionDenied,
     Retryable(String),
     InvalidResponse(String),
     Unavailable(String),
@@ -121,8 +123,19 @@ pub enum RequestError {
 }
 
 impl RequestError {
+    pub fn diagnostic(&self) -> &'static str {
+        match self {
+            Self::Network(reason) => reason.explanation(),
+            Self::PermissionDenied => "权限不足",
+            Self::Retryable(_) => "请求失败",
+            Self::InvalidResponse(_) => "响应格式有误",
+            Self::Unavailable(_) | Self::PlaybackRestricted(_) => "内容不可用",
+            Self::SignIn(_) => "需要登录",
+        }
+    }
+
     pub fn can_retry(&self) -> bool {
-        matches!(self, Self::Retryable(_) | Self::InvalidResponse(_))
+        matches!(self, Self::Network(_) | Self::Retryable(_) | Self::InvalidResponse(_))
     }
 
     pub fn needs_sign_in(&self) -> bool {
@@ -133,6 +146,8 @@ impl RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Network(failure) => f.write_str(failure.explanation()),
+            Self::PermissionDenied => f.write_str("没有权限访问此内容。"),
             Self::Retryable(message)
             | Self::InvalidResponse(message)
             | Self::Unavailable(message)
@@ -231,6 +246,7 @@ pub trait Catalog: Assets {
     fn cache_stats(&self) -> CacheStats;
     fn cache_generation(&self) -> u64;
     fn clear_cache(&self);
+    fn release_disk_backed_cache(&self);
     fn set_cache_max_bytes(&self, max_bytes: u64);
     fn set_persist_enabled(&self, enabled: bool);
     fn user_agent(&self) -> &'static str;

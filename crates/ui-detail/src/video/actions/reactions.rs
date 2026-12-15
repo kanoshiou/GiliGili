@@ -272,14 +272,15 @@ impl DetailView {
             .change_request
             .as_ref()
             .is_some_and(|change| matches!(change.reaction, Some(PendingReaction::Triple)));
-        let charge = state.reactions.hold.frame(pending);
+        let charge = state.reactions.hold.frame(pending).filter(|_| !cx.reduce_motion());
         let effect = state.reactions.effect.map(|(effect, at)| (effect, at.elapsed()));
         let notice = state.reactions.notice.as_ref().filter(|notice| notice.site == site);
         let fullscreen = site == ActionSite::Fullscreen;
         let hint = |reaction| {
             notice.filter(|notice| notice.reaction == reaction).map(|notice| {
                 let offset = 6. + if fullscreen { vod::TIMELINE_HEIGHT } else { 0. };
-                reaction_notice(notice.message.clone(), notice.opacity(), px(offset))
+                let opacity = if cx.reduce_motion() { 1. } else { notice.opacity() };
+                reaction_notice(notice.message.clone(), opacity, px(offset))
             })
         };
         let notice_target = notice.map(|notice| notice.reaction);
@@ -295,7 +296,7 @@ impl DetailView {
                     EffectFrame::sample(reaction, effect, elapsed)
                 })
             };
-            let charging = (!selected && !cx.reduce_motion()).then_some(charge).flatten();
+            let charging = charge.filter(|_| !selected);
             ReactionVisual {
                 reaction,
                 selected: selected && !effect.before_wave,
@@ -330,9 +331,10 @@ impl DetailView {
             site,
             cx,
         );
-        let animate = notice.is_some_and(ReactionNotice::fading)
-            || charge.is_some_and(|frame| frame.ticking)
-            || (!cx.reduce_motion() && effect.is_some_and(|(effect, age)| effect.is_running(age)));
+        let animate = !cx.reduce_motion()
+            && (notice.is_some_and(ReactionNotice::fading)
+                || charge.is_some_and(|frame| frame.ticking)
+                || effect.is_some_and(|(effect, age)| effect.is_running(age)));
         Some(
             button_row()
                 .id("video-reactions")

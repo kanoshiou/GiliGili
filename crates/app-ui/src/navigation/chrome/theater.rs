@@ -197,7 +197,7 @@ impl RenderOnce for TitleText {
                 || copied
                 || (window.last_input_was_keyboard() && focus.read(cx).is_focused(window));
             let opacity = Presence::new("title-copy-fade", visible)
-                .transition(Transition::new(Duration::from_millis(100)))
+                .transition(Transition::new(ui::motion::HOVER))
                 .sample(window, cx)
                 .progress;
             let text = full.clone();

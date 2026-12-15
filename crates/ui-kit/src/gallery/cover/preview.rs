@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::time::Duration;
 
 use app_core::streams::{PreviewTarget, VideoPreview};
@@ -152,10 +153,14 @@ impl Preview {
     ) -> State {
         let api = application(cx);
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
+        let priority = match intent {
+            PreviewStart::PreloadVideo => Priority::Background,
+            PreviewStart::Play(_) => Priority::Playback,
+        };
         let task = cx.spawn_in(window, async move |view, cx| {
             let source = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(priority, async move {
                     api.preview_source(
                         &target,
                         VideoPreview::QuickLook,
@@ -224,7 +229,7 @@ impl Preview {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         if let State::Active(playback) = std::mem::replace(&mut self.state, State::Stopped) {
-            playback.player.audio_gate().set_muted(true);
+            playback.player.output_gate().set_muted(true);
             playback.frame.update(cx, |frame, cx| frame.clear(None, cx));
         }
     }
@@ -269,7 +274,7 @@ impl Preview {
         }
         if let Some(level) = change.level {
             playback.player.send(Command::SetVolume(level));
-            playback.player.audio_gate().set_muted(level == 0);
+            playback.player.output_gate().set_muted(level == 0);
             cx.notify();
         }
     }
@@ -486,6 +491,7 @@ impl Render for Preview {
                     &playback.frame,
                     super::artwork_size(window),
                     FrameOutput::Window(window),
+                    cx,
                 );
                 root.child(
                     div()

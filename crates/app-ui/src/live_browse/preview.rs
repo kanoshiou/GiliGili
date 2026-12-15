@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{num::NonZeroU64, rc::Rc, time::Duration};
 
 use app_core::{
@@ -6,7 +7,7 @@ use app_core::{
     streams::{LiveQuality, LiveStream},
 };
 use gpui_kit::{
-    Animation, AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task,
+    AnimationExt, AppContext, Context, Div, Entity, EntityId, MouseMoveEvent, Stateful, Task,
     Window, div, prelude::*, px,
 };
 use media_core::{
@@ -104,7 +105,10 @@ impl MainView {
                     return;
                 }
                 let source = executor
-                    .spawn(async move { preview_source(&api, room, identity) })
+                    .spawn_read(
+                        Priority::Background,
+                        async move { preview_source(&api, room, identity) },
+                    )
                     .await;
                 let Some(source) = source else { return };
                 let updates = update_in_owner_window(&view, cx, |view, window, cx| {
@@ -202,7 +206,9 @@ impl MainView {
     }
 
     pub(crate) fn reduce_live_preview_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(preview) = self.live_preview.as_mut() {
+        if let Some(preview) = self.live_preview.as_mut()
+            && preview.task.is_some()
+        {
             preview.stop_video(Some(window), cx);
         }
     }
@@ -213,6 +219,7 @@ impl MainView {
         cover: ui::reveal::CoverTile,
         size: [f32; 2],
         window: &Window,
+        cx: &gpui_kit::App,
     ) -> ui::reveal::CoverTile {
         let preview = self
             .live_preview
@@ -229,6 +236,7 @@ impl MainView {
                     &preview.frame,
                     size,
                     FrameOutput::Window(window),
+                    cx,
                 )
                 .0,
             )
@@ -244,7 +252,7 @@ impl MainView {
             .children(video.map(|frame| {
                 div().absolute().inset_0().child(frame).with_animation(
                     "live-preview-fade",
-                    Animation::new(Duration::from_millis(140)),
+                    ui::motion::animation(ui::motion::HOVER),
                     |layer, progress| layer.opacity(progress),
                 )
             }))

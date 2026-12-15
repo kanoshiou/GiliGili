@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use app_core::accounts::LoginTarget;
 mod actions;
 pub mod compose;
@@ -692,6 +693,11 @@ impl DynamicsView {
         }
     }
 
+    #[cfg(feature = "memory-soak")]
+    pub fn loaded_posts(&self) -> usize {
+        self.body.listing().map_or(0, |listing| listing.posts.rows.len())
+    }
+
     pub fn screen(&self, cx: &App) -> Screen {
         match &self.body {
             Body::Feed(_) => Screen::Feed,
@@ -987,7 +993,7 @@ impl DynamicsView {
                 self.request = Some(cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move {
+                        .spawn_read(Priority::Interactive, async move {
                             api.dynamic_feed().dynamic_detail(target, cookie.as_ref()).map(Box::new)
                         })
                         .await;
@@ -1013,7 +1019,9 @@ impl DynamicsView {
                 self.request = Some(cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move { api.dynamic_feed().dynamic_topic(id, cookie.as_ref()) })
+                        .spawn_read(Priority::Interactive, async move {
+                            api.dynamic_feed().dynamic_topic(id, cookie.as_ref())
+                        })
                         .await;
                     let _ = view.update(cx, |view, cx| {
                         view.request.take();
@@ -1067,7 +1075,7 @@ impl DynamicsView {
         listing.posts.request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     if let Some((uid, keyword, page)) = space {
                         let client = api.space_client()?;
                         if client.uid() != viewer {
@@ -1215,7 +1223,7 @@ impl DynamicsView {
                 let request = api.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
+                    .spawn_read(Priority::page(silent), async move {
                         request
                             .dynamic_feed()
                             .dynamic_followed(cursor.as_deref(), Some(&cookie))
@@ -1276,7 +1284,7 @@ impl DynamicsView {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     api.dynamic_feed()
                         .dynamic_topics((!phrase.is_empty()).then_some(phrase.as_str()), cookie.as_ref())
                 })
@@ -1319,7 +1327,7 @@ impl DynamicsView {
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     api.dynamic_feed()
                         .dynamic_detail(DetailTarget::Dynamic(id), Some(&writer.cookie))
                 })
@@ -1423,7 +1431,9 @@ impl DynamicsView {
             }
             let result = cx
                 .background_executor()
-                .spawn(async move { api.dynamic_feed().check_dynamic_visibility(id) })
+                .spawn_read(Priority::Background, async move {
+                    api.dynamic_feed().check_dynamic_visibility(id)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.visibility_check.take();

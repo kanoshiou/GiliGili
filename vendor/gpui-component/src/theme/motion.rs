@@ -8,6 +8,8 @@ use gpui_base::{Easing, Spring};
 #[non_exhaustive]
 pub struct MotionTokens {
     pub duration_instant: Duration,
+    pub duration_press: Duration,
+    pub duration_hover: Duration,
     pub duration_fast: Duration,
     pub duration_normal: Duration,
     pub duration_slow: Duration,
@@ -24,6 +26,8 @@ impl Default for MotionTokens {
     fn default() -> Self {
         Self {
             duration_instant: Duration::ZERO,
+            duration_press: Duration::ZERO,
+            duration_hover: Duration::ZERO,
             duration_fast: Duration::from_millis(120),
             duration_normal: Duration::from_millis(180),
             duration_slow: Duration::from_millis(280),

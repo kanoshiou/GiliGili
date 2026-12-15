@@ -45,12 +45,7 @@ impl SpaceClient {
     pub fn profile(&self, uid: NonZeroU64) -> Result<Profile, RequestError> {
         let data = self.profile_data(uid)?;
         let banner = self.profile_banner(uid).unwrap_or_else(|error| {
-            let reason = match error {
-                RequestError::Retryable(_) => "请求失败",
-                RequestError::InvalidResponse(_) => "响应格式错误",
-                RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => "横幅不可用",
-                RequestError::SignIn(_) => "需要登录",
-            };
+            let reason = error.diagnostic();
             eprintln!("无法读取用户空间横幅（UID {uid}）：{reason}");
             None
         });

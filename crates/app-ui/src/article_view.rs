@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{num::NonZeroU64, sync::Arc};
 
 use app_core::{
@@ -245,7 +246,9 @@ impl ArticleView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.articles().article(source, cookie.as_ref()) })
+                .spawn_read(Priority::Interactive, async move {
+                    api.articles().article(source, cookie.as_ref())
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.page = result
@@ -428,7 +431,9 @@ impl ArticleView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.space_client()?.relationship(account, uid) })
+                .spawn_read(Priority::Interactive, async move {
+                    api.space_client()?.relationship(account, uid)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.following = match result {

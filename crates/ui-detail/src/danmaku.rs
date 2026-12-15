@@ -3,6 +3,7 @@ mod mask;
 mod panel;
 mod settings;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     num::NonZeroU64,
@@ -260,6 +261,10 @@ pub(super) struct DanmakuState {
 }
 
 impl DanmakuState {
+    pub(super) fn fps(&self, cx: &App) -> Option<f64> {
+        self.overlay.read(cx).fps()
+    }
+
     pub(super) fn cached_count(&self) -> usize {
         self.cached_count.unwrap_or_default()
     }
@@ -296,6 +301,13 @@ impl DanmakuState {
             send_confirmation: None,
             notice: None,
         }
+    }
+
+    pub(super) fn release_overlay(&mut self, cx: &mut Context<DetailView>) {
+        self.mask = Mask::default();
+        self.timeline_page = None;
+        self.cues = Arc::default();
+        self.overlay = cx.new(|_| Overlay::default());
     }
 
     pub(super) fn reset(&mut self, cx: &mut Context<DetailView>) {
@@ -455,6 +467,15 @@ impl DanmakuState {
 }
 
 impl DetailView {
+    #[cfg(feature = "memory-soak")]
+    pub fn playing_sample(&self, cid: NonZeroU64, cx: &App) -> bool {
+        self.danmaku.video.as_ref().is_some_and(|video| video.cid == cid)
+            && !self.danmaku.cues.is_empty()
+            && !self.frame.read(cx).waiting_for_first_paint()
+            && matches!(&self.playback, Playback::Active { status, .. }
+                if status.phase == Phase::Playing && status.position >= 0.25)
+    }
+
     pub fn sync_danmaku_preferences(&mut self, prefs: &Prefs, cx: &mut Context<Self>) {
         if self.danmaku.prefs != *prefs {
             self.set_danmaku_preferences(prefs.clone(), None, cx);
@@ -613,7 +634,7 @@ impl DetailView {
     }
 
     pub(super) fn update_danmaku(&mut self, cx: &mut Context<Self>) {
-        if !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
+        if self.media.audio_only || !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
             return;
         }
         if let Playback::Active { status, progress: Progress::Following, .. } = &self.playback
@@ -668,7 +689,7 @@ impl DetailView {
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::page(prefetch), async move {
                     api.danmaku()
                         .danmaku_segment(&video.bvid, video.cid, index, cookie.as_ref())
                 })
@@ -733,7 +754,7 @@ impl DetailView {
         self.danmaku.index_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     api.danmaku()
                         .danmaku_index(&video.bvid, aid, video.cid, cookie.as_ref())
                 })

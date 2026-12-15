@@ -1,6 +1,6 @@
 use crate::{
     ActiveTheme, ElementExt, Placement,
-    dialog::{ANIMATION_DURATION, Dialog, DialogId, DialogMotion},
+    dialog::{Dialog, DialogId, DialogMotion},
     input::AnyInputState,
     native_menu::FallbackMenuOverlay,
     notification::{Notification, NotificationList},
@@ -92,7 +92,7 @@ pub(crate) struct WindowState {
     pub(crate) native_menu_overlay: Entity<FallbackMenuOverlay>,
     touch_selection_overlay: Entity<WindowTouchSelectionOverlay>,
     sheet_size: Option<DefiniteLength>,
-    pending_focus_restore: Option<WeakFocusHandle>,
+    pending_focus_restore: Option<(usize, FocusHandle)>,
     /// Source of stable dialog identities, including their rendered subtrees.
     next_dialog_id: usize,
     _focus_lost: Subscription,
@@ -519,13 +519,20 @@ impl WindowState {
         cx: &mut App,
     ) {
         let root = root.clone();
-        window.defer(cx, move |_, cx| {
+        window.defer(cx, move |window, cx| {
             root.update(cx, |state, cx| {
                 let before = state.active_dialogs.len();
                 state
                     .active_dialogs
                     .retain(|dialog| !(dialog.closing && dialog.id == dialog_id));
                 if state.active_dialogs.len() != before {
+                    if let Some((_, handle)) = state
+                        .pending_focus_restore
+                        .take_if(|(id, _)| *id == dialog_id)
+                        && window.focused(cx).is_none()
+                    {
+                        state.restore_dialog_trigger(&handle, window, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -545,8 +552,8 @@ impl WindowState {
 
         // Use pending focus restore if available to maintain correct focus chain
         // when a new dialog is opened immediately after closing another dialog.
-        if let Some(pending_handle) = self.pending_focus_restore.take() {
-            previous_focused_handle = Some(pending_handle);
+        if let Some((_, pending_handle)) = self.pending_focus_restore.take() {
+            previous_focused_handle = Some(pending_handle.downgrade());
         }
 
         let focus_handle = cx.focus_handle();
@@ -574,14 +581,21 @@ impl WindowState {
     /// A dialog with an exit transition stays in `active_dialogs`, marked
     /// `closing`, until [`WindowState::dialog_layer`] unmounts it once the
     /// transition ends. Without one, it is removed as before.
-    fn close_dialog_internal(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle> {
+    fn close_dialog_internal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(Option<usize>, FocusHandle)> {
         self.focused_input = None;
 
         let ix = self
             .active_dialogs
             .iter()
             .rposition(|dialog| !dialog.closing)?;
+        let dialog = &self.active_dialogs[ix];
+        let exiting = dialog.exit_enabled.get().then_some(dialog.id);
         self.close_dialog_at(ix, window, cx)
+            .map(|handle| (exiting, handle))
     }
 
     /// Starts closing the dialog at stack index `ix` (exit transition or immediate removal)
@@ -619,7 +633,7 @@ impl WindowState {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<'_, WindowState>) {
-        if let Some(handle) = self.close_dialog_internal(window, cx) {
+        if let Some((_, handle)) = self.close_dialog_internal(window, cx) {
             window.focus(&handle, cx);
         }
         gpui_base::TextSelection::clear(window, cx);
@@ -666,48 +680,25 @@ impl WindowState {
         cx.notify();
     }
 
+    fn restore_dialog_trigger(&self, handle: &FocusHandle, window: &mut Window, cx: &mut App) {
+        let target = Some(handle)
+            .filter(|handle| handle.is_rendered(window))
+            .or_else(|| self.modal_focus_container())
+            .unwrap_or(handle);
+        window.focus(target, cx);
+    }
+
     pub(crate) fn defer_close_dialog(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, WindowState>,
     ) {
-        if let Some(handle) = self.close_dialog_internal(window, cx) {
-            // The dialog left behind for its exit transition must not look
-            // like a newly opened dialog later, so compare what stays open.
-            let open_dialogs = self
-                .active_dialogs
-                .iter()
-                .filter(|dialog| !dialog.closing)
-                .count();
-
-            // Save for new dialogs opened during animation to maintain focus chain
-            self.pending_focus_restore = Some(handle.downgrade());
-
-            cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(*ANIMATION_DURATION).await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    let current_open_dialogs = this
-                        .active_dialogs
-                        .iter()
-                        .filter(|dialog| !dialog.closing)
-                        .count();
-                    // Only restore focus if no new dialogs were opened
-                    // during the animation, and nothing else has taken the
-                    // focus since the dialog blurred the window on close.
-                    if current_open_dialogs == open_dialogs && window.focused(cx).is_none() {
-                        // Confirming can remove the control that opened the
-                        // dialog; focus the overlay below it instead.
-                        let target = Some(&handle)
-                            .filter(|handle| handle.is_rendered(window))
-                            .or_else(|| this.modal_focus_container())
-                            .unwrap_or(&handle)
-                            .clone();
-                        window.focus(&target, cx);
-                    }
-                    this.pending_focus_restore = None;
-                });
-            })
-            .detach();
+        if let Some((exiting, handle)) = self.close_dialog_internal(window, cx) {
+            if let Some(id) = exiting {
+                self.pending_focus_restore = Some((id, handle));
+            } else {
+                self.restore_dialog_trigger(&handle, window, cx);
+            }
         }
         gpui_base::TextSelection::clear(window, cx);
         cx.notify();

@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::{num::NonZeroU64, rc::Rc, time::Duration};
 
 use app_core::{
@@ -71,7 +72,7 @@ impl MainView {
         self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
             let target = cx
                 .background_executor()
-                .spawn(async move { api.links().resolve_short_link(&short) })
+                .spawn_read(Priority::Interactive, async move { api.links().resolve_short_link(&short) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.link_request.take();
@@ -284,7 +285,7 @@ impl MainView {
         self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
             let season = cx
                 .background_executor()
-                .spawn(async move {
+                .spawn_read(Priority::Playback, async move {
                     let account = api.playback_account()?;
                     let mut season = api.seasons().season(source, account.cookie.as_ref())?;
                     let start = match open {

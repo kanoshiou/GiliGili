@@ -1,3 +1,4 @@
+use crate::network::{Priority, ReadExecutor};
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -164,9 +165,9 @@ pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
         }
         let api = application(cx);
         let permit = sync.permit.clone();
-        let request = cx
-            .background_executor()
-            .spawn(async move { api.recent_watch_history(uid, || permit.load(Ordering::Acquire)) });
+        let request = cx.background_executor().spawn_read(Priority::Background, async move {
+            api.recent_watch_history(uid, || permit.load(Ordering::Acquire))
+        });
         let task = cx.spawn(async move |sync, cx| {
             let result = request.await;
             let _ = sync.update(cx, |sync, cx| {
@@ -654,7 +655,7 @@ impl WatchSync {
                 self.shadow = Some(CachedShadow { checked_at: Instant::now(), result: Err(error) });
                 self.report_error = None;
             }
-            ReportResult::Failed(error @ RequestError::Retryable(_)) => {
+            ReportResult::Failed(error @ (RequestError::Network(_) | RequestError::Retryable(_))) => {
                 self.report_error = Some(error);
                 if !queued.retried && queued.sequence == self.sequence && !self.mutating() {
                     self.retry_report(scope, queued, cx);

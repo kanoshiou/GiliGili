@@ -1,5 +1,6 @@
 mod enhancement;
 pub mod interpolation;
+mod presentation;
 mod startup;
 pub mod stream;
 
@@ -24,6 +25,7 @@ pub use enhancement::{
     FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
 pub use interpolation::Interpolation;
+pub use presentation::{DisplayTiming, FramePacer};
 pub use startup::{StartupStage, StartupTrace};
 pub use video_frame::{BgraImage, SharedFrame, Target};
 
@@ -76,7 +78,7 @@ pub trait Player {
         true
     }
 
-    fn audio_gate(&self) -> AudioGate;
+    fn output_gate(&self) -> OutputGate;
     fn send(&self, command: Command);
     fn resize(&self, width: f32, height: f32, scale: f32);
     fn capture(
@@ -90,21 +92,38 @@ pub trait Player {
 }
 
 #[derive(Clone, Default)]
-pub struct AudioGate(Arc<AudioGateState>);
+pub struct OutputGate(Arc<OutputGateState>);
 
 #[derive(Default)]
-struct AudioGateState {
+struct OutputGateState {
     muted: AtomicBool,
+    video_hidden: AtomicBool,
     worker: OnceLock<Thread>,
 }
 
-impl AudioGate {
-    pub fn set_muted(&self, muted: bool) {
-        if self.0.muted.swap(muted, Ordering::Release) != muted
+impl OutputGate {
+    fn set(&self, flag: &AtomicBool, value: bool) {
+        if flag.swap(value, Ordering::Release) != value
             && let Some(worker) = self.0.worker.get()
         {
             worker.unpark();
         }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.set(&self.0.muted, muted);
+    }
+
+    pub fn set_video_visible(&self, visible: bool) {
+        self.set(&self.0.video_hidden, !visible);
+    }
+
+    pub fn video_visible(&self) -> bool {
+        !self.0.video_hidden.load(Ordering::Acquire)
+    }
+
+    pub fn same_player(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     pub fn muted(&self) -> bool {
@@ -362,6 +381,7 @@ pub enum Command {
     SetHdrOutput(HdrOutput),
     SetInterpolation(Interpolation),
     Resize([u32; 2]),
+    SetDisplay(Option<DisplayTiming>),
     CaptureFrame {
         frame: SharedFrame,
         reply: async_channel::Sender<Result<BgraImage, String>>,

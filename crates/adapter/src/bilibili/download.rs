@@ -270,20 +270,7 @@ impl Api {
         id: &VideoId,
         cookie: Option<&HeaderValue>,
     ) -> Result<Detail, RequestError> {
-        let aid;
-        let parameter = match id {
-            VideoId::Bv(bvid) => ("bvid", bvid.as_str()),
-            VideoId::Av(id) => {
-                aid = id.to_string();
-                ("aid", aid.as_str())
-            }
-        };
-        let detail: Detail = self.download_get("/x/web-interface/view", SITE, &[parameter], cookie)?;
-        let matches = match id {
-            VideoId::Bv(bvid) => detail.bvid == bvid.as_str(),
-            VideoId::Av(aid) => detail.aid == Some(aid.get()),
-        };
-        matches.then_some(detail).ok_or_else(missing_data)
+        self.video_detail(id, cookie, cookie.is_some())
     }
 
     pub(super) fn request_playback(
@@ -373,16 +360,6 @@ impl Api {
             }
             self.authenticated_envelope(API, "/x/player/playurl", &referer, &query, cookie)
         }
-    }
-
-    fn download_get<T: DeserializeOwned>(
-        &self,
-        endpoint: &str,
-        referer: &str,
-        query: &[(&str, &str)],
-        cookie: Option<&HeaderValue>,
-    ) -> Result<T, RequestError> {
-        self.authenticated_get(API, endpoint, referer, query, cookie)
     }
 
     pub(super) fn authenticated_get<T: DeserializeOwned>(

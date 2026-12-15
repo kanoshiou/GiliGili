@@ -1,5 +1,6 @@
 mod camera;
 
+use ui_core::network::{Priority, ReadExecutor};
 use std::{io::Cursor, sync::Arc};
 
 use app_core::{SITE, comments::Picture, image_url};
@@ -150,7 +151,7 @@ impl Load {
     ) -> Self {
         let app = ui_core::services::application(cx);
         let svg = cx.svg_renderer();
-        let fetch = cx.background_executor().spawn(async move {
+        let fetch = cx.background_executor().spawn_read(Priority::Interactive, async move {
             let bytes = app.catalog().original_cover(&url).map_err(|error| error.to_string())?;
             let format = image::guess_format(&bytes)
                 .ok()
@@ -406,7 +407,7 @@ impl Lightbox {
         cx.notify();
     }
 
-    fn motion_layer(&self, window: &Window) -> Option<Div> {
+    fn motion_layer(&self, window: &Window, cx: &App) -> Option<Div> {
         let motion = self.motion.as_ref()?.as_ref().ok()?;
         let viewport = window.viewport_size();
         let top = if self.native { NATIVE_BAR_HEIGHT } else { px(0.) };
@@ -418,6 +419,7 @@ impl Lightbox {
             &motion.frame,
             [viewport.width.into(), height.into()],
             FrameOutput::Window(window),
+            cx,
         );
         Some(
             div()
@@ -1034,7 +1036,7 @@ impl Render for Lightbox {
                                     .object_fit(ObjectFit::Fill),
                             )
                     }))
-                    .children(self.motion_layer(window))
+                    .children(self.motion_layer(window, cx))
                     .children(match &self.load {
                         _ if motion_has_frame => None,
                         Load::Loading { .. } => Some(

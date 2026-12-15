@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use std::time::Duration;
 
 use app_core::{
@@ -21,7 +22,7 @@ use crate::{MainView, application};
 pub(super) struct Preview {
     pub(super) id: VideoId,
     pub(super) frame: Entity<VideoFrame>,
-    _request: Option<Task<()>>,
+    request: Option<Task<()>>,
     player: Option<Box<dyn Player>>,
     updates: Option<Task<()>>,
 }
@@ -75,22 +76,23 @@ impl MainView {
                 }) else {
                     return;
                 };
+                let mut card = card;
+                if let Some(prepared) = prepared
+                    && let Some((_, detail)) = prepared.await
+                {
+                    card.cid = detail.parts.first().map(|part| part.cid);
+                }
                 let source = cx
                     .background_executor()
-                    .spawn(async move {
-                        let mut card = card;
-                        if let Some(prepared) = prepared
-                            && let Some((_, detail)) = prepared.await
-                        {
-                            card.cid = detail.parts.first().map(|part| part.cid);
-                        }
+                    .spawn_read(Priority::Background, async move {
                         let source = preview_source(&api, &card, identity)?;
                         Ok::<_, RequestError>((source, card.title))
                     })
                     .await;
                 let Ok((source, title)) = source else { return };
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if !window.is_window_active()
+                    if cx.reduce_motion()
+                        || !window.is_window_active()
                         || !window.is_window_hovered()
                         || SuspendedPlayback::has_entry(cx)
                     {
@@ -126,6 +128,9 @@ impl MainView {
                                         .frame
                                         .update(cx, |frame, cx| frame.replace(None, window, cx));
                                 } else if let Some(frame) = update.frame {
+                                    if let Some(player) = preview.player.as_deref() {
+                                        VideoFrame::bind_display(&preview.frame, player, window, cx);
+                                    }
                                     preview.frame.update(cx, |view, cx| {
                                         view.replace(Some(frame), window, cx);
                                     });
@@ -142,11 +147,21 @@ impl MainView {
         self.home_feeds.preview = Some(Preview {
             id: id.clone(),
             frame,
-            _request: request,
+            request,
             player: None,
             updates: None,
         });
         cx.notify();
+    }
+
+    pub(crate) fn reduce_feed_preview_motion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(preview) = &mut self.home_feeds.preview
+            && preview.request.take().is_some()
+        {
+            preview.updates.take();
+            preview.player.take();
+            preview.frame.update(cx, |frame, cx| frame.clear(Some(window), cx));
+        }
     }
 
     pub(crate) fn stop_feed_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {

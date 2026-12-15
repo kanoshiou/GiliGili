@@ -1,4 +1,4 @@
-use gpui_base::LogicalStyledExt as _;
+use gpui_base::{LogicalStyledExt as _, Transition, TransitionState};
 use std::{rc::Rc, time::Duration};
 
 use crate::{
@@ -672,6 +672,72 @@ impl InteractiveElement for Button {
     }
 }
 
+#[derive(Default)]
+struct ButtonFeedback {
+    hovered: bool,
+    pressed: bool,
+    keyboard: bool,
+    hover: Option<TransitionState<f32>>,
+    press: Option<TransitionState<f32>>,
+}
+
+impl ButtonFeedback {
+    fn sample(
+        &mut self,
+        enabled: bool,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (f32, f32) {
+        if !enabled {
+            self.pressed = false;
+            self.keyboard = false;
+            self.hover = None;
+            self.press = None;
+            return (0., 0.);
+        }
+        self.pressed &= window.is_window_active();
+        self.keyboard &= focused && window.is_window_active();
+        let motion = cx.theme().motion_tokens();
+        let (hover, press) = (motion.duration_hover, motion.duration_press);
+        let hovered = self.hovered || self.pressed;
+        (
+            Self::channel(&mut self.hover, hovered, hover, window, cx),
+            Self::channel(
+                &mut self.press,
+                self.pressed || self.keyboard,
+                press,
+                window,
+                cx,
+            ),
+        )
+    }
+
+    fn channel(
+        state: &mut Option<TransitionState<f32>>,
+        active: bool,
+        duration: Duration,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
+        if !active && state.is_none() {
+            return 0.;
+        }
+        let transition = state.get_or_insert_with(|| {
+            let transition = TransitionState::default();
+            transition.sample(0., Transition::new(Duration::ZERO), window, cx);
+            transition
+        });
+        let value = transition
+            .sample(f32::from(active), Transition::new(duration), window, cx)
+            .value;
+        if !active && value == 0. {
+            *state = None;
+        }
+        value
+    }
+}
+
 impl RenderOnce for Button {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let style: ButtonVariant = self.variant;
@@ -692,6 +758,39 @@ impl RenderOnce for Button {
         let normal_style = style.normal(self.outline, cx);
         let selected_style = style.selected(self.outline, cx);
         let disabled_style = style.disabled(self.outline, cx);
+        let focus_handle = self.focus_handle.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
+        let focus_visible = is_focus_visible(&focus_handle, window);
+
+        let focused = focus_handle.is_focused(window);
+        let motion = cx.theme().motion_tokens();
+        let feedback = (!motion.duration_hover.is_zero() || !motion.duration_press.is_zero())
+            .then(|| window.use_keyed_state(self.id.clone(), cx, |_, _| ButtonFeedback::default()));
+        let tint = feedback.as_ref().and_then(|state| {
+            let enabled = interactive && !selected;
+            let (hover, press) =
+                state.update(cx, |state, cx| state.sample(enabled, focused, window, cx));
+            if !enabled || (hover == 0. && press == 0.) {
+                return None;
+            }
+            let mut tint = ButtonVariantStyle {
+                bg: instance_style
+                    .background
+                    .as_ref()
+                    .and_then(gpui::Fill::color)
+                    .unwrap_or(normal_style.bg),
+                border: instance_style.border_color.unwrap_or(normal_style.border),
+                fg: instance_style.text.color.unwrap_or(normal_style.fg),
+                ..normal_style
+            };
+            tint.blend(style.hovered(self.outline, cx), hover);
+            tint.blend(style.active(self.outline, cx), press);
+            Some(tint)
+        });
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
@@ -705,14 +804,6 @@ impl RenderOnce for Button {
         } else {
             FocusLine::Inside(normal_style.fg.opacity(FOCUS_LINE_OPACITY))
         };
-
-        let focus_handle = self.focus_handle.clone().unwrap_or_else(|| {
-            window
-                .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-                .read(cx)
-                .clone()
-        });
-        let focus_visible = is_focus_visible(&focus_handle, window);
 
         let rounding = match self.rounded {
             ButtonRounded::Small => cx.theme().radius * 0.5,
@@ -802,7 +893,7 @@ impl RenderOnce for Button {
                 interactive && (!selected || self.active_style.is_some()),
                 |this| {
                     this.active(|this| {
-                        let this = if selected {
+                        let this = if selected || feedback.is_some() {
                             this
                         } else {
                             let active_style = style.active(self.outline, cx);
@@ -821,7 +912,7 @@ impl RenderOnce for Button {
                 // Always register the hover style: GPUI only refreshes the cached
                 // hover state while one is present. If a selected button skipped it,
                 // the stale state would keep hover colors after unselecting.
-                if !interactive || selected {
+                if !interactive || selected || feedback.is_some() {
                     return this;
                 }
                 let hover_style = style.hovered(self.outline, cx);
@@ -830,7 +921,12 @@ impl RenderOnce for Button {
                     .text_color(hover_style.fg)
             })
             .line_height(relative(1.25))
-            .refine_style(&instance_style);
+            .refine_style(&instance_style)
+            .when_some(tint, |this, tint| {
+                this.bg(tint.bg)
+                    .border_color(tint.border)
+                    .text_color(tint.fg)
+            });
 
         // The explicit name wins, then the visible label. An icon-only button
         // has neither, so its tooltip becomes the name, as it does for Toggle
@@ -948,6 +1044,7 @@ impl RenderOnce for Button {
         // background changes nothing.
         .when(loading && !disabled, |this| this.opacity(0.8))
         .when(!disabled, |this| {
+            let feedback = feedback.clone();
             this.on_any_mouse_down(move |event, window, cx| {
                 // A press with any mouse button must not focus the button.
                 window.prevent_default();
@@ -958,6 +1055,15 @@ impl RenderOnce for Button {
                 if loading {
                     cx.stop_propagation();
                     return;
+                }
+
+                if let Some(feedback) = &feedback
+                    && !selected
+                {
+                    feedback.update(cx, |state, cx| {
+                        state.pressed = true;
+                        cx.notify();
+                    });
                 }
 
                 // Pressing a button must not start the window-level text selection.
@@ -977,22 +1083,74 @@ impl RenderOnce for Button {
         .when(loading, |this| {
             this.on_click(|_, _, cx| cx.stop_propagation())
         })
-        .when_some(self.on_hover.filter(|_| hoverable), |this, on_hover| {
-            this.on_hover(move |hovered, window, cx| {
-                on_hover(hovered, window, cx);
+        .when_some(feedback.clone(), |this, feedback| {
+            let this = this.when(focused && interactive && !selected, |this| {
+                this.on_key_down(window.listener_for(
+                    &feedback,
+                    |state, event: &gpui::KeyDownEvent, window, cx| {
+                        let stroke = &event.keystroke;
+                        let pressed = !window.default_prevented()
+                            && !stroke.modifiers.modified()
+                            && (stroke.key == "enter" || stroke.key == "space");
+                        if state.keyboard != pressed {
+                            state.keyboard = pressed;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_key_up(window.listener_for(&feedback, |state, _, _, cx| {
+                    if state.keyboard {
+                        state.keyboard = false;
+                        cx.notify();
+                    }
+                }))
+            });
+            let release = move |inside: bool, cx: &mut App| {
+                if feedback.read(cx).pressed {
+                    feedback.update(cx, |state, cx| {
+                        state.pressed = false;
+                        state.hovered = inside;
+                        cx.notify();
+                    });
+                }
+            };
+            this.capture_any_mouse_up({
+                let release = release.clone();
+                move |event, _, cx| {
+                    if event.button == MouseButton::Left {
+                        release(true, cx);
+                    }
+                }
             })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| release(false, cx))
         })
         .map(|this| {
+            let listen = hoverable || feedback.is_some();
+            let on_hover = move |hovered: &bool, window: &mut Window, cx: &mut App| {
+                if let Some(feedback) = &feedback {
+                    feedback.update(cx, |state, cx| {
+                        state.hovered = *hovered;
+                        if interactive && !selected {
+                            cx.notify();
+                        }
+                    });
+                }
+                if hoverable && let Some(on_hover) = &self.on_hover {
+                    on_hover(hovered, window, cx);
+                }
+            };
             if let Some(builder) = self.tooltip_builder {
-                this.managed_tooltip_with(
+                this.managed_tooltip_with_hover(
                     tooltip_placement,
                     tooltip_show_delay,
+                    on_hover,
                     move |window, cx| builder(window, cx),
                 )
             } else if let Some((tooltip, action)) = self.tooltip {
-                this.managed_tooltip_with(
+                this.managed_tooltip_with_hover(
                     tooltip_placement,
                     tooltip_show_delay,
+                    on_hover,
                     move |window, cx| {
                         Tooltip::new(tooltip.clone())
                             .when_some(action.clone(), |this, (action, context)| {
@@ -1005,7 +1163,7 @@ impl RenderOnce for Button {
                     },
                 )
             } else {
-                this
+                this.when(listen, |this| this.on_hover(on_hover))
             }
         })
         .when(focus_visible && self.focus_ring_enabled, |this| {
@@ -1020,6 +1178,24 @@ struct ButtonVariantStyle {
     fg: Hsla,
     underline: bool,
     shadow: bool,
+}
+
+impl ButtonVariantStyle {
+    fn blend(&mut self, target: Self, progress: f32) {
+        if progress <= 0. {
+            return;
+        }
+        if progress >= 1. {
+            *self = target;
+            return;
+        }
+        self.bg = match (self.bg.as_solid(), target.bg.as_solid()) {
+            (Some(from), Some(to)) => to.mix_oklab(from, progress).into(),
+            _ => target.bg,
+        };
+        self.border = target.border.mix_oklab(self.border, progress);
+        self.fg = target.fg.mix_oklab(self.fg, progress);
+    }
 }
 
 #[derive(Clone, Copy)]

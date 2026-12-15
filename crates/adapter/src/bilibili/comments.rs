@@ -391,12 +391,7 @@ fn comment_response(response: Result<Response, HttpError>) -> Result<Value, Requ
 }
 
 fn checked_response(response: Result<Response, HttpError>) -> Result<Response, RequestError> {
-    let response = response.map_err(|error| match error {
-        HttpError::StatusCode(401 | 403) => {
-            RequestError::Retryable("哔哩哔哩限制了评论访问，请检查登录状态。".into())
-        }
-        _ => http_error(error),
-    })?;
+    let response = response.map_err(http_error)?;
     if response.status().is_redirection() {
         return Err(RequestError::Retryable("哔哩哔哩重定向了评论请求。".into()));
     }
@@ -422,7 +417,6 @@ fn checked(envelope: &Value) -> Result<(), RequestError> {
         0 => Ok(()),
         12006 | 12089 => Err(comment_unavailable()),
         12061 => Err(RequestError::Unavailable("UP主已关闭评论区".into())),
-        -403 => Err(RequestError::Retryable("哔哩哔哩限制了评论访问。".into())),
         code => Err(api_error(code, status.message)),
     }
 }
@@ -459,11 +453,10 @@ mod tests {
             ));
         }
         assert!(matches!(required_data(json!({ "code": -101 })), Err(RequestError::SignIn(_))));
-        for code in [-352, -403] {
-            assert!(matches!(
-                required_data(json!({ "code": code })),
-                Err(RequestError::Retryable(_))
-            ));
-        }
+        assert!(required_data(json!({ "code": -352 })).unwrap_err().can_retry());
+        assert!(matches!(
+            required_data(json!({ "code": -403 })),
+            Err(RequestError::PermissionDenied)
+        ));
     }
 }

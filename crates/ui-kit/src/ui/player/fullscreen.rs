@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Context, Div, FontWeight, SharedString, Task, Window, black, component::button::Button, div,
-    linear_color_stop, linear_gradient, prelude::*, px, white,
+    Context, Div, FontWeight, SharedString, Subscription, Task, Window, black,
+    component::button::Button, div, linear_color_stop, linear_gradient, prelude::*, px, white,
 };
 
 use crate::ui;
@@ -13,28 +13,41 @@ const MINUTE_MILLIS: i64 = 60_000;
 
 struct Clock {
     time: SharedString,
-    _tick: Task<()>,
+    tick: Option<Task<()>>,
+    _visibility: Subscription,
 }
 
 impl Clock {
-    fn new(cx: &mut Context<Self>) -> Self {
-        Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut clock = Self {
             time: time_label(Local::now()),
-            _tick: cx.spawn(async move |clock, cx| {
-                loop {
-                    cx.background_executor().timer(until_next_minute(Local::now())).await;
-                    if clock
-                        .update(cx, |clock, cx| {
-                            clock.time = time_label(Local::now());
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+            tick: None,
+            _visibility: cx.observe_window_visibility(window, |clock, visibility, _, cx| {
+                if visibility.is_visible() {
+                    clock.schedule(cx);
+                    cx.notify();
+                } else {
+                    clock.tick = None;
                 }
             }),
+        };
+        if window.is_visible() {
+            clock.schedule(cx);
         }
+        clock
+    }
+
+    fn schedule(&mut self, cx: &mut Context<Self>) {
+        let now = Local::now();
+        self.time = time_label(now);
+        let delay = until_next_minute(now);
+        self.tick = Some(cx.spawn(async move |clock, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = clock.update(cx, |clock, cx| {
+                clock.schedule(cx);
+                cx.notify();
+            });
+        }));
     }
 }
 
@@ -58,8 +71,7 @@ pub struct FullscreenHeader<'a> {
 
 impl FullscreenHeader<'_> {
     pub fn render<T: 'static>(self, window: &mut Window, cx: &mut Context<T>) -> Div {
-        let clock =
-            window.use_keyed_state(("fullscreen-clock", cx.entity_id()), cx, |_, cx| Clock::new(cx));
+        let clock = window.use_keyed_state(("fullscreen-clock", cx.entity_id()), cx, Clock::new);
         let has_marker = self.marker.is_some();
         let title = div()
             .min_w_0()

@@ -72,6 +72,16 @@ impl Default for Messages {
 }
 
 impl LiveView {
+    pub fn visibility_changed(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.window_visible = visible;
+        self.schedule_super_chat_tick(cx);
+        if visible {
+            cx.notify();
+        } else {
+            self.hide_overlay(cx);
+        }
+    }
+
     pub(super) fn clear_chat(&mut self) {
         self.messages.rows.clear();
         self.messages.cleared_at = Some(Instant::now());
@@ -123,6 +133,10 @@ impl LiveView {
     }
 
     fn apply_message_batch(&mut self, batch: Vec<(Instant, Events)>, cx: &mut Context<Self>) {
+        let overlay = self.prefs.live_display.danmaku
+            && !self.audio_only
+            && self.active().is_some_and(|active| !active.paused)
+            && self.frame.read(cx).visible();
         let mut super_chats_changed = false;
         for (received_at, event) in batch {
             match event {
@@ -135,7 +149,7 @@ impl LiveView {
                     self.messages.push_chat(
                         message,
                         received_at,
-                        self.prefs.live_display.danmaku,
+                        overlay,
                         self.chat.shields(),
                         show_row,
                     );
@@ -151,11 +165,14 @@ impl LiveView {
         if super_chats_changed {
             self.schedule_super_chat_tick(cx);
         }
-        cx.notify();
+        if overlay || (self.surface == PlaybackSurface::Page && self.window_visible) {
+            cx.notify();
+        }
     }
 
     pub(super) fn schedule_super_chat_tick(&mut self, cx: &mut Context<Self>) {
         if self.surface != PlaybackSurface::Page
+            || !self.window_visible
             || self.prefs.live_display.super_chat == SuperChatDisplay::Hidden
         {
             self.messages.super_chat_tick = None;
@@ -202,10 +219,17 @@ impl LiveView {
         cx.notify();
     }
 
+    pub(super) fn danmaku_fps(&self, cx: &gpui_kit::App) -> Option<f64> {
+        self.messages.overlay.as_ref()?.read(cx).fps()
+    }
+
     pub(super) fn danmaku_overlay(&self) -> Option<impl IntoElement + use<>> {
         let prefs = self.prefs.live_display;
         let overlay = self.messages.overlay.as_ref()?;
-        (prefs.danmaku && !self.messages.cues.is_empty()).then(|| {
+        (prefs.danmaku
+            && self.active().is_some_and(|active| !active.paused)
+            && !self.messages.cues.is_empty())
+        .then(|| {
             ViewElement::new(VideoOverlay {
                 overlay: overlay.clone(),
                 cues: self.messages.cues.clone(),

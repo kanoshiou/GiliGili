@@ -159,7 +159,9 @@ impl DetailView {
     fn info_panel(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
         let status = self.statistics_status();
-        let copy = status.and_then(|status| statistics::copy_text(status, self.statistics_media_id()));
+        let rates = self.frame.read(cx).rates(self.danmaku.fps(cx));
+        let copy =
+            status.and_then(|status| statistics::copy_text(status, self.statistics_media_id(), rates));
         let action = |id, label, icon, tooltip| {
             player::text_button(id, label, cx)
                 .small()
@@ -207,7 +209,7 @@ impl DetailView {
                             )),
                     ),
             )
-            .child(statistics::body(status, self.statistics_media_id(), palette))
+            .child(statistics::body(status, self.statistics_media_id(), rates, palette))
     }
 
     fn statistics_status(&self) -> Option<&Status> {

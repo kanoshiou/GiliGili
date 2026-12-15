@@ -53,9 +53,14 @@ impl VideoToolbox {
 
     pub(super) fn frame(&self, context: &RenderContext<'_>) -> Option<Arc<Frame>> {
         let mut request = Request { feedback: &self.feedback, frame: None };
+        let target = context.next_target();
         let result =
             unsafe { (self.render)(context.context.as_ptr(), receive_frame, (&raw mut request).cast()) };
-        (result == 1).then_some(request.frame).flatten()
+        if result != 1 {
+            return None;
+        }
+        context.target.set(target);
+        request.frame
     }
 }
 

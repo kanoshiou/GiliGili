@@ -112,32 +112,29 @@ impl Asset for ThumbnailAsset {
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let app = ui_core::services::application(cx);
-        async move {
+        let context = ImageCache::read_context(&Self::key(&source), cx);
+        ui_core::network::load_image(context, move || {
             let catalog = app.catalog();
             let decode = |bytes: Arc<[u8]>, longest_edge: Option<u32>| {
                 source.target.decode(&bytes, longest_edge).map(Arc::new)
             };
+            let original = || decode(catalog.original_cover(&source.url).ok()?, None);
             if is_gif_url(&source.url) {
-                return decode(catalog.original_cover(&source.url).ok()?, None);
+                return original();
             }
-            let derivative = match source.target {
+            let (result, longest_edge) = match source.target {
                 ThumbnailTarget::Grid(size) => {
                     let url = app_core::original_image_url(&source.url)?;
-                    catalog
-                        .sized_cover(url.as_str(), size)
-                        .ok()
-                        .and_then(|bytes| decode(bytes, None))
+                    (catalog.sized_cover(url.as_str(), size), None)
                 }
-                ThumbnailTarget::Single { dimensions, scale_bits } => {
-                    dimensions.and_then(|dimensions| {
-                        let width = single_request_width(dimensions, f32::from_bits(scale_bits));
-                        let bytes = catalog.width_cover(&source.url, width).ok()?;
-                        decode(bytes, Some(dimensions.0.max(dimensions.1)))
-                    })
+                ThumbnailTarget::Single { dimensions: Some(dimensions), scale_bits } => {
+                    let width = single_request_width(dimensions, f32::from_bits(scale_bits));
+                    (catalog.width_cover(&source.url, width), Some(dimensions.0.max(dimensions.1)))
                 }
+                ThumbnailTarget::Single { dimensions: None, .. } => return original(),
             };
-            derivative.or_else(|| decode(catalog.original_cover(&source.url).ok()?, None))
-        }
+            crate::ui::thumbnail_or_original(result, |bytes| decode(bytes, longest_edge), original)
+        })
     }
 }
 

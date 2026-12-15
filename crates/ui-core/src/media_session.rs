@@ -8,7 +8,7 @@ use app_core::system_media::{EpisodeNeighbors, TrackButton};
 use async_channel::{Receiver, Sender};
 use gpui_kit::{AnyWindowHandle, App, Context, Global, Task, Window};
 
-use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
+use media_core::playback::{OutputGate, Mode, Phase, Player, Status};
 use platform::media_session::{self, Snapshot, Source};
 
 pub use platform::media_session::{Command, Metadata, Playback};
@@ -107,7 +107,7 @@ struct Active {
     commands: Sender<TrackCommand>,
     snapshot: Option<Snapshot>,
     controls: MenuControls,
-    audio: AudioGate,
+    audio: OutputGate,
 }
 
 impl Active {
@@ -206,6 +206,8 @@ struct Shared {
     tracks: Arc<Mutex<Tracks>>,
     changed: Sender<()>,
     menu_changed: Sender<()>,
+    #[cfg(any(target_os = "macos", windows))]
+    output_changed: Sender<()>,
     #[cfg(target_os = "macos")]
     api: app_core::Application,
 }
@@ -239,6 +241,8 @@ impl Shared {
             foreground
         };
         if foreground {
+            #[cfg(any(target_os = "macos", windows))]
+            let _ = self.output_changed.try_send(());
             ensure_backend(window, cx);
             let _ = self.changed.try_send(());
         }
@@ -251,6 +255,8 @@ impl Shared {
         let track = tracks.by_focus.remove(index);
         track.audio.set_muted(true);
         tracks.sync_audio();
+        #[cfg(any(target_os = "macos", windows))]
+        let _ = self.output_changed.try_send(());
         let _ = self.changed.try_send(());
         if before != tracks.menu_playback() {
             let _ = self.menu_changed.try_send(());
@@ -312,7 +318,7 @@ struct Session {
     last_id: u64,
     backend: Option<(Option<AnyWindowHandle>, Task<()>)>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    output_monitor: Option<Task<()>>,
+    _output_monitor: Task<()>,
 }
 
 impl Global for Session {}
@@ -320,6 +326,8 @@ impl Global for Session {}
 pub fn init(preferences: SystemMedia, cx: &mut App) {
     let (changed, changes) = async_channel::bounded(1);
     let (menu_changed, menu_changes) = async_channel::bounded(1);
+    #[cfg(any(target_os = "macos", windows))]
+    let (output_changed, output_changes) = async_channel::bounded(1);
     #[cfg(target_os = "macos")]
     let api = crate::services::application(cx);
     cx.set_global(Session {
@@ -327,6 +335,8 @@ pub fn init(preferences: SystemMedia, cx: &mut App) {
             tracks: Arc::new(Mutex::new(Tracks { preferences, ..Tracks::default() })),
             changed,
             menu_changed,
+            #[cfg(any(target_os = "macos", windows))]
+            output_changed,
             #[cfg(target_os = "macos")]
             api,
         },
@@ -335,7 +345,31 @@ pub fn init(preferences: SystemMedia, cx: &mut App) {
         last_id: 0,
         backend: None,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        output_monitor: None,
+        _output_monitor: cx.spawn(async move |cx| {
+            let mut monitor = None;
+            while output_changes.recv().await.is_ok() {
+                cx.update(|cx| {
+                    let shared = &cx.global::<Session>().shared;
+                    let needed = {
+                        let tracks = shared.lock_tracks();
+                        tracks.preferences.pause_on_disconnect
+                            && tracks
+                                .by_focus
+                                .last()
+                                .and_then(|active| active.snapshot.as_ref())
+                                .is_some_and(|snapshot| snapshot.playback == Playback::Playing)
+                    };
+                    if !needed {
+                        monitor = None;
+                    } else if monitor.is_none() {
+                        let shared = shared.clone();
+                        monitor = Some(platform::audio_output::watch(cx, move || {
+                            shared.lock_tracks().output_disconnected()
+                        }));
+                    }
+                });
+            }
+        }),
     });
 }
 
@@ -359,19 +393,7 @@ pub fn set_preferences(preferences: SystemMedia, cx: &mut App) {
     shared.lock_tracks().preferences = preferences;
     let _ = shared.changed.try_send(());
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    sync_output_monitor(preferences.pause_on_disconnect, cx);
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn sync_output_monitor(enabled: bool, cx: &mut App) {
-    let session = cx.global_mut::<Session>();
-    if !enabled {
-        session.output_monitor = None;
-    } else if session.backend.is_some() && session.output_monitor.is_none() {
-        let shared = session.shared.clone();
-        let task = platform::audio_output::watch(cx, move || shared.lock_tracks().output_disconnected());
-        cx.global_mut::<Session>().output_monitor = Some(task);
-    }
+    let _ = shared.output_changed.try_send(());
 }
 
 fn ensure_backend(window: &Window, cx: &mut App) {
@@ -383,11 +405,6 @@ fn ensure_backend(window: &Window, cx: &mut App) {
         let changes = session.changes.clone();
         let backend = media_session::start(shared, changes, window, cx);
         cx.global_mut::<Session>().backend = Some((scope, backend));
-    }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
-    {
-        let enabled = cx.global::<Session>().shared.lock_tracks().preferences.pause_on_disconnect;
-        sync_output_monitor(enabled, cx);
     }
 }
 
@@ -437,6 +454,7 @@ pub struct Track {
     shared: Shared,
     suspended: Option<Active>,
     idle_sleep_inhibition: Option<IdleSleepInhibition>,
+    online: Option<app_core::offline::OnlinePlayback>,
     _commands: Task<()>,
 }
 
@@ -509,7 +527,7 @@ impl Track {
             commands,
             snapshot: None,
             controls: MenuControls::default(),
-            audio: player.audio_gate(),
+            audio: player.output_gate(),
         };
         shared.insert(track, window, cx);
         let system_session = shared.clone();
@@ -546,6 +564,7 @@ impl Track {
             shared,
             suspended: None,
             idle_sleep_inhibition: None,
+            online: None,
             _commands: commands,
         }
     }
@@ -554,12 +573,17 @@ impl Track {
         self.id
     }
 
-    pub fn sync_idle_sleep_inhibition(
-        &mut self,
-        status: &Status,
-        video_window: Option<AnyWindowHandle>,
-        cx: &App,
-    ) {
+    pub fn with_online_playback(mut self, online: bool, cx: &App) -> Self {
+        self.online = online.then(|| crate::services::application(cx).online_playback());
+        self
+    }
+
+    pub fn sync_resources(&mut self, status: &Status, video_window: Option<AnyWindowHandle>, cx: &App) {
+        if self.suspended.is_none()
+            && let Some(playback) = &mut self.online
+        {
+            playback.update(&status.phase);
+        }
         let target =
             if self.suspended.is_some() || !matches!(status.phase, Phase::Playing | Phase::Buffering) {
                 None
@@ -578,12 +602,15 @@ impl Track {
         }
     }
 
-    pub fn release_idle_sleep_inhibition(&mut self) {
+    pub fn release_resources(&mut self) {
+        if let Some(playback) = &mut self.online {
+            playback.suspend();
+        }
         self.idle_sleep_inhibition = None;
     }
 
     pub fn suspend(&mut self) {
-        self.release_idle_sleep_inhibition();
+        self.release_resources();
         if self.suspended.is_none() {
             self.suspended = self.shared.remove(self.id);
         }
@@ -609,6 +636,8 @@ impl Track {
             }
         }
         ensure_backend(window, cx);
+        #[cfg(any(target_os = "macos", windows))]
+        let _ = self.shared.output_changed.try_send(());
         let _ = self.shared.changed.try_send(());
     }
 
@@ -650,6 +679,15 @@ impl Track {
                 (duration, position, revision)
             }
         };
+        #[cfg(any(target_os = "macos", windows))]
+        if focused
+            && active
+                .snapshot
+                .as_ref()
+                .is_none_or(|previous| previous.playback != playback)
+        {
+            let _ = self.shared.output_changed.try_send(());
+        }
         active.snapshot = Some(Snapshot {
             id: self.id,
             metadata: active.metadata.clone(),
@@ -720,7 +758,7 @@ mod tests {
                 speed: 1.,
             }),
             controls: MenuControls::default(),
-            audio: AudioGate::default(),
+            audio: OutputGate::default(),
         }
     }
 
@@ -733,6 +771,8 @@ mod tests {
                 tracks: Arc::new(Mutex::new(tracks)),
                 changed,
                 menu_changed,
+                #[cfg(windows)]
+                output_changed: async_channel::bounded(1).0,
             },
             changes,
             menu_changes,
@@ -784,6 +824,7 @@ mod tests {
             shared: session.clone(),
             suspended: None,
             idle_sleep_inhibition: None,
+            online: None,
             _commands: Task::ready(()),
         };
         let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

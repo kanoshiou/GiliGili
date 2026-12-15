@@ -43,6 +43,8 @@ impl FeedActions for Api {
         let response = self
             .transport
             .get(format!("{APP}/x/feed/dislike{suffix}"))
+            .independent()
+            .no_retry()
             .no_redirect()
             .header(header::ACCEPT, "application/json")
             .header(header::USER_AGENT, APP_AGENT)

@@ -6,7 +6,7 @@ use std::{
 use app_core::accounts::Purpose;
 use gpui_kit::{App, EntityId, Global, Task, WindowId};
 
-use crate::services::MemoryPressure;
+use crate::services::CachePolicy;
 use crate::{accounts::AccountChanges, incognito::Incognito, navigation::VisitKey, watch_sync};
 
 const RETENTION: Duration = Duration::from_secs(28);
@@ -64,8 +64,8 @@ impl Entry {
 
 impl SuspendedPlayback {
     pub fn init(reclaim_images: fn(VisitKey, &mut App), cx: &mut App) {
-        let pressure = cx.observe_global::<MemoryPressure>(|cx| {
-            if MemoryPressure::elevated(cx) {
+        let pressure = cx.observe_global::<CachePolicy>(|cx| {
+            if CachePolicy::constrained(cx) {
                 Self::release_if(true, |_| true, cx);
             }
         });
@@ -73,7 +73,7 @@ impl SuspendedPlayback {
     }
 
     pub fn can_retain(cx: &App) -> bool {
-        !MemoryPressure::elevated(cx)
+        !CachePolicy::constrained(cx)
     }
 
     pub fn has_entry(cx: &App) -> bool {

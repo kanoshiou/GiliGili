@@ -27,7 +27,6 @@ use super::{LiveView, Phase, State};
 
 pub(super) const CONTROLS_HEIGHT: f32 = player::vod::CONTROL_SIZE + 12.;
 const CONTROLS_SCRIM_HEIGHT: f32 = 80.;
-const CHAT_SLIDE: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomStatus {
@@ -282,7 +281,11 @@ impl LiveView {
         let reveal = transition(
             (ElementId::View(cx.entity_id()), "live-chat-slide"),
             if open { 1. } else { 0. },
-            Transition::new(if available { CHAT_SLIDE } else { Duration::ZERO }),
+            Transition::new(if available {
+                ui_kit::ui::motion::SIDEBAR
+            } else {
+                Duration::ZERO
+            }),
             window,
             cx,
         );

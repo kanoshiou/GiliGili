@@ -158,8 +158,6 @@ impl Render for Tooltip {
 
 // ── Managed tooltip system ──────────────────────────────────────────────────
 
-/// Duration of the slide-down enter animation.
-const ENTER_DURATION: Duration = Duration::from_millis(150);
 /// Duration of the position-slide animation when switching tooltips.
 const SLIDE_DURATION: Duration = Duration::from_millis(200);
 
@@ -242,15 +240,17 @@ fn render_tooltip(
                 )
                 .into_any_element()
         }
-        BaseTooltipTransition::Enter { epoch } => EffectTransition::new(ENTER_DURATION)
-            .ease(ease_out_cubic)
-            .slide_y(px(4.), px(0.))
-            .fade(0.0, 1.0)
-            .apply(
-                div().child(content_view).on_prepaint(record_size),
-                ElementId::NamedInteger("tooltip-enter".into(), epoch as u64),
-            )
-            .into_any_element(),
+        BaseTooltipTransition::Enter { epoch } => {
+            EffectTransition::new(cx.theme().motion_tokens().duration_fast)
+                .ease(ease_out_cubic)
+                .slide_y(px(4.), px(0.))
+                .fade(0.0, 1.0)
+                .apply(
+                    div().child(content_view).on_prepaint(record_size),
+                    ElementId::NamedInteger("tooltip-enter".into(), epoch as u64),
+                )
+                .into_any_element()
+        }
     }
 }
 
@@ -345,6 +345,21 @@ pub(crate) trait ManagedTooltipExt:
         show_delay: Option<Duration>,
         build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
+        self.managed_tooltip_with_hover(
+            preferred_placement,
+            show_delay,
+            |_, _, _| {},
+            build_tooltip,
+        )
+    }
+
+    fn managed_tooltip_with_hover(
+        self,
+        preferred_placement: Option<Placement>,
+        show_delay: Option<Duration>,
+        on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
+        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
         let build_tooltip = Rc::new(build_tooltip);
         let trigger = Rc::new(RefCell::new(TooltipTrigger::default()));
         let trigger_writer = trigger.clone();
@@ -382,6 +397,7 @@ pub(crate) trait ManagedTooltipExt:
         .on_hover({
             let trigger = trigger.clone();
             move |hovered, window, cx| {
+                on_hover(hovered, window, cx);
                 let trigger = trigger.borrow();
                 let Some(id) = trigger.id.as_ref() else {
                     return;

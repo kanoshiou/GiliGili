@@ -1,3 +1,4 @@
+use ui_core::network::{Priority, ReadExecutor};
 use media_core::playlist::{Order, Playlist};
 mod cards;
 mod filters;
@@ -10,7 +11,7 @@ use std::{
     collections::HashSet,
     num::{NonZeroU32, NonZeroU64},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{
@@ -125,6 +126,7 @@ enum ResultsState {
 
 #[derive(Default)]
 struct ReadyResults {
+    fetched: Option<Instant>,
     live_supplement: Read<()>,
     live_scroll: ScrollHandle,
     live_selection: Cell<Option<(usize, f32)>>,
@@ -142,6 +144,7 @@ struct LiveFollowing {
 #[derive(Clone)]
 struct ResultsVisit {
     key: SearchKey,
+    fetched: Option<Instant>,
     items: Rc<Vec<SearchItem>>,
     state: ResultsVisitState,
     live_supplement_loaded: bool,
@@ -177,16 +180,27 @@ impl ResultsVisitState {
 }
 
 impl Results {
+    fn reusable(&self, key: &SearchKey) -> bool {
+        &self.key == key
+            && (matches!(self.state, ResultsState::Loading { page: NonZeroU32::MIN, .. })
+                || !matches!(self.state, ResultsState::Failed { .. })
+                    && self
+                        .ready
+                        .fetched
+                        .is_some_and(|time| time.elapsed() < Duration::from_secs(15)))
+    }
+
     fn fetch(
         &self,
         category: Category,
         filters: Filters,
         page: NonZeroU32,
+        priority: Priority,
         cx: &Context<SearchView>,
-    ) -> Task<Result<SearchPage, RequestError>> {
+    ) -> ui_core::network::ReadTask<Result<SearchPage, RequestError>> {
         let api = ui_core::services::application(cx);
         let SearchKey { keyword, account, .. } = self.key.clone();
-        cx.background_executor().spawn(async move {
+        cx.background_executor().spawn_read(priority, async move {
             let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
             api.search().search(&keyword, category, filters, page, cookie.as_ref())
         })
@@ -231,6 +245,9 @@ impl Results {
     fn accept(&mut self, page: NonZeroU32, result: Result<SearchPage, RequestError>) {
         match result {
             Ok(next) => {
+                if page == NonZeroU32::MIN {
+                    self.ready.fetched = Some(Instant::now());
+                }
                 self.append(next.items);
                 self.state = if next.has_next {
                     page.checked_add(1).map_or(ResultsState::End, ResultsState::Waiting)
@@ -394,6 +411,7 @@ impl SearchView {
             filters: self.filters.visit(cx),
             results: self.results.as_ref().map(|results| ResultsVisit {
                 key: results.key.clone(),
+                fetched: results.ready.fetched,
                 items: results.ready.items.clone(),
                 state: ResultsVisitState::capture(&results.state),
                 live_supplement_loaded: matches!(results.ready.live_supplement, Read::Ready(())),
@@ -414,6 +432,7 @@ impl SearchView {
                 self.results = Some(Results {
                     key: results.key,
                     ready: ReadyResults {
+                        fetched: results.fetched,
                         items: results.items,
                         live_supplement: if results.live_supplement_loaded {
                             Read::Ready(())
@@ -428,7 +447,7 @@ impl SearchView {
                 if let Some(Results { state: ResultsState::Waiting(page), ready, .. }) = &self.results
                     && ready.items.is_empty()
                 {
-                    self.load_page(*page, cx);
+                    self.load_page(*page, Priority::Interactive, cx);
                 }
             } else {
                 self.start_results(results.key.keyword, cx);
@@ -613,8 +632,10 @@ impl SearchView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        if let Some(results) = &self.results {
-            self.start_results(results.key.keyword.clone(), cx);
+        if let Some(results) = &mut self.results {
+            results.ready.fetched = None;
+            let keyword = results.key.keyword.clone();
+            self.start_results(keyword, cx);
         } else {
             BrowseHints::entity(cx).clone().update(cx, BrowseHints::reload_default);
         }
@@ -735,6 +756,10 @@ impl SearchView {
             account: SearchAccount::current(cx),
             filters,
         };
+        if self.results.as_ref().is_some_and(|results| results.reusable(&key)) {
+            self.scroll_to_top(cx);
+            return;
+        }
         self.scroll.set_offset(Default::default());
         self.results = Some(Results {
             key,
@@ -745,7 +770,7 @@ impl SearchView {
             },
         });
         if filters.is_ok() {
-            self.load_page(NonZeroU32::MIN, cx);
+            self.load_page(NonZeroU32::MIN, Priority::Interactive, cx);
         } else {
             cx.notify();
         }
@@ -756,7 +781,7 @@ impl SearchView {
             return;
         };
         if key.account == SearchAccount::current(cx) && near_scroll_end(&self.scroll) {
-            self.load_page(*page, cx);
+            self.load_page(*page, Priority::Background, cx);
         }
     }
 
@@ -767,7 +792,7 @@ impl SearchView {
             && key.account == SearchAccount::current(cx)
             && error.can_retry()
         {
-            self.load_page(*page, cx);
+            self.load_page(*page, Priority::Interactive, cx);
         }
     }
 
@@ -777,7 +802,8 @@ impl SearchView {
         if !matches!(results.ready.live_supplement, Read::Idle) || !results.has_live_preview() {
             return;
         }
-        let request = results.fetch(Category::Live, Filters::default(), NonZeroU32::MIN, cx);
+        let request =
+            results.fetch(Category::Live, Filters::default(), NonZeroU32::MIN, Priority::Background, cx);
         let task = cx.spawn(async move |view, cx| {
             let result = request.await;
             let _ = view.update(cx, |view, cx| {
@@ -792,14 +818,14 @@ impl SearchView {
         results.ready.live_supplement = Read::Loading { _task: task };
     }
 
-    fn load_page(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
+    fn load_page(&mut self, page: NonZeroU32, priority: Priority, cx: &mut Context<Self>) {
         let Some(results) = &mut self.results else {
             return;
         };
         let Ok(filters) = results.key.filters else {
             return;
         };
-        let fetch = results.fetch(results.key.category, filters, page, cx);
+        let fetch = results.fetch(results.key.category, filters, page, priority, cx);
         let request = cx.spawn(async move |view, cx| {
             let result = fetch.await;
             let _ = view.update(cx, |view, cx| {
@@ -915,7 +941,7 @@ impl SearchView {
             let executor = cx.background_executor();
             executor.timer(Duration::from_millis(250)).await;
             let response = executor
-                .spawn(async move {
+                .spawn_read(Priority::Interactive, async move {
                     let cookie = api.search_cookie(anonymous)?;
                     api.search().search_suggestions(&keyword, cookie.as_ref())
                 })
@@ -1021,6 +1047,21 @@ mod tests {
             ready: ReadyResults::default(),
             state: ResultsState::Waiting(first),
         }
+    }
+
+    #[test]
+    fn repeated_search_keeps_recent_results_only_for_the_same_reader_and_filters() {
+        let mut results = combined_results();
+        let key = results.key.clone();
+        results.accept(NonZeroU32::MIN, Ok(SearchPage { items: vec![], has_next: false }));
+        assert!(results.reusable(&key));
+        let account = SearchAccount::Recommendations(2);
+        assert!(!results.reusable(&SearchKey { account, ..key.clone() }));
+        assert!(!results.reusable(&SearchKey { category: Category::Live, ..key.clone() }));
+        results.ready.fetched = Some(Instant::now() - Duration::from_secs(16));
+        assert!(!results.reusable(&key));
+        results.accept(NonZeroU32::MIN, Err(RequestError::Retryable(String::new())));
+        assert!(!results.reusable(&key));
     }
 
     #[test]
