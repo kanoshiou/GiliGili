@@ -19,8 +19,8 @@ use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
 pub use enhancement::{
-    Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState, FrameBackend, HdrOutput,
-    PerformanceMonitor, SuperResolution, VideoCapabilities,
+    Enhancement, EnhancementPipeline, EnhancementPreset, EnhancementState, EnhancementTier,
+    FrameBackend, HdrOutput, PerformanceMonitor, SuperResolution, VideoCapabilities,
 };
 pub use startup::{StartupStage, StartupTrace};
 pub use video_frame::{BgraImage, SharedFrame, Target};

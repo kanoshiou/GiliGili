@@ -20,14 +20,12 @@ use gpui_kit::{
     rems, rgb, transparent_black,
 };
 
-use ui_kit::ui::quality::{EnhancementChoice, audio_label, nominal_audio_bitrate, video_label};
+use ui_kit::ui::quality::{audio_label, nominal_audio_bitrate, video_label};
 
-use media_core::playback::SuperResolution;
 use super::{DetailView, Palette, SelectedStreams, stream_track};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum QualityAction {
-    Enhancement(EnhancementChoice),
     Video(Option<u32>),
     Audio(AudioQualityPreference),
     Account(NonZeroU64),
@@ -66,9 +64,6 @@ impl SearchableListItem for QualityChoice {
     }
 
     fn display_title(&self) -> Option<AnyElement> {
-        if let QualityAction::Enhancement(choice) = self.action {
-            return choice.display_title();
-        }
         let audio = self.audio.as_ref()?;
         Some(
             div()
@@ -86,11 +81,8 @@ impl SearchableListItem for QualityChoice {
         )
     }
 
-    fn render(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        match self.action {
-            QualityAction::Enhancement(choice) => choice.render(window, cx).into_any_element(),
-            _ => self.title().into_any_element(),
-        }
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.title()
     }
 
     fn value(&self) -> &Self::Value {
@@ -271,7 +263,6 @@ fn audio_choices(streams: &SelectedStreams, automatic: Option<&AudioTrack>) -> Q
 }
 
 enum QualityKind {
-    Enhancement,
     Video,
     Audio,
 }
@@ -292,36 +283,6 @@ pub(super) struct QualitySelect {
 }
 
 impl QualitySelect {
-    pub(super) fn enhancement(view: &DetailView, available: bool, cx: &Context<DetailView>) -> Self {
-        let kind = view.enhancement_kind(cx);
-        let default = view.media_prefs.super_resolution.resolve(kind, None);
-        let follow = EnhancementChoice::follow("跟随设置", default);
-        let mut selected = QualityAction::Enhancement(follow);
-        let choices = std::iter::once(follow)
-            .chain(EnhancementChoice::options())
-            .map(|choice| {
-                let action = QualityAction::Enhancement(choice);
-                if choice.preset == view.media.super_resolution {
-                    selected = action;
-                }
-                QualityChoice {
-                    action,
-                    label: choice.title(),
-                    audio: None,
-                    unavailable: !available
-                        && choice.preset.is_some_and(|p| p.mode() != SuperResolution::Off),
-                }
-            })
-            .collect();
-        Self {
-            kind: QualityKind::Enhancement,
-            choices: QualityChoices(choices),
-            selected,
-            palette: view.palette.player(),
-            view: cx.weak_entity(),
-        }
-    }
-
     pub(super) fn video(
         streams: &SelectedStreams,
         view: &DetailView,
@@ -362,9 +323,6 @@ impl QualitySelect {
 impl RenderOnce for QualitySelect {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (picker_id, select_id, label) = match self.kind {
-            QualityKind::Enhancement => {
-                ("super-resolution-picker", "super-resolution-select", "画面增强")
-            }
             QualityKind::Video => ("stream-quality-picker", "stream-quality-select", "画质"),
             QualityKind::Audio => ("stream-audio-picker", "stream-audio-select", "音质"),
         };
@@ -403,11 +361,7 @@ impl RenderOnce for QualitySelect {
                     .id(select_id)
                     .accessibility_label(label)
                     .small()
-                    .menu_max_h(rems(if matches!(self.kind, QualityKind::Enhancement) {
-                        18.
-                    } else {
-                        13.
-                    }))
+                    .menu_max_h(rems(13.))
                     .bg(self.palette.field_fill())
                     .border_color(transparent_black())
                     .rounded_sm()

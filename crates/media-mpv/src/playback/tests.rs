@@ -90,7 +90,7 @@ fn changing_the_shader_restarts_profiling_before_the_next_sample() {
         .start(Source::File(video.path().to_owned()), String::new(), options, "GiliGili test")
         .unwrap();
     player.resize(64., 64., 1.);
-    for mode in [SuperResolution::Fsr, SuperResolution::Efficiency] {
+    for mode in [SuperResolution::Fsr, SuperResolution::Anime4kS] {
         player.send(Command::SetSuperResolution(mode));
         let switching = next_matching(&mut updates, |update| {
             update.status.as_ref().is_some_and(|status| {

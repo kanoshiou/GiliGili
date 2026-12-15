@@ -6,36 +6,29 @@ use video_frame::{Presentation, VideoRange};
 
 use super::PlaybackStats;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum EnhancementTier {
+    Performance,
+    Quality,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnhancementPreset {
-    #[default]
     Original,
-    Automatic,
-    #[cfg(not(target_os = "macos"))]
-    Eco,
-    General,
-    Anime,
+    Anime(EnhancementTier),
+    General(EnhancementTier),
 }
 
 impl EnhancementPreset {
-    pub const ALL: &'static [Self] = &[
-        Self::Original,
-        Self::Automatic,
-        #[cfg(not(target_os = "macos"))]
-        Self::Eco,
-        Self::General,
-        Self::Anime,
-    ];
-
     pub fn mode(self) -> SuperResolution {
+        use EnhancementTier::*;
         match self {
             Self::Original => SuperResolution::Off,
-            Self::Automatic => SuperResolution::Automatic,
-            #[cfg(not(target_os = "macos"))]
-            Self::Eco => SuperResolution::Eco,
-            Self::General => SuperResolution::Fsrcnnx,
-            Self::Anime => SuperResolution::Quality,
+            Self::Anime(Quality) => SuperResolution::Anime4kM,
+            Self::Anime(Performance) => SuperResolution::Anime4kS,
+            Self::General(Performance) => SuperResolution::Fsrcnnx,
+            Self::General(Quality) => SuperResolution::ArtCnnC4F16,
         }
     }
 }
@@ -58,9 +51,9 @@ pub enum SuperResolution {
     Fsr,
     Fsrcnnx,
     Eco,
-    Text,
-    Efficiency,
-    Quality,
+    ArtCnnC4F16,
+    Anime4kS,
+    Anime4kM,
 }
 
 impl SuperResolution {
@@ -70,21 +63,21 @@ impl SuperResolution {
             Self::Automatic => "自动",
             Self::Apple => "Apple 低延迟",
             Self::Fsr => "AMD FSR 1.0",
-            Self::Fsrcnnx => "通用增强",
+            Self::Fsrcnnx => "通用 · 性能",
             Self::Eco => "省电",
-            Self::Text => "文字增强",
-            Self::Efficiency => "Anime4K 性能",
-            Self::Quality => "动漫增强",
+            Self::ArtCnnC4F16 => "通用 · 质量",
+            Self::Anime4kS => "番剧 · 性能",
+            Self::Anime4kM => "番剧 · 质量",
         }
     }
 
     pub fn lighter(self) -> Self {
         match self {
-            Self::Quality => Self::Efficiency,
-            Self::Text => Self::Fsrcnnx,
-            Self::Fsrcnnx => Self::Eco,
+            Self::Anime4kM => Self::Anime4kS,
+            Self::ArtCnnC4F16 => Self::Fsrcnnx,
+            Self::Fsrcnnx => Self::Off,
             Self::Automatic | Self::Fsr => Self::Eco,
-            Self::Apple | Self::Efficiency | Self::Eco | Self::Off => Self::Off,
+            Self::Apple | Self::Anime4kS | Self::Eco | Self::Off => Self::Off,
         }
     }
 
@@ -92,7 +85,8 @@ impl SuperResolution {
         if output.into_iter().any(|axis| axis > limit) {
             return false;
         }
-        let doubled = matches!(self, Self::Efficiency | Self::Quality | Self::Fsrcnnx | Self::Text);
+        let doubled =
+            matches!(self, Self::Anime4kS | Self::Anime4kM | Self::Fsrcnnx | Self::ArtCnnC4F16);
         !doubled || source.into_iter().all(|axis| axis <= limit / 2)
     }
 
@@ -100,8 +94,8 @@ impl SuperResolution {
         let threshold = match self {
             Self::Off => return false,
             Self::Automatic | Self::Apple | Self::Eco | Self::Fsr => 10,
-            Self::Efficiency | Self::Quality => 12,
-            Self::Fsrcnnx | Self::Text => 13,
+            Self::Anime4kS | Self::Anime4kM => 12,
+            Self::Fsrcnnx | Self::ArtCnnC4F16 => 13,
         };
         source
             .into_iter()
@@ -116,10 +110,11 @@ pub enum EnhancementPipeline {
     Bilinear,
     Preset(SuperResolution),
     FsrcnnxCfl,
-    ArtCnn,
     ArtCnnCfl,
-    Anime4kX2S,
-    Anime4kX2M,
+    Anime4kSCfl,
+    Anime4kMCfl,
+    MetalAnime4kS,
+    MetalAnime4kM,
     Spatial([u32; 2]),
 }
 
@@ -148,14 +143,15 @@ impl EnhancementPipeline {
             Self::Preset(SuperResolution::Fsrcnnx) => "FSRCNNX 8",
             Self::D3d11 => "D3D11 自适应锐化",
             Self::Bilinear => "双线性缩放",
-            Self::Preset(SuperResolution::Quality) => "Anime4K 质量",
+            Self::Preset(SuperResolution::Anime4kM) => "Anime4K ×2 M",
+            Self::Preset(SuperResolution::Anime4kS) => "Anime4K ×2 S",
+            Self::Preset(SuperResolution::ArtCnnC4F16) => "ArtCNN C4F16",
             Self::Preset(mode) => mode.label(),
             Self::FsrcnnxCfl => "FSRCNNX 8 + CfL",
-            Self::ArtCnn => "ArtCNN C4F16",
             Self::ArtCnnCfl => "ArtCNN C4F16 + CfL",
-            Self::Anime4kX2S => "Anime4K ×2 S",
+            Self::MetalAnime4kS | Self::Anime4kSCfl => "Anime4K ×2 S + CfL",
             Self::Spatial(_) => "Metal 空间缩放",
-            Self::Anime4kX2M => "Anime4K ×2 M",
+            Self::MetalAnime4kM | Self::Anime4kMCfl => "Anime4K ×2 M + CfL",
         }
     }
 }
@@ -174,7 +170,6 @@ pub struct VideoCapabilities {
     pub backend: FrameBackend,
     pub native_filters: bool,
     pub apple_unavailable: bool,
-    pub compute: bool,
     pub chroma: bool,
     pub rgb: bool,
     pub bit_depth: Option<u8>,
@@ -220,9 +215,10 @@ impl VideoCapabilities {
                 FrameBackend::CoreVideo | FrameBackend::DmaBuf | FrameBackend::Pixels => Preset(Fsr),
             },
             Eco => Bilinear,
-            Text if self.chroma => ArtCnnCfl,
-            Text => ArtCnn,
+            ArtCnnC4F16 if self.chroma => ArtCnnCfl,
             Fsrcnnx if self.chroma => FsrcnnxCfl,
+            Anime4kS if self.chroma => Anime4kSCfl,
+            Anime4kM if self.chroma => Anime4kMCfl,
             _ => Preset(mode),
         }
     }
@@ -245,7 +241,9 @@ impl VideoCapabilities {
         if !mode.needs_upscale(source, size) {
             return (Bypassed, None);
         }
-        if !mode.fits(source, size, limit) || self.rgb && matches!(mode, Mode::Text | Mode::Fsrcnnx) {
+        if !mode.fits(source, size, limit)
+            || self.rgb && matches!(mode, Mode::ArtCnnC4F16 | Mode::Fsrcnnx)
+        {
             return (Unavailable, None);
         }
         let native = self.backend == FrameBackend::CoreVideo && self.native_filters;
@@ -272,10 +270,12 @@ impl VideoCapabilities {
                 return (if pipeline.is_some() { Submitted } else { Bypassed }, pipeline);
             }
             Mode::Apple if !native => return (Unavailable, None),
-            Mode::Efficiency if fits_native => {
-                return (Submitted, Some(EnhancementPipeline::Anime4kX2S));
+            Mode::Anime4kS if fits_native => {
+                return (Submitted, Some(EnhancementPipeline::MetalAnime4kS));
             }
-            Mode::Quality if fits_native => return (Submitted, Some(EnhancementPipeline::Anime4kX2M)),
+            Mode::Anime4kM if fits_native => {
+                return (Submitted, Some(EnhancementPipeline::MetalAnime4kM));
+            }
             Mode::Automatic
                 if self.backend == FrameBackend::D3d11
                     && !self.rgb
@@ -284,7 +284,6 @@ impl VideoCapabilities {
             {
                 Mode::Fsrcnnx
             }
-            Mode::Fsrcnnx if self.compute => Mode::Text,
             other => other,
         };
         (Submitted, Some(self.pipeline(mode)))
@@ -292,14 +291,26 @@ impl VideoCapabilities {
 }
 
 impl EnhancementPipeline {
+    pub fn basic(self) -> Option<Self> {
+        use SuperResolution::*;
+        match self {
+            Self::FsrcnnxCfl | Self::ArtCnnCfl | Self::Preset(ArtCnnC4F16) => {
+                Some(Self::Preset(Fsrcnnx))
+            }
+            Self::MetalAnime4kS | Self::Anime4kSCfl => Some(Self::Preset(Anime4kS)),
+            Self::MetalAnime4kM | Self::Anime4kMCfl => Some(Self::Preset(Anime4kM)),
+            _ => None,
+        }
+    }
+
     pub fn uses_mpv(self) -> bool {
         !matches!(
             self,
             Self::D3d11
                 | Self::Bilinear
                 | Self::Spatial(_)
-                | Self::Anime4kX2M
-                | Self::Anime4kX2S
+                | Self::MetalAnime4kM
+                | Self::MetalAnime4kS
                 | Self::Preset(SuperResolution::Apple)
         )
     }
@@ -388,11 +399,11 @@ mod tests {
             assert_eq!(select(Eco, [1280, 720]), Some(Bilinear));
             assert_eq!(select(Fsrcnnx, [1280, 720]), Some(Preset(Fsrcnnx)));
             assert_eq!(
-                select(Quality, [1280, 720]),
+                select(Anime4kM, [1280, 720]),
                 Some(if native_filters {
-                    Anime4kX2M
+                    MetalAnime4kM
                 } else {
-                    Preset(Quality)
+                    Preset(Anime4kM)
                 })
             );
         }
@@ -429,13 +440,13 @@ mod tests {
         caps.range = Some(Pq);
         assert_eq!(select(caps), (EnhancementState::Direct, None));
         let anime =
-            |caps: VideoCapabilities| caps.select(SuperResolution::Quality, input, output, 4096).1;
-        assert_eq!(anime(caps), Some(EnhancementPipeline::Preset(SuperResolution::Quality)));
+            |caps: VideoCapabilities| caps.select(SuperResolution::Anime4kM, input, output, 4096).1;
+        assert_eq!(anime(caps), Some(EnhancementPipeline::Preset(SuperResolution::Anime4kM)));
         caps.range = Some(super::super::DynamicRange::Sdr);
         caps.bit_depth = Some(10);
-        assert_eq!(anime(caps), Some(EnhancementPipeline::Preset(SuperResolution::Quality)));
+        assert_eq!(anime(caps), Some(EnhancementPipeline::Preset(SuperResolution::Anime4kM)));
         caps.bit_depth = Some(8);
-        assert_eq!(anime(caps), Some(EnhancementPipeline::Anime4kX2M));
+        assert_eq!(anime(caps), Some(EnhancementPipeline::MetalAnime4kM));
         assert_eq!(
             caps.render_size(Some(EnhancementPipeline::Bilinear), input, output),
             [640, 360]
@@ -496,10 +507,10 @@ mod tests {
     #[test]
     fn performance_fallback_preserves_the_preset_family() {
         use SuperResolution::*;
-        assert_eq!(Quality.lighter(), Efficiency);
-        assert_eq!(Efficiency.lighter(), Off);
-        assert_eq!(Text.lighter(), Fsrcnnx);
-        assert_eq!(Fsrcnnx.lighter(), Eco);
+        assert_eq!(Anime4kM.lighter(), Anime4kS);
+        assert_eq!(Anime4kS.lighter(), Off);
+        assert_eq!(ArtCnnC4F16.lighter(), Fsrcnnx);
+        assert_eq!(Fsrcnnx.lighter(), Off);
         assert_eq!(Automatic.lighter(), Eco);
         assert_eq!(Fsr.lighter(), Eco);
         assert_eq!(Eco.lighter(), Off);

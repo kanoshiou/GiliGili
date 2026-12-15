@@ -73,12 +73,12 @@ fn shader_thresholds_and_intermediate_textures() {
     let decide = |mode, source, size, limit| Capabilities::default().select(mode, source, size, limit).0;
     assert_eq!(decide(Fsr, input, [100, 50], 200), Bypassed);
     assert_eq!(decide(Fsr, input, [101, 51], 150), Submitted);
-    assert_eq!(decide(Efficiency, input, [120, 60], 200), Bypassed);
-    assert_eq!(decide(Quality, input, [200, 100], 200), Submitted);
+    assert_eq!(decide(Anime4kS, input, [120, 60], 200), Bypassed);
+    assert_eq!(decide(Anime4kM, input, [200, 100], 200), Submitted);
     assert_eq!(decide(Fsrcnnx, input, [130, 65], 200), Bypassed);
     assert_eq!(decide(Fsrcnnx, input, [140, 70], 199), Unavailable);
-    assert_eq!(decide(Quality, input, [300, 150], 320), Submitted);
-    assert_eq!(decide(Quality, input, [300, 150], 299), Unavailable);
+    assert_eq!(decide(Anime4kM, input, [300, 150], 320), Submitted);
+    assert_eq!(decide(Anime4kM, input, [300, 150], 299), Unavailable);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn shader_failure_recovers_and_switches_while_paused() {
     draw(&mut renderer, [128, 128]);
     assert_eq!(renderer.super_resolution.status.state, EnhancementState::Failed);
     assert!(!renderer.super_resolution.active());
-    renderer.set_super_resolution(SuperResolution::Efficiency);
+    renderer.set_super_resolution(SuperResolution::Anime4kS);
     draw(&mut renderer, [128, 128]);
     assert_eq!(renderer.super_resolution.status.state, EnhancementState::Submitted);
     draw(&mut renderer, [64, 64]);
@@ -107,11 +107,11 @@ fn shader_failure_recovers_and_switches_while_paused() {
     assert!(!renderer.super_resolution.active());
     draw(&mut renderer, [128, 128]);
     assert!(renderer.super_resolution.active());
-    renderer.set_super_resolution(SuperResolution::Quality);
+    renderer.set_super_resolution(SuperResolution::Anime4kM);
     draw(&mut renderer, [128, 128]);
     let list = mpv.get_property::<String>("glsl-shaders").unwrap();
     let mut remaining = list.as_str();
-    for (name, _) in stages(Pipeline::Preset(SuperResolution::Quality), false) {
+    for (name, _) in stages(Pipeline::Anime4kMCfl, false) {
         remaining = remaining.split_once(name).unwrap().1;
     }
     renderer.super_resolution.downgrade();
@@ -119,9 +119,9 @@ fn shader_failure_recovers_and_switches_while_paused() {
     assert_eq!(
         renderer.enhancement(),
         Enhancement {
-            pipeline: Some(Pipeline::Preset(SuperResolution::Efficiency)),
-            requested: SuperResolution::Quality,
-            selected: SuperResolution::Efficiency,
+            pipeline: Some(Pipeline::Anime4kSCfl),
+            requested: SuperResolution::Anime4kM,
+            selected: SuperResolution::Anime4kS,
             state: EnhancementState::Submitted,
         }
     );
@@ -152,9 +152,9 @@ fn compare_super_resolution_frames() {
         ("fsr", SuperResolution::Fsr),
         ("fsrcnnx", SuperResolution::Fsrcnnx),
         ("automatic", SuperResolution::Automatic),
-        ("text", SuperResolution::Text),
-        ("performance", SuperResolution::Efficiency),
-        ("quality", SuperResolution::Quality),
+        ("text", SuperResolution::ArtCnnC4F16),
+        ("performance", SuperResolution::Anime4kS),
+        ("quality", SuperResolution::Anime4kM),
     ] {
         renderer.set_super_resolution(mode);
         let (mut pixels, _) = draw(&mut renderer, size);
@@ -162,7 +162,7 @@ fn compare_super_resolution_frames() {
         assert_eq!(*position.get_or_insert(pts), pts);
         assert_eq!(pixels.dimensions(), (size[0], size[1]));
         assert_eq!(renderer.enhancement().selected, mode);
-        if matches!(mode, SuperResolution::Text | SuperResolution::Fsrcnnx) {
+        if matches!(mode, SuperResolution::ArtCnnC4F16 | SuperResolution::Fsrcnnx) {
             println!(
                 "{} {:?} {:?} {:?}",
                 name,
@@ -197,8 +197,8 @@ fn benchmark_super_resolution() {
         ("RCAS 1", SuperResolution::Fsr),
         ("FSR", SuperResolution::Fsr),
         ("FSRCNNX", SuperResolution::Fsrcnnx),
-        ("Anime4K S", SuperResolution::Efficiency),
-        ("Anime4K M", SuperResolution::Quality),
+        ("Anime4K S", SuperResolution::Anime4kS),
+        ("Anime4K M", SuperResolution::Anime4kM),
     ];
     let mut worst = vec![Duration::ZERO; cases.len()];
     let size = [1920, 1080];
@@ -349,7 +349,7 @@ fn benchmark_super_resolution() {
 #[test]
 fn videotoolbox_skips_redundant_bilinear_downgrades() {
     use SuperResolution::*;
-    for mode in [Automatic, Fsrcnnx, Fsr] {
+    for mode in [Automatic, Fsr] {
         let mut state = SuperResolutionState::new(mode, true, false);
         state.videotoolbox = true;
         state.downgrade();
@@ -397,8 +397,8 @@ fn native_frames_resume_after_downsizing() {
             thread::sleep(Duration::from_millis(1));
         }
     }
-    renderer.set_super_resolution(SuperResolution::Quality);
-    for pipeline in [Some(Pipeline::Anime4kX2M), Some(Pipeline::Anime4kX2S), None] {
+    renderer.set_super_resolution(SuperResolution::Anime4kM);
+    for pipeline in [Some(Pipeline::MetalAnime4kM), Some(Pipeline::MetalAnime4kS), None] {
         let start = Instant::now();
         loop {
             if let Some(Frame::Shared(SharedFrame::CoreVideo(frame))) =
@@ -490,18 +490,32 @@ fn apple_scaling_preserves_paused_frame_and_colors_across_resizes() {
 #[test]
 fn pipeline_uses_supported_stages() {
     use SuperResolution::*;
-    let mut caps = Capabilities::default();
-    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnn);
-    caps.chroma = true;
-    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnnCfl);
-    assert_eq!(caps.pipeline(Fsrcnnx), Pipeline::FsrcnnxCfl);
+    use media_core::playback::{EnhancementPreset::*, EnhancementTier::*};
+    let caps = Capabilities { chroma: true, ..Default::default() };
+    for (preset, expected, shader) in [
+        (Anime(Quality), Pipeline::Anime4kMCfl, MEDIUM),
+        (Anime(Performance), Pipeline::Anime4kSCfl, SMALL),
+        (General(Performance), Pipeline::FsrcnnxCfl, FSRCNNX),
+        (General(Quality), Pipeline::ArtCnnCfl, ART_FRAGMENT),
+    ] {
+        let mode = preset.mode();
+        let (_, selected) = caps.select(mode, Some([640, 360]), [1280, 720], 4096);
+        assert_eq!(selected, Some(expected));
+        for compute in [false, true] {
+            let shader = if mode == ArtCnnC4F16 && compute {
+                ART
+            } else {
+                shader
+            };
+            let files = stages(expected, compute);
+            assert!(files.ends_with(&[CFL, shader]));
+            assert!(files.len() == 2 || files.len() == 3 && files[0].0 == "Normalize_YUV.glsl");
+            let plain = Capabilities::default().pipeline(mode);
+            assert_eq!(plain, Pipeline::Preset(mode));
+            assert!(!stages(plain, compute).contains(&CFL));
+        }
+    }
     assert_eq!(caps.pipeline(Eco), Pipeline::Bilinear);
-    caps.compute = true;
-    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnnCfl);
-    assert_eq!(caps.pipeline(Fsrcnnx), Pipeline::FsrcnnxCfl);
-    assert_eq!(caps.pipeline(Efficiency), Pipeline::Preset(Efficiency));
-    caps.chroma = false;
-    assert_eq!(caps.pipeline(Text), Pipeline::ArtCnn);
     assert!(shader_error("libmpv_render", "Unrecognized PARAM TYPE"));
     assert!(shader_error("libmpv_render", "Hook tried to overwrite LUMA COMPONENTS"));
 }
@@ -509,11 +523,11 @@ fn pipeline_uses_supported_stages() {
 #[test]
 #[ignore = "requires GPU rendering"]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn text_pipeline_falls_back_after_a_broken_stage_and_downgrades() {
+fn general_quality_falls_back_after_a_broken_stage_and_downgrades() {
     let file = clip(&GrayImage::from_fn(256, 256, |x, y| Luma([((x + y) % 256) as u8])), 3);
     let mpv = player();
     let mut renderer =
-        Renderer::new(&mpv, HardwareDecode::AutoCopy, SuperResolution::Text, None).unwrap();
+        Renderer::new(&mpv, HardwareDecode::AutoCopy, SuperResolution::ArtCnnC4F16, None).unwrap();
     load(&mpv, file.path());
     draw(&mut renderer, [256, 256]);
     let original = mpv.get_property::<String>("cscale").unwrap();
@@ -521,27 +535,27 @@ fn text_pipeline_falls_back_after_a_broken_stage_and_downgrades() {
     assert_eq!(pipeline, Pipeline::ArtCnnCfl);
     let stages = mpv.get_property::<String>("glsl-shaders").unwrap();
     assert!(stages.contains("CfL_Prediction.glsl"));
-    assert_eq!(stages.contains("ArtCNN_C4F16.glsl"), renderer.super_resolution.caps.compute);
+    assert_eq!(stages.contains("ArtCNN_C4F16.glsl"), renderer.super_resolution.compute);
     renderer.super_resolution.downgrade();
     draw(&mut renderer, [256, 256]);
     assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::FsrcnnxCfl));
     renderer.super_resolution.downgrade();
     draw(&mut renderer, [256, 256]);
-    assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::Bilinear));
+    assert_eq!(renderer.enhancement().state, EnhancementState::Off);
     assert!(mpv.get_property::<String>("glsl-shaders").unwrap().is_empty());
     assert_eq!(mpv.get_property::<String>("cscale").unwrap(), original);
     renderer.set_super_resolution(SuperResolution::Off);
     draw(&mut renderer, [256, 256]);
     assert_eq!(mpv.get_property::<String>("cscale").unwrap(), original);
     let shaders = Shaders::new(&mpv).unwrap();
-    let paths = shaders.paths(pipeline, renderer.super_resolution.caps.compute).unwrap();
+    let paths = shaders.paths(pipeline, renderer.super_resolution.compute).unwrap();
     renderer.super_resolution.shaders = Some(shaders);
     fs::write(
         paths[0].to_str().unwrap(),
         "//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return syntax_error; }\n",
     )
     .unwrap();
-    renderer.set_super_resolution(SuperResolution::Text);
+    renderer.set_super_resolution(SuperResolution::ArtCnnC4F16);
     draw(&mut renderer, [256, 256]);
     assert_eq!(renderer.enhancement().state, EnhancementState::Recovered);
     assert_eq!(
@@ -550,7 +564,7 @@ fn text_pipeline_falls_back_after_a_broken_stage_and_downgrades() {
     );
     renderer.super_resolution.downgrade();
     draw(&mut renderer, [256, 256]);
-    assert_eq!(renderer.enhancement().pipeline, Some(Pipeline::Preset(SuperResolution::Fsr)));
+    assert_eq!(renderer.enhancement().state, EnhancementState::Off);
 }
 
 #[cfg(target_os = "macos")]

@@ -338,16 +338,16 @@ impl LiveView {
 
     pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs) {
         if let State::Active(active) = &self.state {
-            if self.prefs.super_resolution.default != prefs.super_resolution.default {
+            if self.prefs.enhancement.general != prefs.enhancement.general {
                 active
                     .player
-                    .send(Command::SetSuperResolution(prefs.super_resolution.default.mode()));
+                    .send(Command::SetSuperResolution(prefs.enhancement.resolve(None, None)));
             }
             if self.prefs.hdr != prefs.hdr {
                 active.player.send(Command::SetHdrOutput(prefs.hdr));
             }
         }
-        self.prefs.super_resolution = prefs.super_resolution;
+        self.prefs.enhancement = prefs.enhancement;
         self.prefs.hdr = prefs.hdr;
     }
 
@@ -828,7 +828,7 @@ impl LiveView {
         if self.control_menu.active() == Some(Panel::Lines) {
             self.start_cdn_probe(cx);
         }
-        let mut output = self.prefs.output(true, self.prefs.super_resolution.default.mode());
+        let mut output = self.prefs.output(true, self.prefs.enhancement.resolve(None, None));
         output.volume = self.player_volume();
         let options = media_core::playback::Options {
             start: media_core::playback::Start { position: None, paused },

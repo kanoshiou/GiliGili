@@ -1,4 +1,3 @@
-use app_core::pgc::SeasonKind;
 use app_core::streams::{
     AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference, VideoQuality,
     VideoQualityPreference,
@@ -17,13 +16,13 @@ use gpui_kit::{
 
 use crate::{
     SettingsView,
-    preferences::media::{EnhancementPrefs, EnhancementPreset, MediaPrefs, StreamPrefs},
+    preferences::media::{EnhancementPrefs, EnhancementTier, MediaPrefs, StreamPrefs},
 };
 use media_core::playback::{Buffer, HardwareDecode, HdrOutput, Volume};
 
 use crate::ui::{
-    quality::EnhancementChoice,
-    settings::{SECTION_GAP, SettingRow, SettingsChoice, hint, section},
+    quality::ENHANCEMENT_TIERS,
+    settings::{SECTION_GAP, SettingRow, hint, section},
 };
 
 use super::{
@@ -98,36 +97,28 @@ fn engine_summary(prefs: &MediaPrefs) -> String {
 }
 
 pub(super) fn matches_enhancement(title: &str, query: &str) -> bool {
-    let previous = match title {
+    let keywords: &[&str] = match title {
         "HDR 输出" => {
             return ["sdr 转 hdr", "edr", "dxgi", "hdr"]
                 .iter()
                 .any(|label| label.contains(query));
         }
-        "默认方案" => "默认超分辨率",
-        "番剧与国创" => "番剧超分辨率",
-        "影视与纪录片" => "影视超分辨率",
+        "番剧" => &["番剧超分辨率", "国创", "anime4k"],
+        "通用" => &[
+            "通用超分辨率",
+            "影视超分",
+            "纪录片",
+            "课程",
+            "直播",
+            "artcnn",
+            "fsrcnnx",
+        ],
         _ => return false,
     };
-    previous.contains(query)
-        || [
-            "apple",
-            "低延迟",
-            "掉帧",
-            "降级",
-            "artcnn",
-            "cfl",
-            "fsrcnnx",
-            #[cfg(not(target_os = "macos"))]
-            "双线性",
-            "anime4k",
-            "cnn",
-            #[cfg(not(target_os = "macos"))]
-            "轻量缩放",
-        ]
-        .into_iter()
-        .chain(EnhancementPreset::ALL.iter().map(|preset| preset.mode().label()))
-        .any(|label| label.to_lowercase().contains(query))
+    keywords
+        .iter()
+        .chain(["原画", "性能", "质量", "掉帧", "降级", "cfl"].iter())
+        .any(|label| label.contains(query))
 }
 
 pub(super) fn matches_quality(title: &str, query: &str) -> bool {
@@ -186,63 +177,40 @@ impl SettingsView {
     }
 
     pub(super) fn enhancement_rows(&self, rows: &mut WatchRows, cx: &Context<Self>) {
-        let prefs = self.settings.media.super_resolution;
-        let title = "默认方案";
-        let help = "自动模式按设备能力、片源分辨率和放大倍率选择算法。通用增强使用 CNN，动漫增强使用 Anime4K。直播跟随默认方案。";
-        let width = rems(15.);
-        rows.add(
-            (
-                Card::Enhancement,
-                title,
-                help,
-                SettingsChoice::new(
-                    "default-super-resolution",
-                    "默认画面增强",
-                    EnhancementChoice::options(),
-                    (Some(prefs.default), title),
-                    |view, mode, window, cx| {
-                        if let Some(mode) = mode {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.media.super_resolution.default = mode
-                            });
-                        }
-                    },
-                    cx,
-                )
-                .dropdown(width)
-                .into_any_element(),
-            ),
-            cx,
-        );
-        let mut content =
-            |title, kind, field: fn(&mut EnhancementPrefs) -> &mut Option<EnhancementPreset>| {
-                let current = prefs.category(kind);
-                let follow = EnhancementChoice::follow("跟随默认", prefs.default.mode());
+        let [performance, quality] = ENHANCEMENT_TIERS.map(|(tier, label)| (Some(tier), label));
+        let mut scene =
+            |id, title, help, field: fn(&mut EnhancementPrefs) -> &mut Option<EnhancementTier>| {
+                let mut prefs = self.settings.media.enhancement;
                 rows.add(
                     (
                         Card::Enhancement,
                         title,
-                        "",
-                        SettingsChoice::new(
-                            title,
-                            title,
-                            std::iter::once(follow).chain(EnhancementChoice::options()),
-                            (current, "跟随默认"),
-                            move |view, mode, window, cx| {
+                        help,
+                        segmented(
+                            id,
+                            [(None, "原画"), performance, quality],
+                            *field(&mut prefs),
+                            move |view, tier, window, cx| {
                                 view.edit_settings(window, cx, |settings| {
-                                    *field(&mut settings.media.super_resolution) = mode;
+                                    *field(&mut settings.media.enhancement) = tier;
                                 })
                             },
                             cx,
                         )
-                        .dropdown(width)
                         .into_any_element(),
                     ),
                     cx,
                 );
             };
-        content("番剧与国创", SeasonKind::Anime, |p| &mut p.anime);
-        content("影视与纪录片", SeasonKind::Film, |p| &mut p.film);
+        scene("anime-super-resolution", "番剧", "适用于番剧和国创。", |p| {
+            &mut p.anime
+        });
+        scene(
+            "general-super-resolution",
+            "通用",
+            "适用于其他视频和直播。质量档更适合放大录屏中的小字，显卡负载较高。",
+            |p| &mut p.general,
+        );
         rows.add((
             Card::Enhancement,
             "HDR 输出",

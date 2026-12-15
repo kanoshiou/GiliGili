@@ -21,7 +21,7 @@ use gpui_kit::{
     Context, Div, SharedString, Task, Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -39,7 +39,7 @@ use ui_kit::ui::{
     self,
     cdn::{CdnLines, CdnProbe},
     player::volume::{VolumeAction, VolumeChange},
-    quality::{enhancement_status, video_label},
+    quality::{ENHANCEMENT_TIERS, enhancement_status, video_label},
     theme::Palette,
 };
 use media_core::{
@@ -230,14 +230,12 @@ impl DetailView {
     }
 
     pub fn sync_picture_preferences(&mut self, prefs: &MediaPrefs, cx: &mut Context<Self>) {
-        if prefs.hdr == self.media_prefs.hdr
-            && prefs.super_resolution == self.media_prefs.super_resolution
-        {
+        if prefs.hdr == self.media_prefs.hdr && prefs.enhancement == self.media_prefs.enhancement {
             return;
         }
         let previous = self.super_resolution(cx);
         let previous_hdr = self.media_prefs.hdr;
-        self.media_prefs.super_resolution = prefs.super_resolution;
+        self.media_prefs.enhancement = prefs.enhancement;
         self.media_prefs.hdr = prefs.hdr;
         if let Playback::Active { player, .. } = &self.playback {
             let mode = self.super_resolution(cx);
@@ -275,7 +273,7 @@ impl DetailView {
 
     pub(super) fn super_resolution(&self, cx: &Context<Self>) -> SuperResolution {
         self.media_prefs
-            .super_resolution
+            .enhancement
             .resolve(self.enhancement_kind(cx), self.media.super_resolution)
     }
 
@@ -526,13 +524,6 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         match action {
-            QualityAction::Enhancement(choice) => {
-                self.media.super_resolution = choice.preset;
-                if let Playback::Active { player, .. } = &self.playback {
-                    player.send(Command::SetSuperResolution(self.super_resolution(cx)));
-                }
-                cx.notify();
-            }
             _ if self.active_streams().is_none() => {}
             QualityAction::Video(quality) => self.apply_quality_choice(quality, window, cx),
             QualityAction::Audio(preference) => self.select_audio_quality(preference, window, cx),
@@ -1013,6 +1004,43 @@ impl DetailView {
                 .and_then(|s| enhancement_note(s.super_resolution))
                 .or_else(|| self.media.super_resolution.map(|_| "仅本次播放".into()))
         };
+        let palette = self.palette.player();
+        let temporary = self.media.super_resolution;
+        let effective =
+            temporary.unwrap_or_else(|| self.media_prefs.enhancement.preset(self.enhancement_kind(cx)));
+        let option = |preset: Option<EnhancementPreset>, label: &'static str| {
+            let name = preset.map_or(label, |p| p.mode().label());
+            let selected = preset == Some(effective);
+            Button::new(name)
+                .ghost()
+                .small()
+                .flex_1()
+                .min_w_0()
+                .px_1()
+                .label(label)
+                .accessibility_label(name)
+                .selected(selected)
+                .toggled(selected)
+                .when(selected, |button| button.bg(rgb(palette.accent).opacity(0.14)))
+                .disabled(match preset {
+                    None => temporary.is_none(),
+                    Some(EnhancementPreset::Original) => false,
+                    Some(_) => !available,
+                })
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.media.super_resolution = preset;
+                    if let Playback::Active { player, .. } = &view.playback {
+                        player.send(Command::SetSuperResolution(view.super_resolution(cx)));
+                    }
+                    cx.notify();
+                }))
+        };
+        let row = || div().flex().items_center().gap_1();
+        let scene = |title, preset: fn(_) -> EnhancementPreset| {
+            row()
+                .child(div().w(rems(2.5)).text_xs().text_color(rgb(palette.muted)).child(title))
+                .children(ENHANCEMENT_TIERS.map(|(tier, label)| option(Some(preset(tier)), label)))
+        };
         div()
             .flex()
             .flex_col()
@@ -1029,7 +1057,16 @@ impl DetailView {
                         row.child(div().min_w_0().truncate().text_xs().child(note))
                     }),
             )
-            .child(quality_select::QualitySelect::enhancement(self, available, cx))
+            .child(scene("番剧", EnhancementPreset::Anime))
+            .child(scene("通用", EnhancementPreset::General))
+            .child(
+                row()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(palette.panel_border())
+                    .child(option(None, "跟随设置"))
+                    .child(option(Some(EnhancementPreset::Original), "原画")),
+            )
     }
 }
 
@@ -1038,9 +1075,6 @@ fn enhancement_note(sr: Enhancement) -> Option<SharedString> {
         EnhancementState::Off if sr.selected != sr.requested => Some("已自动关闭".into()),
         EnhancementState::Submitted if sr.selected != sr.requested => {
             Some(format!("已降至 {}", sr.selected.label()).into())
-        }
-        EnhancementState::Submitted if sr.selected == SuperResolution::Automatic => {
-            sr.pipeline.map(|pipeline| pipeline.label().into())
         }
         _ => enhancement_status(sr.state).map(Into::into),
     }
@@ -1054,11 +1088,11 @@ mod tests {
     fn player_reports_the_fallback_and_distinguishes_failures_from_bypass() {
         let mut sr = Enhancement {
             pipeline: None,
-            requested: SuperResolution::Fsrcnnx,
-            selected: SuperResolution::Fsr,
+            requested: SuperResolution::ArtCnnC4F16,
+            selected: SuperResolution::Fsrcnnx,
             state: EnhancementState::Submitted,
         };
-        assert_eq!(enhancement_note(sr).as_deref(), Some("已降至 AMD FSR 1.0"));
+        assert_eq!(enhancement_note(sr).as_deref(), Some("已降至 通用 · 性能"));
         sr.state = EnhancementState::Failed;
         assert_eq!(enhancement_note(sr).as_deref(), Some("加载失败，使用原画"));
         sr.state = EnhancementState::Bypassed;
@@ -1066,21 +1100,5 @@ mod tests {
         sr.state = EnhancementState::Off;
         sr.selected = SuperResolution::Off;
         assert_eq!(enhancement_note(sr).as_deref(), Some("已自动关闭"));
-    }
-
-    #[test]
-    fn automatic_mode_shows_the_algorithm_without_duplicating_a_fixed_choice() {
-        use media_core::playback::EnhancementPipeline;
-        let status = |mode| Enhancement {
-            requested: mode,
-            selected: mode,
-            state: EnhancementState::Submitted,
-            pipeline: Some(EnhancementPipeline::Preset(SuperResolution::Apple)),
-        };
-        assert_eq!(
-            enhancement_note(status(SuperResolution::Automatic)).as_deref(),
-            Some("Apple 低延迟")
-        );
-        assert_eq!(enhancement_note(status(SuperResolution::Apple)), None);
     }
 }

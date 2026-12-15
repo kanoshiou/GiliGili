@@ -316,15 +316,15 @@ impl Pool {
     }
 }
 
-fn dispatch(encoder: &Encoder, pipeline: &Pipeline, inputs: &[&Texture], output: &Texture) {
+fn dispatch(encoder: &Encoder, pipeline: &Pipeline, textures: &[&Texture], grid: &Texture) {
     encoder.setComputePipelineState(pipeline);
-    for (index, texture) in inputs.iter().copied().chain([output]).enumerate() {
+    for (index, texture) in textures.iter().copied().chain([grid]).enumerate() {
         unsafe { encoder.setTexture_atIndex(Some(texture), index) };
     }
     encoder.dispatchThreads_threadsPerThreadgroup(
         MTLSize {
-            width: output.width(),
-            height: output.height(),
+            width: grid.width(),
+            height: grid.height(),
             depth: 1,
         },
         MTLSize { width: 16, height: 8, depth: 1 },
@@ -385,10 +385,10 @@ impl Network {
         let matrix = yuv.conversion();
         let offset = yuv.color.chroma_offset;
         constants(encoder, 0, matrix.as_flattened());
-        constants(encoder, 1, &offset);
+        constants(encoder, 1, &[offset[0], offset[1], f32::from(mirrored), 0.]);
         let scratch = &self.scratch;
         let last = scratch.len() - 1;
-        dispatch(encoder, &self.convert, &[&src[0], &src[1]], &scratch[last]);
+        dispatch(encoder, &self.convert, &[&src[0], &src[1], &dst[1]], &scratch[last]);
         let layers = if self.quality {
             &self.weights[..7]
         } else {
@@ -404,7 +404,7 @@ impl Network {
                 &scratch[i % scratch.len()],
             );
         }
-        constants(encoder, 0, &[matrix[0][0], f32::from(mirrored), offset[0], offset[1]]);
+        constants(encoder, 0, &[matrix[0][0], f32::from(mirrored)]);
         if self.quality {
             constants(encoder, 1, &self.weights[7]);
             dispatch(
@@ -412,7 +412,6 @@ impl Network {
                 &self.upscale,
                 &[
                     &src[0],
-                    &src[1],
                     &dst[0],
                     &scratch[0],
                     &scratch[1],
@@ -420,12 +419,11 @@ impl Network {
                     &scratch[3],
                     &scratch[4],
                     &scratch[5],
-                    &scratch[6],
                 ],
-                &dst[1],
+                &scratch[6],
             );
         } else {
-            dispatch(encoder, &self.upscale, &[&src[0], &src[1], &dst[0], &scratch[last]], &dst[1]);
+            dispatch(encoder, &self.upscale, &[&src[0], &dst[0]], &scratch[last]);
         }
     }
 }
@@ -472,6 +470,15 @@ mod tests {
     }
 
     fn pattern(size: [u32; 2], hdr: bool, luma: impl Fn(usize, usize) -> u8) -> Arc<Frame> {
+        yuv_pattern(size, hdr, luma, |x| 112 + x as u8)
+    }
+
+    fn yuv_pattern(
+        size: [u32; 2],
+        hdr: bool,
+        luma: impl Fn(usize, usize) -> u8,
+        chroma: impl Fn(usize) -> u8,
+    ) -> Arc<Frame> {
         let format = if hdr {
             kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
         } else {
@@ -487,7 +494,7 @@ mod tests {
                 let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane).cast::<u8>();
                 for row in 0..CVPixelBufferGetHeightOfPlane(&buffer, plane) {
                     for x in 0..size[0] as usize {
-                        let value: u8 = if plane == 0 { luma(x, row) } else { 112 + x as u8 };
+                        let value: u8 = if plane == 0 { luma(x, row) } else { chroma(x) };
                         let line = base.add(row * stride);
                         if hdr {
                             line.cast::<u16>()
@@ -528,15 +535,16 @@ mod tests {
         job.frame
     }
 
-    fn luma(frame: &Frame) -> Vec<u8> {
+    fn plane_bytes(frame: &Frame, plane: usize) -> Vec<u8> {
         let buffer = frame.image_buffer();
         let flags = CVPixelBufferLockFlags::ReadOnly;
-        let [w, h] = frame.size().map(|n| n as usize);
+        let w = frame.size()[0] as usize;
+        let h = CVPixelBufferGetHeightOfPlane(buffer, plane);
         let mut values = Vec::with_capacity(w * h);
         unsafe {
             assert_eq!(CVPixelBufferLockBaseAddress(buffer, flags), kCVReturnSuccess);
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
-            let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0).cast::<u8>();
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane);
+            let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane).cast::<u8>();
             for row in 0..h {
                 values.extend_from_slice(std::slice::from_raw_parts(base.add(row * stride), w));
             }
@@ -554,7 +562,7 @@ mod tests {
         let source = sample(false);
         let flat = pattern([64, 32], false, |_, _| 128);
         let output = render(&mut metal, &source, Filter::Apple(flat), false);
-        let pixels = luma(&output);
+        let pixels = plane_bytes(&output, 0);
         assert_eq!(pixels.len(), 64 * 32);
         for row in pixels.as_chunks::<64>().0 {
             assert!(row[..31].iter().all(|&v| v == 48));
@@ -572,7 +580,7 @@ mod tests {
         let mut metal = Metal::new().unwrap();
         let source = pattern([32, 16], false, |x, y| (24 + 3 * x + 5 * y) as u8);
         let result = render(&mut metal, &source, Filter::Spatial([48, 24]), false);
-        let pixels = luma(&result);
+        let pixels = plane_bytes(&result, 0);
         let center = |i: usize| (i as f32 + 0.5) / 1.5 - 0.5;
         for y in 3..21 {
             for x in 3..45 {
@@ -599,6 +607,23 @@ mod tests {
             let mut expected = source.capture().unwrap().into_bgra();
             image::imageops::flip_horizontal_in_place(&mut expected);
             assert_eq!(result.capture().unwrap().into_bgra(), expected);
+        }
+    }
+
+    #[test]
+    fn anime_chroma_tracks_correlated_luma_edges() {
+        if MTLCreateSystemDefaultDevice().is_none() {
+            return;
+        }
+        let mut metal = Metal::new().unwrap();
+        let edge = |x| if x < 16 { 64 } else { 192 };
+        let source = yuv_pattern([32, 16], false, |x, _| edge(x), edge);
+        for quality in [false, true] {
+            let output = render(&mut metal, &source, Filter::Anime4k { quality }, false);
+            let uv = plane_bytes(&output, 1);
+            for row in uv.as_chunks::<64>().0 {
+                assert!(row[30] < 90 && row[32] > 170, "{:?}", &row[28..36]);
+            }
         }
     }
 

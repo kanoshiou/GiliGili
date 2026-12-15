@@ -23,10 +23,8 @@ macro_rules! shader {
     };
 }
 
-const CLAMP: Shader = shader!("Anime4K_Clamp_Highlights.glsl");
 const SMALL: Shader = shader!("Anime4K_Upscale_CNN_x2_S.glsl");
-const DOWN: Shader = shader!("Anime4K_AutoDownscalePre_x2.glsl");
-
+const MEDIUM: Shader = shader!("Anime4K_Upscale_CNN_x2_M.glsl");
 const FSRCNNX: Shader = shader!("fsrcnnx/FSRCNNX_x2_8-0-4-1.glsl");
 const CFL: Shader = shader!("CfL_Prediction.glsl");
 const ART: Shader = shader!("ArtCNN_C4F16.glsl");
@@ -34,50 +32,41 @@ const ART: Shader = shader!("ArtCNN_C4F16.glsl");
 const ART_FRAGMENT: Shader = shader!("ArtCNN_C4F16_Fragment.glsl");
 
 fn stages(pipeline: Pipeline, compute: bool) -> &'static [Shader] {
+    use SuperResolution::*;
+
+    macro_rules! with_cfl {
+        ($shader:ident) => {
+            &[
+                #[cfg(target_os = "macos")]
+                shader!("Normalize_YUV.glsl"),
+                CFL,
+                $shader,
+            ]
+        };
+    }
+
     match pipeline {
-        Pipeline::Bilinear
+        Pipeline::Anime4kSCfl => with_cfl!(SMALL),
+        Pipeline::Anime4kMCfl => with_cfl!(MEDIUM),
+        Pipeline::FsrcnnxCfl => with_cfl!(FSRCNNX),
+        Pipeline::ArtCnnCfl if compute => &[CFL, ART],
+        Pipeline::ArtCnnCfl => with_cfl!(ART_FRAGMENT),
+        Pipeline::Preset(ArtCnnC4F16) if compute => &[ART],
+        Pipeline::Preset(ArtCnnC4F16) => &[
+            #[cfg(target_os = "macos")]
+            shader!("Normalize_YUV.glsl"),
+            ART_FRAGMENT,
+        ],
+        Pipeline::Preset(Fsr) => &[shader!("fsr/FSR_EASU.glsl"), shader!("fsr/FSR_RCAS.glsl")],
+        Pipeline::Preset(Fsrcnnx) => &[FSRCNNX],
+        Pipeline::Preset(Anime4kS) => &[SMALL],
+        Pipeline::Preset(Anime4kM) => &[MEDIUM],
+        Pipeline::Preset(Off | Apple | Automatic | Eco)
+        | Pipeline::Bilinear
         | Pipeline::D3d11
         | Pipeline::Spatial(_)
-        | Pipeline::Anime4kX2S
-        | Pipeline::Anime4kX2M => &[],
-        Pipeline::FsrcnnxCfl => &[
-            #[cfg(target_os = "macos")]
-            shader!("Normalize_YUV.glsl"),
-            CFL,
-            FSRCNNX,
-        ],
-        Pipeline::ArtCnn if compute => &[ART],
-        Pipeline::ArtCnnCfl if compute => &[CFL, ART],
-        Pipeline::ArtCnn => &[
-            #[cfg(target_os = "macos")]
-            shader!("Normalize_YUV.glsl"),
-            ART_FRAGMENT,
-        ],
-        Pipeline::ArtCnnCfl => &[
-            #[cfg(target_os = "macos")]
-            shader!("Normalize_YUV.glsl"),
-            CFL,
-            ART_FRAGMENT,
-        ],
-        Pipeline::Preset(mode) => match mode {
-            SuperResolution::Off
-            | SuperResolution::Apple
-            | SuperResolution::Automatic
-            | SuperResolution::Eco => &[],
-            SuperResolution::Fsr => &[shader!("fsr/FSR_EASU.glsl"), shader!("fsr/FSR_RCAS.glsl")],
-            SuperResolution::Fsrcnnx | SuperResolution::Text => &[FSRCNNX],
-            SuperResolution::Efficiency => {
-                &[CLAMP, shader!("Anime4K_Restore_CNN_Soft_S.glsl"), SMALL, DOWN]
-            }
-            SuperResolution::Quality => &[
-                CLAMP,
-                shader!("Anime4K_Restore_CNN_L.glsl"),
-                shader!("Anime4K_Upscale_CNN_x2_M.glsl"),
-                DOWN,
-                shader!("Anime4K_AutoDownscalePre_x4.glsl"),
-                SMALL,
-            ],
-        },
+        | Pipeline::MetalAnime4kS
+        | Pipeline::MetalAnime4kM => &[],
     }
 }
 
@@ -106,8 +95,7 @@ impl Shaders {
             Ok(path)
         };
         let notices: &[Shader] = match pipeline {
-            Pipeline::FsrcnnxCfl
-            | Pipeline::Preset(SuperResolution::Fsrcnnx | SuperResolution::Text) => {
+            Pipeline::FsrcnnxCfl | Pipeline::Preset(SuperResolution::Fsrcnnx) => {
                 &[shader!("fsrcnnx/COPYING"), shader!("fsrcnnx/COPYING.LESSER")]
             }
             Pipeline::Preset(SuperResolution::Fsr) => &[shader!("fsr/LICENSE.AMD")],
@@ -173,6 +161,7 @@ pub(in crate::playback) struct SuperResolutionState {
     submitted: Option<Pipeline>,
     source: Option<[u32; 2]>,
     caps: Capabilities,
+    compute: bool,
     #[cfg(target_os = "macos")]
     videotoolbox: bool,
     basic_only: bool,
@@ -190,7 +179,8 @@ impl SuperResolutionState {
             shaders: None,
             submitted: None,
             source: None,
-            caps: Capabilities { compute, ..Default::default() },
+            caps: Capabilities::default(),
+            compute,
             #[cfg(target_os = "macos")]
             videotoolbox: false,
             basic_only: false,
@@ -227,12 +217,9 @@ impl SuperResolutionState {
     }
 
     pub fn downgrade(&mut self) {
-        self.status.selected = match (self.status.selected, self.submitted) {
-            (
-                SuperResolution::Text | SuperResolution::Fsrcnnx,
-                Some(Pipeline::Preset(SuperResolution::Fsrcnnx)),
-            ) => SuperResolution::Fsr,
-            (mode, _) => mode.lighter(),
+        self.status.selected = match self.submitted {
+            Some(Pipeline::Preset(SuperResolution::Fsrcnnx)) => SuperResolution::Off,
+            _ => self.status.selected.lighter(),
         };
         #[cfg(target_os = "macos")]
         if self.videotoolbox && self.status.selected == SuperResolution::Eco {
@@ -255,8 +242,8 @@ impl SuperResolutionState {
             None | Some(Pipeline::Bilinear) => Some(Mode::Direct),
             Some(Pipeline::Preset(SuperResolution::Apple)) => Some(Mode::Apple),
             Some(Pipeline::Spatial(target)) => Some(Mode::Spatial(target)),
-            Some(Pipeline::Anime4kX2S) => Some(Mode::Anime4kS),
-            Some(Pipeline::Anime4kX2M) => Some(Mode::Anime4kM),
+            Some(Pipeline::MetalAnime4kS) => Some(Mode::Anime4kS),
+            Some(Pipeline::MetalAnime4kM) => Some(Mode::Anime4kM),
             _ => None,
         }
     }
@@ -292,32 +279,15 @@ impl SuperResolutionState {
                 _ => {}
             }
         }
-        #[cfg(target_os = "macos")]
-        if matches!(self.submitted, Some(Pipeline::Anime4kX2S | Pipeline::Anime4kX2M)) {
-            self.basic_only = true;
-            let preset = Some(Pipeline::Preset(self.status.selected));
-            if self.apply(mpv, preset).is_ok() {
-                self.submitted = preset;
-                self.status.pipeline = preset;
-                self.status.state = EnhancementState::Submitted;
-                return Ok(());
-            }
-        }
-        if !self.basic_only
-            && matches!(
-                self.submitted,
-                Some(Pipeline::ArtCnn | Pipeline::ArtCnnCfl | Pipeline::FsrcnnxCfl)
-            )
+        if let Some(basic) = self.submitted.and_then(Pipeline::basic)
+            && self.apply(mpv, Some(basic)).is_ok()
         {
+            eprintln!("扩展超分着色器加载失败，已切换到 {}", basic.label());
             self.basic_only = true;
-            let basic = Pipeline::Preset(SuperResolution::Fsrcnnx);
-            if self.apply(mpv, Some(basic)).is_ok() {
-                eprintln!("扩展超分着色器加载失败，已切换到 FSRCNNX 8");
-                self.submitted = Some(basic);
-                self.status.pipeline = self.submitted;
-                self.status.state = EnhancementState::Recovered;
-                return Ok(());
-            }
+            self.submitted = Some(basic);
+            self.status.pipeline = self.submitted;
+            self.status.state = EnhancementState::Recovered;
+            return Ok(());
         }
         eprintln!("超分着色器加载失败（{}），已回退到原画", self.status.selected.label());
         self.status.state = EnhancementState::Failed;
@@ -350,8 +320,11 @@ impl SuperResolutionState {
                 self.caps.range = info.color.dynamic_range;
                 self.caps.bit_depth = info.color.bit_depth;
                 self.caps.rgb = info.color.matrix.as_deref() == Some("rgb");
-                self.caps.chroma =
-                    matches!(info.color.pixel_format.as_deref(), Some("yuv420p" | "nv12"));
+                self.caps.chroma = info.color.pixel_format.as_deref().is_some_and(|format| {
+                    format.starts_with("yuv420p")
+                        || format.starts_with("p010")
+                        || matches!(format, "yuvj420p" | "nv12" | "nv21")
+                });
             }
         }
         if self.status.state == EnhancementState::Failed {
@@ -364,10 +337,10 @@ impl SuperResolutionState {
         let (state, mut next) = self.caps.select(self.status.selected, self.source, size, limit);
         self.status.state = state;
         if self.basic_only
-            && matches!(next, Some(Pipeline::FsrcnnxCfl | Pipeline::ArtCnn | Pipeline::ArtCnnCfl))
+            && let Some(basic) = next.and_then(Pipeline::basic)
         {
             self.status.state = EnhancementState::Recovered;
-            next = Some(Pipeline::Preset(SuperResolution::Fsrcnnx));
+            next = Some(basic);
         }
         self.status.pipeline = next;
         if next == self.submitted {
@@ -423,7 +396,7 @@ impl SuperResolutionState {
             }
             None => self.shaders.insert(Shaders::new(mpv)?),
         };
-        let paths = shaders.paths(pipeline, self.caps.compute)?;
+        let paths = shaders.paths(pipeline, self.compute)?;
         submit(mpv, &paths)
     }
 }
