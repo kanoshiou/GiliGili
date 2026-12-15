@@ -221,6 +221,7 @@ impl<T: DesktopView> Desktop<T> {
         let place_x11 =
             cfg!(target_os = "linux") && cx.compositor_name() == "X11" && desktop.placement.is_some();
         let (mut options, bounds) = Self::window_options(desktop, desktop.placement.as_ref(), cx);
+        options.inactive_frame_interval = None;
         if place_x11 {
             options.window_bounds = Some(WindowBounds::Windowed(bounds.get_bounds()));
         }

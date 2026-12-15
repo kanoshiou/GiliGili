@@ -103,7 +103,7 @@ impl PlayerMute {
 #[derive(Default)]
 struct PlaybackPause {
     paused: bool,
-    waiting_for_audio: bool,
+    startup_hold: bool,
     suspended: Option<CacheReadAhead>,
     preload: Option<CacheReadAhead>,
 }
@@ -122,7 +122,7 @@ impl PlaybackPause {
     }
 
     fn apply(&mut self, mpv: &Mpv) -> libmpv2::Result<()> {
-        let paused = self.paused || self.waiting_for_audio || self.is_suspended();
+        let paused = self.paused || self.startup_hold || self.is_suspended();
         if !paused && let Some(cache) = self.preload.take() {
             cache.restore(mpv);
         }
@@ -147,8 +147,8 @@ impl PlaybackPause {
     }
 
     fn set_startup_hold(&mut self, mpv: &Mpv, held: bool) -> libmpv2::Result<()> {
-        if self.waiting_for_audio != held {
-            self.waiting_for_audio = held;
+        if self.startup_hold != held {
+            self.startup_hold = held;
             self.apply(mpv)?;
         }
         Ok(())
@@ -707,14 +707,9 @@ fn play_url(
     let mut audio_add: Option<AudioAdd<'_>> = None;
     let mut check_audio = split_audio.is_some_and(|audio| !audio.backups.is_empty());
     mute.update(mpv).map_err(stream_error)?;
-    if split_audio.is_some() {
-        pause.set_startup_hold(mpv, true).map_err(stream_error)?;
-    }
+    pause.set_startup_hold(mpv, renderer.is_some()).map_err(stream_error)?;
     let started = Instant::now();
     load_file::replace(mpv, candidate, start).map_err(stream_error)?;
-    if split_audio.is_none() {
-        pause.set_startup_hold(mpv, false).map_err(stream_error)?;
-    }
     wake.request_events();
     #[cfg(target_os = "macos")]
     if let Some(renderer) = renderer {
