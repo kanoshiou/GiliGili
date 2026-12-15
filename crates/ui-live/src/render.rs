@@ -460,9 +460,9 @@ impl LiveView {
     pub(super) fn controls(
         &self,
         available: [f32; 2],
-        window: &Window,
+        window: &mut Window,
         palette: Palette,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let fullscreen = self.is_player_fullscreen(window);
         let theater = self.is_theater(window);
@@ -470,29 +470,30 @@ impl LiveView {
         let active = self.active();
         let playing = active.is_some_and(|active| !active.paused);
         let danmaku = self.prefs.live_display.danmaku;
+        let disabled = active.is_none();
         let leading = player::control_group()
-            .child(
-                self.live_icon(
+            .child(player::vod::cached_control("live-toggle", window, cx, move |view, cx| {
+                view.live_icon(
                     "live-play-toggle",
                     if playing { "pause" } else { "play" },
                     if playing { "暂停" } else { "播放" },
                     Some(Shortcut::PlayPause),
                     cx,
                 )
-                .disabled(active.is_none())
+                .disabled(disabled)
                 .on_click(cx.listener(|view, event, window, cx| {
                     focus_after_pointer(event, &view.focus, window, cx);
                     view.toggle_pause(cx);
                     view.show_controls(window, cx);
-                })),
-            )
-            .child(
-                self.live_icon("refresh-live", "refresh", "刷新直播", None, cx)
+                }))
+            }))
+            .child(player::vod::cached_control("live-refresh", window, cx, |view, cx| {
+                view.live_icon("refresh-live", "refresh", "刷新直播", None, cx)
                     .on_click(cx.listener(|view, event, window, cx| {
                         focus_after_pointer(event, &view.focus, window, cx);
                         view.load(window, cx);
-                    })),
-            )
+                    }))
+            }))
             .when(self.audio_only, |group| {
                 group.child(
                     player::vod::text_button("live-return-video", "恢复画面", cx)
@@ -506,7 +507,9 @@ impl LiveView {
             .when(!self.audio_only, |group| {
                 group.children(self.stream_popover(available, palette, compact, cx))
             })
-            .child(self.volume_popover(available, palette, cx))
+            .child(player::vod::cached_control("volume-control", window, cx, move |view, cx| {
+                view.volume_popover(available, palette, cx).into_any_element()
+            }))
             .child(self.tools_popover(available, fullscreen || theater, palette, cx))
             .when(self.theater_available(window), |group| {
                 group.child(

@@ -300,7 +300,7 @@ impl DetailView {
             if change.mute_changed {
                 self.sync_subtitles(cx);
             }
-            cx.notify();
+            self.player_window.refresh(cx);
         }
         if let Some(level) = change.committed {
             cx.emit(MediaChange::Volume(level));

@@ -177,8 +177,11 @@ impl VisibleMask<'_> {
 }
 
 impl Overlay {
-    pub fn set_video_clock(&self, clock: Clock, cx: &mut Context<Self>) {
+    pub fn set_video_clock(&self, clock: Clock, window: &mut Window, cx: &mut Context<Self>) {
         let mut state = self.state.borrow_mut();
+        if state.clock == clock && clock.position(Instant::now()).is_none_or(|(_, moving)| !moving) {
+            return;
+        }
         state.clock = clock;
         if state.next_paint.is_some_and(|next| {
             clock
@@ -186,7 +189,9 @@ impl Overlay {
                 .is_some_and(|(position, _)| position >= next)
         }) {
             state.next_paint = None;
-            cx.notify();
+            if !window.repaint_region(cx.entity_id()) {
+                cx.notify();
+            }
         }
     }
 
@@ -224,81 +229,82 @@ impl Overlay {
                 interactive.then(|| hitbox_state.borrow_mut().interaction.prepaint(bounds, window))
             },
             move |bounds, hitbox, window, cx| {
-                let mut frame = state.borrow_mut();
-                let State {
-                    clock,
-                    next_paint,
-                    seek_revision: current_revision,
-                    layout,
-                    interaction,
-                } = &mut *frame;
-                if cues.is_empty()
-                    || style.opacity <= 0.
-                    || bounds.size.width <= px(0.)
-                    || bounds.size.height <= px(0.)
-                {
-                    interaction.clear();
-                    return;
-                }
-
-                let frame_time = window.frame_time();
-                let (position, moving, mask, stabilize_scrolling, regular_size) = match timeline {
-                    Timeline::Live(start) => (
-                        frame_time.saturating_duration_since(start).as_secs_f64(),
-                        true,
-                        None,
-                        false,
-                        bounds.size,
-                    ),
-                    Timeline::Video { picture, seek_revision, ref mask, .. } => {
-                        if *current_revision != seek_revision {
-                            *current_revision = seek_revision;
-                            *layout = None;
-                            interaction.clear();
-                        }
-                        let Some((position, moving)) = clock.position(frame_time) else {
-                            interaction.clear();
-                            return;
-                        };
-                        let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds, picture));
-                        let regular_size = size(
-                            picture.width.min(bounds.size.width),
-                            picture.height.min(bounds.size.height),
-                        );
-                        (position, moving, mask, true, regular_size)
+                let painting = state.clone();
+                window.paint_region(bounds, cx, move |window, cx| {
+                    let mut frame = painting.borrow_mut();
+                    let State {
+                        clock,
+                        next_paint,
+                        seek_revision: current_revision,
+                        layout,
+                        interaction,
+                    } = &mut *frame;
+                    if cues.is_empty()
+                        || style.opacity <= 0.
+                        || bounds.size.width <= px(0.)
+                        || bounds.size.height <= px(0.)
+                    {
+                        interaction.clear();
+                        return false;
                     }
-                };
 
-                let scale = window.scale_factor();
-                let font = Font {
-                    weight: FontWeight(f32::from(style.font_weight)),
-                    ..window.text_style().font()
-                };
-                if layout.as_ref().is_none_or(|layout| {
-                    layout.size != regular_size
-                        || layout.scale != scale
-                        || (layout.style.opacity < 1.) != (style.opacity < 1.)
-                        || Style { opacity: style.opacity, ..layout.style } != style
-                        || layout.font != font
-                        || layout.duration != duration
-                }) {
-                    *layout =
-                        Some(Layout::new(cues.clone(), style, regular_size, font, duration, scale));
-                    interaction.clear();
-                }
-                let Some(layout) = layout.as_mut() else {
-                    return;
-                };
-                if !Arc::ptr_eq(&layout.cues, &cues) {
-                    layout.update_cues(cues);
-                }
-                let hover = interaction.hover.filter(|_| interactive);
-                layout.update(position, hover.map(|hover| hover.id), window, cx);
-                let mut held = None;
-                if interactive {
-                    interaction.begin_frame();
-                }
-                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    let frame_time = window.frame_time();
+                    let (position, moving, mask, stabilize_scrolling, regular_size) = match timeline {
+                        Timeline::Live(start) => (
+                            frame_time.saturating_duration_since(start).as_secs_f64(),
+                            true,
+                            None,
+                            false,
+                            bounds.size,
+                        ),
+                        Timeline::Video { picture, seek_revision, ref mask, .. } => {
+                            if *current_revision != seek_revision {
+                                *current_revision = seek_revision;
+                                *layout = None;
+                                interaction.clear();
+                            }
+                            let Some((position, moving)) = clock.position(frame_time) else {
+                                interaction.clear();
+                                return false;
+                            };
+                            let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds, picture));
+                            let regular_size = size(
+                                picture.width.min(bounds.size.width),
+                                picture.height.min(bounds.size.height),
+                            );
+                            (position, moving, mask, true, regular_size)
+                        }
+                    };
+
+                    let scale = window.scale_factor();
+                    let font = Font {
+                        weight: FontWeight(f32::from(style.font_weight)),
+                        ..window.text_style().font()
+                    };
+                    if layout.as_ref().is_none_or(|layout| {
+                        layout.size != regular_size
+                            || layout.scale != scale
+                            || (layout.style.opacity < 1.) != (style.opacity < 1.)
+                            || Style { opacity: style.opacity, ..layout.style } != style
+                            || layout.font != font
+                            || layout.duration != duration
+                    }) {
+                        *layout =
+                            Some(Layout::new(cues.clone(), style, regular_size, font, duration, scale));
+                        interaction.clear();
+                    }
+                    let Some(layout) = layout.as_mut() else {
+                        return false;
+                    };
+                    if !Arc::ptr_eq(&layout.cues, &cues) {
+                        layout.update_cues(cues.clone());
+                    }
+                    let hover = interaction.hover.filter(|_| interactive);
+                    layout.update(position, hover.map(|hover| hover.id), window, cx);
+                    let mut held = None;
+                    if interactive {
+                        interaction.begin_frame();
+                    }
                     for item in layout.draw_cues(bounds, stabilize_scrolling) {
                         if hover.is_some_and(|hover| item.id == Some(hover.id)) {
                             held = Some(item);
@@ -321,25 +327,23 @@ impl Overlay {
                             cx,
                         );
                     }
+                    let has_animation = layout.has_animation();
+                    let animate = moving && has_animation;
+                    *next_paint = match timeline {
+                        Timeline::Video { .. } if !moving && has_animation => Some(position),
+                        Timeline::Video { .. } if !has_animation => layout.next_visual_change(),
+                        _ => None,
+                    };
+                    let changed = hitbox.clone().is_some_and(|hitbox| {
+                        interaction.finish_frame(hover, held.is_some(), hitbox, window)
+                    });
+                    if changed {
+                        window.request_animation_frame();
+                    }
+                    animate && !changed
                 });
-                let has_animation = layout.has_animation();
-                let animate = moving && has_animation;
-                *next_paint = match timeline {
-                    Timeline::Video { .. } if !moving && has_animation => Some(position),
-                    Timeline::Video { .. } if !has_animation => layout.next_visual_change(),
-                    _ => None,
-                };
-                let changed = hitbox.is_some_and(|hitbox| {
-                    interaction.finish_frame(hover, held.is_some(), hitbox, window)
-                });
-                drop(frame);
                 if let Some(jump) = jump {
                     hover::listen(state, jump, window);
-                }
-                if animate {
-                    window.request_animation_frame_while_inactive();
-                } else if changed {
-                    window.request_animation_frame();
                 }
             },
         );
@@ -1245,6 +1249,79 @@ mod tests {
             Layout::new(Arc::default(), style, size(px(500.), px(200.)), Font::default(), 0., 1.);
         layout.position = 2.;
         layout
+    }
+
+    #[test]
+    fn scrolling_overlay_leaves_stationary_controls_untouched_and_stops_when_paused() {
+        use gpui_kit::{AppContext, Render, TestAppContext, TestDispatcher, ViewElement};
+
+        struct Player {
+            overlay: Entity<Overlay>,
+            cues: Arc<Vec<Cue>>,
+            renders: usize,
+        }
+
+        impl Render for Player {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div()
+                    .size_full()
+                    .children((0..300).map(|i| div().id(i).absolute().size(px(8.)).bg(rgb(0x123456))))
+                    .child(ViewElement::new(VideoOverlay {
+                        overlay: self.overlay.clone(),
+                        cues: self.cues.clone(),
+                        style: layout().style,
+                        timeline: Timeline::Video {
+                            picture: size(px(500.), px(200.)),
+                            seek_revision: 0,
+                            interaction: None,
+                            mask: None,
+                        },
+                    }))
+            }
+        }
+
+        use gpui_kit::InteractiveElement;
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (player, cx) = app.add_window_view(|_, cx| Player {
+            overlay: cx.new(|_| {
+                let overlay = Overlay::default();
+                overlay.state.borrow_mut().clock.observe(1., true, 1., Instant::now());
+                overlay
+            }),
+            cues: Arc::new(vec![Cue {
+                occurrences: Default::default(),
+                position: 0.,
+                mode: Mode::Scroll,
+                font_size: None,
+                color: 0xffffff,
+                colorful: false,
+                parts: smallvec::smallvec![Part::Text("moving".into())],
+                advanced: None,
+                own: false,
+            }]),
+            renders: 0,
+        });
+        cx.run_until_parked();
+        let (overlay, initial) = cx.update(|_, cx| {
+            let player = player.read(cx);
+            (player.overlay.clone(), player.renders)
+        });
+        for tick in 1..=60 {
+            cx.update(|window, cx| {
+                let mut clock = Clock::default();
+                clock.observe(1. + f64::from(tick) / 60., tick < 60, 1., Instant::now());
+                overlay.update(cx, |overlay, cx| overlay.set_video_clock(clock, window, cx));
+                assert_eq!(window.simulate_next_frame(cx), 1);
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 0);
+            let state = overlay.read(cx).state.borrow();
+            assert_eq!(state.layout.as_ref().unwrap().position, 2.);
+            assert_eq!(player.read(cx).renders - initial, 0);
+        });
     }
 
     fn sample_text() -> Text {

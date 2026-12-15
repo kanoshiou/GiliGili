@@ -106,7 +106,7 @@ impl WatchedLayer {
     pub(super) fn sync(
         &mut self,
         detail: &DetailView,
-        window: &Window,
+        window: &mut Window,
         duration: f64,
         accent: u32,
         seconds_per_pixel: f64,
@@ -127,6 +127,9 @@ impl WatchedLayer {
         {
             return;
         }
+        let resized = self.appearance != appearance
+            || self.wave.is_some() != detail.timeline.heat.is_some()
+            || (self.duration > 0.) != (duration > 0.);
         self.duration = duration;
         self.wave = detail.timeline.heat.clone();
         if self.ranges.as_ref() != ranges {
@@ -134,28 +137,50 @@ impl WatchedLayer {
         }
         self.accent = accent;
         self.appearance = appearance;
-        cx.notify();
+        if resized || !window.repaint_region(cx.entity_id()) {
+            cx.notify();
+        }
     }
 }
 
 impl Render for WatchedLayer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let duration = self.duration;
         div()
             .absolute()
             .w_full()
             .when(duration.is_finite() && duration > 0., |layer| {
-                let wave = self.wave.clone();
-                let ranges = self.ranges.clone();
-                let accent = rgb(self.accent);
-                let (top, height) = self.appearance.layer_bounds(wave.is_some());
-                let finish = self.appearance.heat_finish();
+                let (top, height) = self.appearance.layer_bounds(self.wave.is_some());
+                let view = cx.weak_entity();
                 layer.top(px(top)).h(px(height)).child(
                     canvas(
                         |_, _, _| {},
-                        move |bounds, (), window, _| match &wave {
-                            Some(wave) => wave.paint(bounds, duration, &ranges, accent, finish, window),
-                            None => heat::paint_flat(bounds, duration, &ranges, accent, finish, window),
+                        move |bounds, (), window, cx| {
+                            window.paint_region(bounds, cx, move |window, cx| {
+                                let Some(view) = view.upgrade() else { return false };
+                                let layer = view.read(cx);
+                                let accent = rgb(layer.accent);
+                                let finish = layer.appearance.heat_finish();
+                                match &layer.wave {
+                                    Some(wave) => wave.paint(
+                                        bounds,
+                                        layer.duration,
+                                        &layer.ranges,
+                                        accent,
+                                        finish,
+                                        window,
+                                    ),
+                                    None => heat::paint_flat(
+                                        bounds,
+                                        layer.duration,
+                                        &layer.ranges,
+                                        accent,
+                                        finish,
+                                        window,
+                                    ),
+                                }
+                                false
+                            });
                         },
                     )
                     .size_full(),
@@ -361,7 +386,7 @@ impl DetailView {
         &self,
         status: &Status,
         progress: &ProgressViews,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let duration = status.duration;

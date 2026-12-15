@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Context, Entity, FocusHandle, Window,
+    App, Bounds, Context, Entity, FocusHandle, TextAlign, TextRun, Window,
     base::slider::{Slider, SliderIndicator, SliderState, SliderThumb, SliderTrack},
-    div,
+    canvas, div, fill, point, size,
     prelude::*,
     px, relative, rgb, white,
 };
@@ -120,7 +120,7 @@ impl ProgressViews {
         }
     }
 
-    pub(super) fn sync_watched(&self, detail: &DetailView, window: &Window, cx: &mut App) {
+    pub(super) fn sync_watched(&self, detail: &DetailView, window: &mut Window, cx: &mut App) {
         if !self.visible {
             return;
         }
@@ -162,22 +162,41 @@ impl ProgressViews {
         self.track.update(cx, |track, cx| {
             let width = f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
             let changed = track.paint.update(sample.fraction(), width, visible, force);
-            if track.seekable != sample.seekable || track.accent != accent || changed {
-                track.seekable = sample.seekable;
-                track.accent = accent;
-                cx.notify();
+            let style_changed = track.seekable != sample.seekable || track.accent != accent;
+            track.seekable = sample.seekable;
+            track.accent = accent;
+            let fraction = track.paint.fraction;
+            let sync = (visible || force)
+                && !sample.dragging
+                && track.slider.read(cx).percentage().end != fraction;
+            if !style_changed && !changed && !sync {
+                return;
             }
-            if (visible || force) && !sample.dragging {
-                let fraction = track.paint.fraction;
-                if track.slider.read(cx).percentage().end != fraction {
-                    track
-                        .slider
-                        .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
-                }
+            let repaint = !style_changed
+                && !sample.dragging
+                && !track.interactive(window)
+                && window.repaint_region(cx.entity_id());
+            if sync {
+                track.slider.update(cx, |slider, cx| {
+                    if repaint {
+                        *slider = std::mem::replace(slider, SliderState::new()).default_value(fraction);
+                    } else {
+                        slider.set_value(fraction, window, cx);
+                    }
+                });
+            }
+            if !repaint {
+                cx.notify();
             }
         });
         self.time.update(cx, |time, cx| {
-            if (visible || force) && time.label.update(sample) {
+            let previous = time.label;
+            if (visible || force)
+                && time.label.update(sample)
+                && (previous.duration != time.label.duration
+                    || previous.position_digits() != time.label.position_digits()
+                    || !window.repaint_region(cx.entity_id()))
+            {
                 cx.notify();
             }
         });
@@ -213,9 +232,17 @@ pub(super) struct ProgressTrack {
     hovered: bool,
 }
 
+impl ProgressTrack {
+    fn interactive(&self, window: &Window) -> bool {
+        self.hovered || self.focus.is_focused(window) || window.is_a11y_active()
+    }
+}
+
 impl Render for ProgressTrack {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = rgb(self.accent);
+        let interactive = self.interactive(window);
+        let track = cx.weak_entity();
         let disabled = !self.seekable;
         let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
         let focused = self.focus.is_focused(window);
@@ -241,14 +268,16 @@ impl Render for ProgressTrack {
                             .h(px(vod::RAIL_HEIGHT))
                             .rounded(px(vod::RAIL_HEIGHT / 2.))
                             .bg(rgb(player_color::TRACK))
-                            .child(
-                                div()
-                                    .w(relative(percent))
-                                    .h_full()
-                                    .rounded(px(vod::RAIL_HEIGHT / 2.))
-                                    .bg(accent),
-                            )
-                            .when(!disabled, |track| {
+                            .when(interactive, |rail| {
+                                rail.child(
+                                    div()
+                                        .w(relative(percent))
+                                        .h_full()
+                                        .rounded(px(vod::RAIL_HEIGHT / 2.))
+                                        .bg(accent),
+                                )
+                            })
+                            .when(interactive && !disabled, |track| {
                                 track.child(
                                     SliderThumb::new(&self.slider)
                                         .absolute()
@@ -277,18 +306,77 @@ impl Render for ProgressTrack {
                                         }),
                                 )
                             }),
-                    ),
+                    )
+                    .when(!interactive, |bar| {
+                        bar.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, cx| {
+                                    let clip = bounds.dilate(px(thumb_size / 2.));
+                                    window.paint_region(clip, cx, move |window, cx| {
+                                        let Some(track) = track.upgrade() else {
+                                            return false;
+                                        };
+                                        let percent = track
+                                            .read(cx)
+                                            .slider
+                                            .read(cx)
+                                            .percentage()
+                                            .end
+                                            .clamp(0., 1.);
+                                        let rail = Bounds::new(
+                                            point(bounds.left(), bounds.top() + px(vod::RAIL_TOP)),
+                                            size(bounds.size.width * percent, px(vod::RAIL_HEIGHT)),
+                                        );
+                                        window.paint_quad(
+                                            fill(rail, accent).corner_radii(px(vod::RAIL_HEIGHT / 2.)),
+                                        );
+                                        if !disabled {
+                                            let center = point(rail.right(), rail.center().y);
+                                            let circle = |diameter: f32, color| {
+                                                let diameter = px(diameter);
+                                                fill(
+                                                    Bounds::centered_at(
+                                                        center,
+                                                        size(diameter, diameter),
+                                                    ),
+                                                    color,
+                                                )
+                                                .corner_radii(diameter / 2.)
+                                            };
+                                            window.paint_quad(circle(
+                                                thumb_size,
+                                                rgb(player_color::STRIP),
+                                            ));
+                                            window.paint_quad(circle(thumb_diameter, accent));
+                                        }
+                                        false
+                                    });
+                                },
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                    }),
             )
     }
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct TimeLabel {
     position: u64,
     duration: u64,
 }
 
 impl TimeLabel {
+    fn position_digits(self) -> u32 {
+        if self.duration >= 3600 {
+            (self.position / 3600).max(1).ilog10() + 1
+        } else {
+            (self.position / 60).max(10).ilog10() + 1
+        }
+    }
+
     fn update(&mut self, sample: Sample) -> bool {
         let current = Self {
             position: sample.position as u64,
@@ -309,9 +397,56 @@ pub(super) struct ProgressTime {
 }
 
 impl Render for ProgressTime {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let hours = self.label.duration >= 3600;
         let position = display_time(self.label.position, hours);
+        let position = if window.is_a11y_active() {
+            div()
+                .text_color(white().opacity(0.92))
+                .child(position)
+                .into_any_element()
+        } else {
+            let mut run = TextRun {
+                len: position.len(),
+                font: window.text_style().font(),
+                color: white().opacity(0.92),
+                ..Default::default()
+            };
+            run.font.features = tabular_numbers();
+            let width = window
+                .text_system()
+                .shape_line(position.into(), px(11.), std::slice::from_ref(&run), None)
+                .width;
+            let time = cx.weak_entity();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    window.paint_region(bounds, cx, move |window, cx| {
+                        let Some(time) = time.upgrade() else { return false };
+                        let text = display_time(time.read(cx).label.position, hours);
+                        let line = window.text_system().shape_line(
+                            text.into(),
+                            px(11.),
+                            std::slice::from_ref(&run),
+                            None,
+                        );
+                        let _ = line.paint(
+                            bounds.origin,
+                            bounds.size.height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        );
+                        false
+                    });
+                },
+            )
+            .w(width.ceil())
+            .h(px(16.))
+            .flex_none()
+            .into_any_element()
+        };
         let duration = display_time(self.label.duration, hours);
         div()
             .min_w_0()
@@ -322,7 +457,7 @@ impl Render for ProgressTime {
             .font_features(tabular_numbers())
             .line_height(px(16.))
             .whitespace_nowrap()
-            .child(div().text_color(white().opacity(0.92)).child(position))
+            .child(position)
             .when(!self.compact, |time| {
                 time.child(div().text_color(white().opacity(0.30)).child("/")).child(
                     div()
@@ -358,14 +493,25 @@ impl Default for ProgressMeter {
 }
 
 impl Render for ProgressMeter {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let height = if self.style == ProgressStyle::Thin { 2. } else { 4. };
-        div().w_full().h(px(height)).bg(rgb(player_color::TRACK)).child(
-            div()
-                .h_full()
-                .w(relative(self.paint.fraction))
-                .bg(rgb(player_color::INK)),
+        let meter = cx.weak_entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                window.paint_region(bounds, cx, move |window, cx| {
+                    if let Some(meter) = meter.upgrade() {
+                        let mut filled = bounds;
+                        filled.size.width *= meter.read(cx).paint.fraction;
+                        window.paint_quad(fill(filled, rgb(player_color::INK)));
+                    }
+                    false
+                });
+            },
         )
+        .w_full()
+        .h(px(height))
+        .bg(rgb(player_color::TRACK))
     }
 }
 
@@ -410,7 +556,7 @@ impl DetailView {
             let moved = meter_view
                 .paint
                 .update(sample.fraction(), width * scale, meter, meter && force);
-            if moved || meter_view.style != style {
+            if meter_view.style != style || moved && !window.repaint_region(cx.entity_id()) {
                 meter_view.style = style;
                 cx.notify();
             }
@@ -422,6 +568,76 @@ impl DetailView {
 mod tests {
     use super::{Duration, Paint, Playback, Sample, TimeLabel};
     use media_core::playback::Start;
+
+    #[test]
+    fn playback_updates_slider_and_time_without_building_the_control_strip() {
+        use super::*;
+        use gpui_kit::{AppContext, TestAppContext, TestDispatcher};
+
+        struct Strip {
+            views: ProgressViews,
+            renders: usize,
+        }
+
+        impl Render for Strip {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div()
+                    .w(px(500.))
+                    .child(self.views.track.clone())
+                    .child(self.views.time.clone())
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (strip, cx) = app.add_window_view(|window, cx| {
+            let slider = cx.new(|_| SliderState::new().max(1.).step(0.));
+            let mut views = ProgressViews::new(&slider, &cx.focus_handle(), cx);
+            views.sync(
+                Sample {
+                    duration: 100.,
+                    seekable: true,
+                    ..Default::default()
+                },
+                true,
+                true,
+                0x123456,
+                window,
+                cx,
+            );
+            Strip { views, renders: 0 }
+        });
+        cx.run_until_parked();
+        let renders = cx.update(|_, cx| strip.read(cx).renders);
+        for position in [1., 1.5, 50., 99.] {
+            cx.update(|window, cx| {
+                strip.update(cx, |strip, cx| {
+                    strip.views.sync(
+                        Sample {
+                            position,
+                            duration: 100.,
+                            seekable: true,
+                            dragging: false,
+                        },
+                        true,
+                        false,
+                        0x123456,
+                        window,
+                        cx,
+                    );
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let strip = strip.read(cx);
+                let track = strip.views.track.read(cx);
+                assert_eq!(track.slider.read(cx).percentage().end, (position / 100.) as f32);
+                assert_eq!(strip.views.time.read(cx).label.position, position as u64);
+                assert_eq!(strip.renders, renders);
+                assert_eq!(window.simulate_next_frame(cx), 0);
+            });
+        }
+    }
 
     #[test]
     fn cold_history_progress_is_visible_before_and_during_resolution() {

@@ -254,19 +254,20 @@ pub(super) fn listen(state: Rc<RefCell<State>>, jump: JumpAction, window: &mut W
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
     }
+    let view = window.current_view();
     let moving = state.clone();
-    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture && moving.borrow_mut().interaction.move_to(event, window) {
-            window.refresh();
+            cx.notify(view);
         }
     });
     let exiting = state.clone();
-    window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
         if phase == DispatchPhase::Capture {
             let mut state = exiting.borrow_mut();
             state.interaction.pressed = None;
             if state.interaction.hover.take().is_some() {
-                window.refresh();
+                cx.notify(view);
             }
         }
     });

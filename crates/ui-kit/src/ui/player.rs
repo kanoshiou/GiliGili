@@ -65,7 +65,10 @@ pub const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
 const FRAME_RADIUS: f32 = 6.;
 
 pub mod vod {
-    use gpui_kit::{App, ElementId, SharedString, component::button::Button, prelude::*, px};
+    use gpui_kit::{
+        AnyElement, App, Context, ElementId, SharedString, StyleRefinement, Window,
+        component::button::Button, div, prelude::*, px,
+    };
 
     use super::{control, control_glyph};
 
@@ -78,6 +81,25 @@ pub mod vod {
     pub const RAIL_TOP: f32 = WAVE_BOTTOM + 2.;
     pub const RAIL_HEIGHT: f32 = 4.;
     pub const TIMELINE_HEIGHT: f32 = RAIL_TOP + RAIL_HEIGHT + 8.;
+
+    pub fn cached_control<T: 'static, E: IntoElement>(
+        id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<T>,
+        build: impl FnOnce(&T, &Context<T>) -> E + 'static,
+    ) -> AnyElement {
+        let owner = cx.weak_entity();
+        window.cached_element(
+            id,
+            StyleRefinement::default().size(px(CONTROL_SIZE)).flex_none(),
+            cx,
+            move |_, cx| {
+                owner
+                    .update(cx, |view, cx| build(view, cx).into_any_element())
+                    .unwrap_or_else(|_| div().into_any_element())
+            },
+        )
+    }
 
     pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
         control(id, CONTROL_SIZE, cx).label(label)

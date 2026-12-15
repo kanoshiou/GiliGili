@@ -312,7 +312,7 @@ impl DetailView {
                     view.overlay.strip_hovered = *hovered;
                     view.refresh_controls(window, cx);
                 }))
-                .child(self.controls.clone());
+                .child(self.control_strip());
             if let Some(layout) = layout.fullscreen() {
                 let width = self.controls.read(cx).width;
                 let dock = controls

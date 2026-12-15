@@ -224,6 +224,15 @@ impl Render for ControlStrip {
 }
 
 impl DetailView {
+    pub(super) fn control_strip(&self) -> impl IntoElement + use<> {
+        self.controls.clone().cached(
+            gpui_kit::StyleRefinement::default()
+                .w_full()
+                .h(px(player::VOD_STRIP))
+                .flex_none(),
+        )
+    }
+
     pub(super) fn poster_play(&self, hint: Option<String>, cx: &Context<Self>) -> Div {
         let label = hint.as_deref().unwrap_or("播放视频").to_owned();
         let play = Button::new("poster-play")
@@ -413,14 +422,27 @@ impl DetailView {
                         player::control_group()
                             .flex_shrink_1()
                             .min_w_0()
-                            .child(
-                                self.control_icon("toggle", icon, label, Some(Shortcut::PlayPause), cx)
-                                    .disabled(matches!(self.playback, super::Playback::Resolving(_)))
-                                    .on_click(cx.listener(|view, event, window, cx| {
-                                        focus_after_pointer(event, &view.focus, window, cx);
-                                        view.toggle(window, cx);
-                                    })),
-                            )
+                            .child(vod::cached_control(
+                                "playback-toggle",
+                                window,
+                                cx,
+                                move |view, cx| {
+                                    view.control_icon(
+                                        "toggle",
+                                        icon,
+                                        label,
+                                        Some(Shortcut::PlayPause),
+                                        cx,
+                                    )
+                                    .disabled(matches!(view.playback, super::Playback::Resolving(_)))
+                                    .on_click(cx.listener(
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
+                                            view.toggle(window, cx);
+                                        },
+                                    ))
+                                },
+                            ))
                             .children(next.map(|title| {
                                 self.control_icon(
                                     "next-episode",
@@ -482,7 +504,9 @@ impl DetailView {
                                         )
                                     })
                             })
-                            .child(self.volume_menu(popup_width, cx))
+                            .child(vod::cached_control("volume-control", window, cx, move |view, cx| {
+                                view.volume_menu(popup_width, cx).into_any_element()
+                            }))
                             .child(self.tools_menu(active, fullscreen, popup_width, layout, window, cx))
                             .when(!compact && video && !fullscreen, |row| {
                                 row.child(

@@ -186,6 +186,7 @@ impl VolumeControl {
         handle: VolumeHandler<T>,
         cx: &Context<T>,
     ) -> (Button, Option<Div>) {
+        self.slider.read(cx);
         let volume = self.effective(volume);
         let muted = volume.level == 0;
         let label = format!("音量 {}%", volume.level);

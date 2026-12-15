@@ -334,7 +334,6 @@ impl StatusPresentation for Status {
             || self.subtitle_text != next.subtitle_text
             || self.subtitle_error != next.subtitle_error
             || self.speed != next.speed
-            || self.volume != next.volume
             || self.super_resolution != next.super_resolution
             || self.supports_super_resolution != next.supports_super_resolution
     }
@@ -1921,7 +1920,7 @@ impl DetailView {
             self.load_timeline_after_draw(window, cx);
         }
         let danmaku_changed = if confirmed && !finished {
-            self.refresh_playback_danmaku(cx)
+            self.refresh_playback_danmaku(window, cx)
         } else {
             false
         };
@@ -2825,7 +2824,7 @@ impl DetailView {
             .children(
                 self.media
                     .audio_only
-                    .then(|| div().track_focus(&self.controls_focus).child(self.controls.clone())),
+                    .then(|| div().track_focus(&self.controls_focus).child(self.control_strip())),
             )
             .children(
                 (!self.media.audio_only).then(|| self.vod_overlay(layout, foreground_clear, window, cx)),
@@ -2874,6 +2873,18 @@ fn timestamp(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{ContentAccess, NarrowContentTab};
+
+    #[test]
+    fn playback_clock_and_volume_acknowledgements_leave_the_page_unchanged() {
+        use super::{Status, StatusPresentation};
+        let previous = Status::default();
+        let mut next = previous.clone();
+        next.position = 12.;
+        next.volume = Some(42);
+        assert!(!previous.presentation_changed(&next));
+        next.duration = 80.;
+        assert!(previous.presentation_changed(&next));
+    }
 
     #[test]
     fn narrow_recommendations_wait_for_video_unless_explicitly_selected() {

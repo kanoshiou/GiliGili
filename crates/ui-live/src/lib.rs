@@ -685,7 +685,7 @@ impl LiveView {
                     .media_track
                     .update_menu_controls(|controls| controls.muted = level == 0);
             }
-            cx.notify();
+            self.player_window.refresh(cx);
         }
         if let Some(level) = change.committed {
             cx.emit(MediaChange::Volume(level));

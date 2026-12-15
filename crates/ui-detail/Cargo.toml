@@ -27,3 +27,6 @@ ui-core.workspace = true
 ui-downloads.workspace = true
 ui-kit.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

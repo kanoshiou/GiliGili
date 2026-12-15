@@ -16,7 +16,9 @@ use app_core::{
     danmaku::{Danmaku, Index, Mode, UserHash, segment_index},
     links::Bvid,
 };
-use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task, ViewElement, WeakEntity};
+use gpui_kit::{
+    App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task, ViewElement, WeakEntity, Window,
+};
 use http::HeaderValue;
 use regex::Regex;
 
@@ -593,7 +595,11 @@ impl DetailView {
         self.danmaku.index_request = Some(task);
     }
 
-    pub(super) fn refresh_playback_danmaku(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn refresh_playback_danmaku(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Playback::Active { status, .. } = &self.playback else {
             return false;
         };
@@ -602,7 +608,7 @@ impl DetailView {
         self.update_danmaku(cx);
         self.danmaku
             .overlay
-            .update(cx, |overlay, cx| overlay.set_video_clock(clock, cx));
+            .update(cx, |overlay, cx| overlay.set_video_clock(clock, window, cx));
         page != self.danmaku.timeline_page
     }
 
