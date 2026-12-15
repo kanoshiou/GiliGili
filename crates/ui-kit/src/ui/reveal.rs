@@ -7,11 +7,7 @@ use std::{
 use app_core::CoverSize;
 use gpui_kit::{App, Div, Pixels, RenderImage, Size, Task, Window, base::animation::cubic_bezier};
 
-use super::{
-    CoverVariant, feed_cover,
-    image_cache::{ImageCache, ImageKey},
-    image_policy::Visibility,
-};
+use super::{feed_cover, image_policy::Visibility};
 
 const MAX_WAIT: Duration = Duration::from_millis(32);
 const ROW_DELAY: Duration = Duration::from_millis(12);
@@ -117,23 +113,19 @@ pub enum CoverStyle {
 }
 
 impl CoverStyle {
-    fn load(self, url: &str, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    fn resolution(self, window: &Window) -> CoverSize {
         match self {
-            Self::Feed(size) => feed_cover::load_feed_cover(url, size, Visibility::Visible, window, cx),
-            Self::Sized { size, .. } => super::load_sized_cover(url, size, window, cx),
+            Self::Feed(size) => super::cover_size(size.width, size.height, window.scale_factor()),
+            Self::Sized { size, .. } => size,
         }
     }
 
-    pub(super) fn preload(self, url: &str, distance: Pixels, window: &Window, cx: &mut App) {
-        match self {
-            Self::Feed(size) => {
-                feed_cover::load_feed_cover(url, size, Visibility::Nearby(distance), window, cx);
-            }
-            Self::Sized { size, .. } => {
-                let key = ImageKey::Cover(CoverVariant::Sized(size).source(url));
-                ImageCache::nearby(key, distance, size.rgba_bytes(), window, cx);
-            }
-        }
+    fn load(self, url: &str, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        feed_cover::load(url.into(), self.resolution(window), Visibility::Visible, window, cx)
+    }
+
+    pub(super) fn preload(self, url: &str, distance: f32, window: &Window, cx: &mut App) {
+        feed_cover::load(url.into(), self.resolution(window), Visibility::Nearby(distance), window, cx);
     }
 
     pub fn fallback(self, url: Option<&String>) -> Div {

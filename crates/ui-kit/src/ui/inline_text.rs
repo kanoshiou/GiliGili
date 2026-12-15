@@ -633,7 +633,7 @@ impl Element for TextElement {
             };
             if let Some(image) = loaded {
                 let image_bounds = ObjectFit::Contain.get_bounds(bounds, image.size(0));
-                let _ = window.paint_image(bounds, image_bounds, Default::default(), image, 0, false);
+                super::ImageCache::paint(bounds, image_bounds, px(0.), image, window, cx);
             }
         }
         if !self.targets.is_empty() {

@@ -327,8 +327,6 @@ pub struct CoverSource {
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum CoverVariant {
-    Thumbnail,
-    Sized(CoverSize),
     Contained(CoverSize),
     Emote,
 }
@@ -371,13 +369,6 @@ impl Asset for CoverImage {
                 raster::decode(&result.ok()?, |_| (size, fit)).map(|decoded| decoded.image)
             };
             match source.variant {
-                CoverVariant::Thumbnail => {
-                    decode(catalog.cover(&source.url), CoverSize::VIDEO, Fit::Center)
-                }
-                CoverVariant::Sized(size) => {
-                    decode(catalog.sized_cover(&source.url, size), size, Fit::Center)
-                        .or_else(|| decode(catalog.original_cover(&source.url), size, Fit::Center))
-                }
                 CoverVariant::Contained(size) => {
                     decode(catalog.width_cover(&source.url, size.width), size, Fit::Inside)
                         .or_else(|| decode(catalog.original_cover(&source.url), size, Fit::Inside))
@@ -425,7 +416,11 @@ pub fn collection_cover(url: Option<&String>, palette: Palette) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(IconName::Tv).size(rems(2.5)).text_color(rgb(palette.muted).opacity(0.6))),
+                .child(
+                    Icon::new(IconName::Tv)
+                        .size(rems(2.5))
+                        .text_color(rgb(palette.muted).opacity(0.6)),
+                ),
         };
         outline_cover(cover)
     })
@@ -444,8 +439,7 @@ pub fn finished_recommendation_cover(
 }
 
 pub fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
-    let source = CoverVariant::Thumbnail.source(url);
-    ImageCache::warm::<CoverImage>(&source, cx);
+    feed_cover::warm_recommendation(url, cx);
 }
 
 pub fn related_cover(url: Option<&String>, window: &Window) -> Div {
@@ -509,24 +503,25 @@ fn display_picture(
 ) -> gpui_kit::AnyElement {
     canvas(
         move |bounds, window, cx| {
-            let size = target.unwrap_or_else(|| {
-                cover_size(bounds.size.width, bounds.size.height, window.scale_factor())
-            });
-            let variant = match fit {
-                ObjectFit::Cover => CoverVariant::Sized(size),
-                _ => CoverVariant::Contained(size),
-            };
-            let source = CoverSource { url, variant };
+            let actual = cover_size(bounds.size.width, bounds.size.height, window.scale_factor());
+            let size = target
+                .filter(|limit| limit.width <= actual.width || limit.height <= actual.height)
+                .unwrap_or(actual);
+            if matches!(fit, ObjectFit::Cover) {
+                let visibility = image_policy::Visibility::for_window(bounds, window, cx);
+                return feed_cover::load(url, size, visibility, window, cx).map(|image| (image, fit));
+            }
+            let source = CoverSource { url, variant: CoverVariant::Contained(size) };
             if !ImageCache::visible::<CoverImage>(&source, bounds, window, cx) {
                 return None;
             }
             let image = ImageCache::cover(&source, window, cx)?;
             Some((image, fit))
         },
-        move |bounds, loaded, window, _| {
+        move |bounds, loaded, window, cx| {
             if let Some((image, fit)) = loaded {
                 let image_bounds = fit.get_bounds(bounds, image.size(0));
-                let _ = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
+                ImageCache::paint(bounds, image_bounds, radius, image, window, cx);
             }
         },
     )
@@ -540,7 +535,7 @@ fn load_sized_cover(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    ImageCache::cover(&CoverVariant::Sized(size).source(url), window, cx)
+    feed_cover::load(url.into(), size, image_policy::Visibility::Visible, window, cx)
 }
 
 pub fn load_contained_image(
@@ -565,7 +560,7 @@ fn present_cover(
     };
     let picture = canvas(
         move |_, _, _| image,
-        move |bounds, image, window, _| {
+        move |bounds, image, window, cx| {
             let scaled = if visual.scale == 1. {
                 bounds
             } else {
@@ -578,7 +573,7 @@ fn present_cover(
                 )
             };
             let image_bounds = ObjectFit::Cover.get_bounds(scaled, image.size(0));
-            let _ = window.paint_image(scaled, image_bounds, radius.into(), image, 0, false);
+            ImageCache::paint(scaled, image_bounds, radius, image, window, cx);
         },
     )
     .size_full();
@@ -623,15 +618,11 @@ pub fn sized_cover_with_radius(url: Option<&String>, size: CoverSize, radius: Pi
 }
 
 pub fn decoded_poster(url: &str, cx: &App) -> Option<Arc<RenderImage>> {
-    feed_cover::decoded(url, cx).or_else(|| ImageCache::decoded_cover(url, cx))
+    feed_cover::decoded(url, cx)
 }
 
 pub fn player_cover(url: Option<&String>) -> Div {
-    cover_image(
-        url.map(|url| CoverVariant::Thumbnail.source(url)),
-        ObjectFit::Cover,
-        COVER_RADIUS,
-    )
+    sized_cover_with_radius(url, CoverSize::VIDEO, COVER_RADIUS)
 }
 
 pub fn fitted_image(url: &str, fit: ObjectFit) -> Div {

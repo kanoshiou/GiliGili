@@ -281,13 +281,13 @@ impl RenderOnce for Thumbnail {
                             if tall {
                                 image_bounds.origin.y = bounds.origin.y;
                             }
-                            let _ = window.paint_image(
+                            ImageCache::paint(
                                 bounds,
                                 image_bounds,
-                                radius.into(),
+                                radius,
                                 preview.image.clone(),
-                                0,
-                                false,
+                                window,
+                                cx,
                             );
                         }
                         if let Some(mut overlay) = overlay {

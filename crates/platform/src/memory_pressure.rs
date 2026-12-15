@@ -25,6 +25,17 @@ impl Pressure {
     }
 }
 
+pub fn gpu_elevated(elevated: bool) -> bool {
+    use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+
+    let Some(device) = MTLCreateSystemDefaultDevice() else {
+        return false;
+    };
+    let limit = device.recommendedMaxWorkingSetSize();
+    let threshold = if elevated { 70 } else { 85 };
+    limit != 0 && device.currentAllocatedSize() as u64 >= limit / 100 * threshold
+}
+
 pub struct Monitor {
     source: DispatchRetained<DispatchSource>,
     events: Receiver<Pressure>,

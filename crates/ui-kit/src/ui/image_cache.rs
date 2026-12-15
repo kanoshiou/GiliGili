@@ -8,7 +8,7 @@ use gpui_kit::{
     Bounds, Pixels, App, AppContext, Asset, Entity, EntityId, Global, RenderImage, Window, WindowId,
 };
 
-use super::image_policy::{Budget, Visibility, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
+use super::image_policy::{Budget, Motion, Uploads, Visibility, MAX_LOADS, MAX_LOADS_WHILE_WARMING};
 use ui_core::services::MemoryPressure;
 use super::player::danmaku::ColoredLine;
 use super::{CoverImage, CoverSource, CoverVariant};
@@ -34,11 +34,7 @@ impl ImageKey {
     fn follows_bounds(&self) -> bool {
         matches!(
             self,
-            Self::Thumbnail(_)
-                | Self::Cover(CoverSource {
-                    variant: CoverVariant::Sized(_) | CoverVariant::Contained(_),
-                    ..
-                })
+            Self::Thumbnail(_) | Self::Cover(CoverSource { variant: CoverVariant::Contained(_), .. })
         )
     }
 
@@ -78,7 +74,10 @@ impl ImageKey {
 struct WindowClaims {
     visit: Option<u64>,
     viewport_bytes: usize,
-    nearby: Vec<(Pixels, ImageKey, usize)>,
+    nearby: Vec<(f32, ImageKey, usize)>,
+    motion: Motion,
+    uploads: Uploads,
+    fast: bool,
     images: HashSet<ImageKey>,
     waiting: HashSet<EntityId>,
 }
@@ -136,6 +135,9 @@ pub(crate) struct ImageCache {
     variants: HashMap<Arc<str>, Vec<CoverVariant>>,
     pending: usize,
     collect_scheduled: bool,
+    gpu_pressure: bool,
+    #[cfg(target_os = "macos")]
+    last_sample: Option<Instant>,
 }
 
 impl Global for ImageCache {}
@@ -172,6 +174,75 @@ impl ImageCache {
         }
     }
 
+    pub(super) fn motion(window: &Window, cx: &App) -> Motion {
+        cx.try_global::<Self>()
+            .and_then(|cache| cache.windows.get(&window.window_handle().window_id()))
+            .map_or_default(|claims| claims.motion)
+    }
+
+    pub(super) fn set_motion(motion: Motion, window: &Window, cx: &mut App) -> Motion {
+        let claims = cx
+            .global_mut::<Self>()
+            .windows
+            .entry(window.window_handle().window_id())
+            .or_default();
+        claims.fast |= motion.fast();
+        std::mem::replace(&mut claims.motion, motion)
+    }
+
+    pub(crate) fn paint(
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        radius: Pixels,
+        image: Arc<RenderImage>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !bounds.intersects(&window.content_mask().bounds) {
+            return;
+        }
+        Self::ensure(cx);
+        let claims = cx
+            .global_mut::<Self>()
+            .windows
+            .entry(window.window_handle().window_id())
+            .or_default();
+        let frame = window.frame_time();
+        claims.uploads.begin(frame);
+        let busy = claims.fast || frame.elapsed() >= Duration::from_millis(6);
+        if !claims.uploads.admit(image.id, busy) {
+            if claims.uploads.redraws.insert(window.current_view()) {
+                window.request_animation_frame();
+            }
+            return;
+        }
+        let _ = window.paint_image(bounds, image_bounds, radius.into(), image, 0, false);
+    }
+
+    pub(super) fn pressured(cx: &App) -> bool {
+        MemoryPressure::elevated(cx) || cx.try_global::<Self>().is_some_and(|cache| cache.gpu_pressure)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sample_gpu(now: Instant, cx: &mut App) {
+        let cache = cx.global_mut::<Self>();
+        if cache
+            .last_sample
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(500))
+        {
+            return;
+        }
+        cache.last_sample = Some(now);
+        let was_elevated = cache.gpu_pressure;
+        cache.gpu_pressure = platform::memory_pressure::gpu_elevated(was_elevated);
+        if cache.gpu_pressure && !was_elevated {
+            cx.defer(|cx| {
+                Self::trim(cx, None, true);
+                super::feed_cover::reclaim(cx);
+            });
+        }
+    }
+
     pub(super) fn budget(cx: &App) -> Budget {
         let bytes = cx.try_global::<Self>().map_or(0, |cache| {
             cache
@@ -179,7 +250,7 @@ impl ImageCache {
                 .values()
                 .fold(0usize, |sum, window| sum.saturating_add(window.viewport_bytes))
         });
-        Budget::new(bytes, MemoryPressure::elevated(cx))
+        Budget::new(bytes, Self::pressured(cx))
     }
 
     pub(crate) fn visible<A: PageImage>(
@@ -188,7 +259,7 @@ impl ImageCache {
         window: &Window,
         cx: &mut App,
     ) -> bool {
-        match Visibility::for_window(bounds, window) {
+        match Visibility::for_window(bounds, window, cx) {
             Visibility::Visible => return true,
             Visibility::Nearby(distance) => {
                 let size =
@@ -200,8 +271,8 @@ impl ImageCache {
         false
     }
 
-    pub(super) fn nearby(key: ImageKey, distance: Pixels, bytes: usize, window: &Window, cx: &mut App) {
-        if MemoryPressure::elevated(cx) {
+    fn nearby(key: ImageKey, distance: f32, bytes: usize, window: &Window, cx: &mut App) {
+        if Self::pressured(cx) || Self::motion(window, cx).fast() {
             return;
         }
         Self::ensure(cx);
@@ -218,7 +289,7 @@ impl ImageCache {
             return;
         };
         let mut queue = std::mem::take(&mut claims.nearby);
-        queue.sort_by(|a, b| f32::from(a.0).total_cmp(&f32::from(b.0)));
+        queue.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut remaining = Self::budget(cx).inactive;
         let mut seen = HashSet::new();
         for (_, key, bytes) in queue {
@@ -260,26 +331,12 @@ impl ImageCache {
     pub(super) fn warm<A: PageImage>(source: &A::Source, cx: &mut App) {
         Self::ensure(cx);
         let cache = cx.global::<Self>();
-        if !MemoryPressure::elevated(cx)
+        if !Self::pressured(cx)
             && cache.pending < MAX_LOADS_WHILE_WARMING
             && cache.windows.values().all(|window| window.waiting.is_empty())
         {
             Self::ensure_started::<A>(source, &A::key(source), cx);
         }
-    }
-
-    pub(super) fn decoded_cover(url: &str, cx: &App) -> Option<Arc<RenderImage>> {
-        let cache = cx.try_global::<Self>()?;
-        let variants = cache.variants.get(url)?;
-        variants
-            .iter()
-            .filter_map(|variant| {
-                let width = preview_width(*variant, CoverVariant::Thumbnail)?;
-                let image = cx.peek_asset::<CoverImage>(&variant.source(url)).flatten()?;
-                Some((width, image))
-            })
-            .max_by_key(|(width, _)| *width)
-            .map(|(_, image)| image)
     }
 
     pub(super) fn cover(
@@ -301,23 +358,22 @@ impl ImageCache {
             if variant == requested.variant {
                 continue;
             }
-            let Some(width) = preview_width(variant, requested.variant) else {
+            let (CoverVariant::Contained(size), CoverVariant::Contained(target)) =
+                (variant, requested.variant)
+            else {
                 continue;
             };
             let source = CoverSource { url: requested.url.clone(), variant };
             let key = ImageKey::Cover(source.clone());
             match cache.entries.get(&key).map(|entry| &entry.status) {
-                Some(Status::Ready(_)) if satisfies(variant, requested.variant) => {
+                Some(Status::Ready(_)) if size.satisfies(target) => {
                     return Self::use_image::<CoverImage>(&source, window, cx).flatten();
                 }
-                Some(Status::Ready(_)) if width > best_width => {
+                Some(Status::Ready(_)) if size.width.get() > best_width => {
                     preview = Some(source);
-                    best_width = width;
+                    best_width = size.width.get();
                 }
-                Some(Status::Pending)
-                    if !variants.contains(&requested.variant)
-                        && !matches!(requested.variant, CoverVariant::Thumbnail) =>
-                {
+                Some(Status::Pending) if !variants.contains(&requested.variant) => {
                     load = source;
                 }
                 _ => {}
@@ -525,8 +581,12 @@ impl ImageCache {
 
 pub fn begin_image_cache_frame(window: &Window, visit: u64, scope: ImageClaimScope, cx: &mut App) {
     ImageCache::ensure(cx);
+    #[cfg(target_os = "macos")]
+    ImageCache::sample_gpu(window.frame_time(), cx);
     let id = window.window_handle().window_id();
     let claims = cx.global_mut::<ImageCache>().windows.entry(id).or_default();
+    claims.fast = false;
+    claims.uploads.begin(window.frame_time());
     let bytes = Budget::viewport_bytes(window);
     let shrinking = bytes < claims.viewport_bytes;
     claims.viewport_bytes = bytes;
@@ -548,7 +608,7 @@ pub fn begin_image_cache_frame(window: &Window, visit: u64, scope: ImageClaimSco
             }
         }
         if trim {
-            ImageCache::trim(cx, Some(window), changed);
+            ImageCache::trim(cx, Some(window), changed || claims.fast);
         }
     });
 }
@@ -572,32 +632,6 @@ pub fn release_visit_images(visit: VisitKey, cx: &mut App) {
     }
 }
 
-fn satisfies(cached: CoverVariant, requested: CoverVariant) -> bool {
-    match (cached, requested) {
-        (CoverVariant::Contained(cached), CoverVariant::Contained(requested))
-        | (CoverVariant::Sized(cached), CoverVariant::Sized(requested)) => cached.satisfies(requested),
-        _ => false,
-    }
-}
-
-fn preview_width(cached: CoverVariant, requested: CoverVariant) -> Option<u16> {
-    match (cached, requested) {
-        (CoverVariant::Contained(size), CoverVariant::Contained(_)) => Some(size.width.get()),
-        (CoverVariant::Sized(size), target) => {
-            let (width, height) = match target {
-                CoverVariant::Sized(target) => (target.width.get(), target.height.get()),
-                CoverVariant::Thumbnail => return size.is_video().then_some(size.width.get()),
-                _ => return None,
-            };
-            let w = u32::from(size.width.get()) * u32::from(height);
-            let h = u32::from(size.height.get()) * u32::from(width);
-            (w.abs_diff(h) <= u32::from(width.max(height).max(size.width.get()).max(size.height.get())))
-                .then_some(size.width.get())
-        }
-        _ => None,
-    }
-}
-
 fn evict_lru<K>(mut entries: Vec<(Instant, usize, K)>, budget: usize) -> impl Iterator<Item = K> {
     let mut bytes = entries.iter().map(|(_, bytes, _)| bytes).sum::<usize>();
     if bytes > budget {
@@ -618,21 +652,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn previews_only_reuse_compatible_crops() {
-        let size = |w, h| super::super::cover_size(gpui_kit::px(w), gpui_kit::px(h), 1.);
-        let wide = CoverVariant::Sized(size(192., 108.));
-        let poster = CoverVariant::Sized(size(300., 400.));
-        let full = CoverVariant::Contained(size(64., 64.));
-        assert_eq!(preview_width(wide, CoverVariant::Thumbnail), Some(192));
-        assert_eq!(preview_width(wide, CoverVariant::Sized(size(237., 134.))), Some(192));
-        assert_eq!(preview_width(wide, poster), None);
-        assert_eq!(preview_width(poster, CoverVariant::Thumbnail), None);
-        assert_eq!(preview_width(wide, full), None);
-        assert_eq!(preview_width(full, CoverVariant::Emote), None);
-        assert_eq!(preview_width(full, CoverVariant::Contained(size(128., 128.))), Some(64));
-    }
-
-    #[test]
     fn resizing_does_not_pin_old_display_sizes_for_the_entire_visit() {
         let mut window = WindowClaims::default();
         window.begin_frame(1, ImageClaimScope::Visit);
@@ -642,14 +661,11 @@ mod tests {
             let size = super::super::cover_size(gpui_kit::px(width as f32), gpui_kit::px(80.), 2.);
             window
                 .images
-                .insert(ImageKey::Cover(CoverVariant::Sized(size).source("poster")));
-            window
-                .images
                 .insert(ImageKey::Cover(CoverVariant::Contained(size).source("art")));
             let ClaimChange::PreviousFrame(old) = window.begin_frame(1, ImageClaimScope::Visit) else {
                 panic!("expected obsolete sizes");
             };
-            assert_eq!(old.len(), 2);
+            assert_eq!(old.len(), 1);
             assert_eq!(window.images.len(), 1);
             assert!(window.images.contains(&persistent));
         }
@@ -666,7 +682,7 @@ mod tests {
 
     #[test]
     fn claims_persist_across_frames_but_not_visits_or_windows() {
-        let key = ImageKey::Cover(CoverVariant::Thumbnail.source("shared"));
+        let key = ImageKey::Cover(CoverVariant::Emote.source("shared"));
         let mut first = WindowClaims::default();
         let mut second = WindowClaims::default();
         first.begin_frame(2, ImageClaimScope::Visit);
@@ -688,7 +704,11 @@ mod tests {
         let scope = ImageClaimScope::Frame;
         let mut claims = WindowClaims::default();
         let keys: Vec<_> = (0..4096)
-            .map(|i| ImageKey::Cover(CoverVariant::Thumbnail.source(&format!("cover-{i}"))))
+            .map(|i| {
+                ImageKey::Cover(
+                    CoverVariant::Contained(app_core::CoverSize::VIDEO).source(&format!("cover-{i}")),
+                )
+            })
             .collect();
         for start in (0..=keys.len() - 16).step_by(8).chain([0]) {
             claims.begin_frame(1, scope);
@@ -701,8 +721,9 @@ mod tests {
 
     #[test]
     fn frame_claims_release_images_that_scroll_out_of_the_viewport() {
-        let first = ImageKey::Cover(CoverVariant::Thumbnail.source("first"));
-        let second = ImageKey::Cover(CoverVariant::Thumbnail.source("second"));
+        let first = ImageKey::Cover(CoverVariant::Contained(app_core::CoverSize::VIDEO).source("first"));
+        let second =
+            ImageKey::Cover(CoverVariant::Contained(app_core::CoverSize::VIDEO).source("second"));
         let mut claims = WindowClaims::default();
         claims.begin_frame(3, ImageClaimScope::Frame);
         claims.images.extend([first.clone(), second.clone()]);

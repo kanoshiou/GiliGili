@@ -11,7 +11,11 @@ use gpui_kit::{
     prelude::*, px, relative, rgb, size,
 };
 
-use super::Palette;
+use super::{
+    Palette,
+    image_cache::ImageCache,
+    image_policy::{Visibility, grid_motion},
+};
 use ui_core::preferences::Settings;
 
 const CARD_GAP: f32 = 16.;
@@ -140,15 +144,22 @@ impl CardGrid {
         let owner = cx.weak_entity();
         let stride = self.width + self.gap;
         let width = (stride * count as f32 - self.gap).max(0.);
-        let row = self.uniform_rows(usize::from(count > 0), height, px(0.), move |rows, _, cx| {
+        let row = self.uniform_rows(usize::from(count > 0), height, px(0.), move |rows, window, cx| {
             if rows.is_empty() {
                 return Vec::new();
             }
             let left = f32::from(rows.viewport.left() - rows.bounds.left()).max(0.);
             let right = f32::from(rows.viewport.right() - rows.bounds.left());
-            let start = ((left / stride).floor() as usize).saturating_sub(1);
-            let ahead = super::image_policy::Visibility::preload_distance(rows.viewport.size.width);
-            let end = (((right + f32::from(ahead)) / stride).ceil() as usize).min(count);
+            let motion = ImageCache::motion(window, cx);
+            let width = f32::from(rows.viewport.size.width);
+            let (before, after) = if motion.horizontal {
+                (motion.band(false), motion.band(true))
+            } else {
+                (0., 0.5)
+            };
+            let start = (((left - before * width) / stride).floor() as usize)
+                .saturating_sub(usize::from(!motion.horizontal));
+            let end = (((right + after * width) / stride).ceil() as usize).min(count);
             owner
                 .update(cx, |view, cx| {
                     let row = div()
@@ -611,17 +622,16 @@ impl VisibleRows<'_> {
             return;
         }
         let columns = usize::from(self.grid.columns);
-        for row in [self.rows.start.checked_sub(1), Some(self.rows.end)]
-            .into_iter()
-            .flatten()
-        {
-            if row >= self.layout.len() {
-                continue;
-            }
+        let motion = ImageCache::motion(window, cx);
+        let top =
+            self.viewport.top() - self.bounds.top() - self.viewport.size.height * motion.band(false);
+        let bottom =
+            self.viewport.bottom() - self.bounds.top() + self.viewport.size.height * motion.band(true);
+        let first = self.layout.partition_point(|row| row.offset + height <= top);
+        let end = self.layout.partition_point(|row| row.offset < bottom);
+        for row in (first..self.rows.start).chain(self.rows.end..end) {
             let bounds = Bounds::new(self.origin(row), size(px(self.grid.width), height));
-            if let super::image_policy::Visibility::Nearby(distance) =
-                super::image_policy::Visibility::for_window(bounds, window)
-            {
+            if let Visibility::Nearby(distance) = Visibility::for_window(bounds, window, cx) {
                 let start = row * columns;
                 for source in (start..self.count.min(start + columns)).filter_map(&url) {
                     style.preload(source, distance, window, cx);
@@ -784,6 +794,13 @@ where
             viewport,
             rows,
         };
+        let previous = if !visible.is_empty() && cx.has_global::<ImageCache>() {
+            let first = self.keyboard.as_ref().map_or(0, |layout| layout.first);
+            let motion = grid_motion(first, bounds, viewport, window);
+            Some(ImageCache::set_motion(motion, window, cx))
+        } else {
+            None
+        };
         let mut elements = (self.build)(&visible, window, cx);
         for (row, element) in visible.rows.clone().zip(&mut elements) {
             let available = size(
@@ -791,6 +808,9 @@ where
                 AvailableSpace::Definite(self.rows.row(row).height),
             );
             element.prepaint_as_root(visible.origin(row), available, window, cx);
+        }
+        if let Some(previous) = previous {
+            ImageCache::set_motion(previous, window, cx);
         }
         elements
     }
