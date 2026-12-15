@@ -38,6 +38,10 @@ pub trait Backend: Send + Sync {
         Ok(())
     }
 
+    fn prepare_video(&self, _options: Options, _user_agent: &'static str) -> io::Result<()> {
+        Ok(())
+    }
+
     fn start(
         &self,
         media: Source,

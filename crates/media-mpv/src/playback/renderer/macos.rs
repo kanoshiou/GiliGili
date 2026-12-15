@@ -292,7 +292,7 @@ impl<'mpv> NativeRenderer<'mpv> {
                 Some(scaler::Event::Output(Some(_))) => self.redraw = true,
             }
         }
-        let changed = self.layout.is_some_and(|previous| previous != layout || self.redraw);
+        let changed = self.redraw || self.layout.is_some_and(|previous| previous != layout);
         let mut requested =
             std::mem::take(&mut self.submission) != Submission::Idle || updated || changed;
 

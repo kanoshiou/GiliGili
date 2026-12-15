@@ -39,7 +39,8 @@ impl<'mpv> SoftwareRenderer<'mpv> {
     ) -> Result<Option<BgraImage>, String> {
         let layout = (size, rotation, mirrored);
         if !self.context.has_frame()
-            && self.layout.is_none_or(|previous| previous == layout && !self.redraw)
+            && !self.redraw
+            && self.layout.is_none_or(|previous| previous == layout)
         {
             return Ok(None);
         }
