@@ -39,8 +39,8 @@ enum Commands {
     #[cfg(target_os = "macos")]
     #[command(hide = true)]
     WindowProbe { pid: i32, request: String },
-    #[command(about = "安装包文件大小和安装目录磁盘占用（MB）")]
-    Install { package: PathBuf, installed: PathBuf },
+    #[command(about = "安装包体积（MB）")]
+    Install { package: PathBuf },
     #[cfg(target_os = "macos")]
     #[command(flatten)]
     Desktop(desktop::Scenario),
@@ -70,7 +70,7 @@ fn main() -> Result<()> {
         Commands::WindowProbe { pid, request } => platform::macos::capture::run(pid, &request),
         #[cfg(target_os = "macos")]
         Commands::DisplayProbe => platform::macos::native::displays::run(),
-        Commands::Install { package, installed } => install::run(&package, &installed),
+        Commands::Install { package } => install::run(&package),
         #[cfg(target_os = "macos")]
         Commands::Desktop(scenario) => desktop::run(scenario),
         #[cfg(target_os = "macos")]
@@ -102,7 +102,7 @@ mod tests {
             vec!["run"],
             vec!["run", "--runs", "3", "--package", "giligili=GiliGili.dmg", "--guided"],
             vec!["export", "benchmark.json", "--out", "outputs/bench"],
-            vec!["install", "release.dmg", "Player.app"],
+            vec!["install", "release.dmg"],
             vec!["cold-start", "--targets", "giligili,chrome"],
             vec!["home", "--seconds", "30"],
             vec!["online-1080p", "--bvid", "BV1GJ411x7h7"],

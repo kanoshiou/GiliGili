@@ -1,6 +1,6 @@
 {
   "environment": "Apple M5 · 16 GB · macOS 26.7.2 · 接电运行",
-  "date": "2026-12-12 至 2026-12-13",
+  "date": "2026-12-12 至 2026-12-16",
   "daily": "BV1GJ411x7h7",
   "four_k": "BV1R1e4zKEh1",
   "codec": "H.264（AVC）",
@@ -9,19 +9,17 @@
   "clients": [
     {
       "name": "giligili",
-      "version": "0.1.14",
-      "package_mb": 42.716672,
-      "installed_mb": 93.47072,
-      "cold_s": [0.948, 0.196, 0.197],
-      "home": [{"cpu": 0.0, "memory_mb": 176.57}, {"cpu": 0.0, "memory_mb": 142.26}, {"cpu": 0.0, "memory_mb": 146.0}],
-      "daily": [{"cpu": 24.51, "memory_mb": 272.87}, {"cpu": 24.62, "memory_mb": 272.69}, {"cpu": 24.73, "memory_mb": 259.85}],
-      "four_k": [{"cpu": 20.03, "memory_mb": 335.37}, {"cpu": 20.84, "memory_mb": 328.31}, {"cpu": 19.65, "memory_mb": 339.96}]
+      "version": "0.1.18",
+      "package_mb": 22.378496,
+      "cold_s": [2.197, 0.175, 0.184],
+      "home": [{"cpu": 0.0, "memory_mb": 126.99}, {"cpu": 0.0, "memory_mb": 170.07}, {"cpu": 0.0, "memory_mb": 127.26}],
+      "daily": [{"cpu": 8.38, "memory_mb": 260.29}, {"cpu": 8.37, "memory_mb": 258.6}, {"cpu": 8.54, "memory_mb": 244.12}],
+      "four_k": [{"cpu": 14.7, "memory_mb": 288.07}, {"cpu": 14.96, "memory_mb": 286.13}, {"cpu": 16.0, "memory_mb": 274.25}]
     },
     {
       "name": "bilibili",
       "version": "1.21.1.5307",
       "package_mb": 191.7,
-      "installed_mb": 455.18,
       "cold_s": [1.25, 0.761, 0.766],
       "home": [{"cpu": 1.06, "memory_mb": 467.62}, {"cpu": 0.97, "memory_mb": 460.68}, {"cpu": 0.94, "memory_mb": 455.39}],
       "daily": [{"cpu": 60.73, "memory_mb": 918.32}, {"cpu": 70.51, "memory_mb": 858.1}, {"cpu": 69.11, "memory_mb": 871.57}],
@@ -31,7 +29,6 @@
       "name": "piliplus",
       "version": "2.2.1+5655",
       "package_mb": 54.23,
-      "installed_mb": 143.61,
       "cold_s": [0.47, 0.279, 0.283],
       "home": [{"cpu": 0, "memory_mb": 157.52}, {"cpu": 0, "memory_mb": 147.31}, {"cpu": 0, "memory_mb": 153.85}],
       "daily": [{"cpu": 43.34, "memory_mb": 680.42}, {"cpu": 44.09, "memory_mb": 682.91}, {"cpu": 44.0, "memory_mb": 690.02}],

@@ -31,7 +31,6 @@ pub struct Client {
     pub name: TargetName,
     pub version: String,
     pub package_mb: Option<f64>,
-    pub installed_mb: Option<f64>,
     pub cold_s: Vec<f64>,
     #[serde(default)]
     pub tab_s: Vec<f64>,
@@ -55,10 +54,7 @@ impl std::fmt::Display for Usage {
 impl Client {
     fn validate(&self, rounds: usize) -> Result<()> {
         let web = self.name == TargetName::Chrome;
-        ensure!(
-            self.installed_mb.is_some() != web && (!web || self.package_mb.is_none()),
-            "安装数据与客户端不匹配"
-        );
+        ensure!(!web || self.package_mb.is_none(), "网页端不应包含安装包体积");
         ensure!(self.tab_s.len() == if web { rounds } else { 0 }, "新标签页轮数有误");
         ensure!(self.cold_s.len() == rounds, "冷启动轮数有误");
         for samples in [&self.home, &self.daily, &self.four_k] {
@@ -76,9 +72,8 @@ impl Client {
                 .iter()
                 .chain(&self.tab_s)
                 .chain(&self.package_mb)
-                .chain(&self.installed_mb)
                 .all(|n| n.is_finite() && *n > 0.),
-            "启动时间或安装体积有误"
+            "启动时间或安装包体积有误"
         );
         Ok(())
     }
@@ -214,6 +209,7 @@ mod tests {
         assert_eq!(md, include_str!("../../../../docs/BENCHMARK.md"));
         assert_eq!(html.matches("<section").count(), 8);
         assert!(!html.contains("<table"));
+        assert!(html.contains("安装包（MB）"));
         for value in [&data.codec, &data.daily, &data.four_k] {
             assert!(html.contains(value) && md.contains(value));
         }
@@ -226,12 +222,16 @@ mod tests {
         for (sample, value) in data.clients[0].daily.iter_mut().zip([191., 150., 1.]) {
             sample.cpu = value;
         }
+        data.clients[0].package_mb = Some(123.45);
+        let (md, html) = render::report(&data)?;
+        assert!(md.contains("| 安装包（MB） | 123.45 |") && html.contains("<strong>123.45</strong>"));
         for c in &mut data.clients {
             c.package_mb = None;
         }
         data.environment = "<script>alert(42)</script>".into();
         let (md, html) = render::report(&data)?;
         assert!(md.contains("| 150.00 |") && html.contains("<strong>150.00</strong>"));
+        assert!(!html.contains("安装包"));
         assert!(!html.contains("<script>") && !md.contains("安装包"));
         Ok(())
     }
@@ -244,6 +244,9 @@ mod tests {
         let mut duplicate = Benchmark::published()?;
         duplicate.clients[0].name = TargetName::Chrome;
         assert!(duplicate.validate().is_err());
+        let mut package = Benchmark::published()?;
+        package.clients[0].package_mb = Some(0.);
+        assert!(package.validate().is_err());
         let mut invalid = Benchmark::published()?;
         invalid.clients[0].daily[0].cpu = -1.;
         assert!(invalid.validate().is_err());

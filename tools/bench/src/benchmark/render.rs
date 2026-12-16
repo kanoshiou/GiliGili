@@ -142,16 +142,8 @@ pub(super) fn report(data: &Benchmark) -> Result<(String, String)> {
     panel("首页静置 · CPU（%）", 10., |c| Some(c.home.cpu), false)?;
     panel("首页静置 · 内存（MB）", 600., |c| Some(c.home.memory_mb), false)?;
     panel("启动耗时（s）", 1., |c| Some(c.cold), true)?;
-    panel("安装后磁盘占用（MB）", 500., |c| c.client.installed_mb, false)?;
     if clients.iter().any(|c| c.client.package_mb.is_some()) {
-        md.push_str("| 安装包（MB） |");
-        for c in &clients {
-            match c.client.package_mb {
-                Some(v) => write!(md, " {v:.2} |")?,
-                None => md.push_str(" — |"),
-            }
-        }
-        md.push('\n');
+        panel("安装包（MB）", 200., |c| c.client.package_mb, false)?;
     }
     let chrome = clients
         .iter()

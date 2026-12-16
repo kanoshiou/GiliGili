@@ -69,15 +69,9 @@ pub fn run(options: Options) -> Result<()> {
     };
     let mut clients = Vec::new();
     for target in resolve_targets(&Macos, &apps.targets, &apps.target_override)? {
-        let installed_mb = if target.name == TargetName::Chrome {
-            None
-        } else {
-            Some(install::installed_mb(&target.path)?)
-        };
         clients.push(Client {
             name: target.name,
             version: target.version.unwrap_or_else(|| "—".into()),
-            installed_mb,
             package_mb: None,
             cold_s: Vec::new(),
             tab_s: Vec::new(),
@@ -89,7 +83,7 @@ pub fn run(options: Options) -> Result<()> {
     for (name, path) in options.package {
         let c = client(&mut clients, name)?;
         ensure!(
-            c.installed_mb.is_some() && c.package_mb.is_none(),
+            name != TargetName::Chrome && c.package_mb.is_none(),
             "安装包参数有误或重复 {name}"
         );
         c.package_mb = Some(install::package_mb(&path)?);
