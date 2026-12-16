@@ -517,13 +517,6 @@ jobs:
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
             -F draft=false --jq .html_url
 
-  mirror_dogecloud:
-    needs: publish
-    if: ${{ !contains(github.ref_name, '-') }}
-    uses: ./.github/workflows/dogecloud.yml
-    with:
-      tag: ${{ github.ref_name }}
-
   mirror_r2:
     name: Mirror GitHub Release to Cloudflare R2
     needs: publish
