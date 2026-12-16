@@ -13,6 +13,12 @@ use anyhow::{Context, Result, bail, ensure};
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match args.as_slice() {
+        [operation, rest @ ..] if operation == "perf" => process::execute(
+            std::process::Command::new(env!("CARGO"))
+                .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+                .args(["run", "--quiet", "-p", "bench", "--", "perf"])
+                .args(rest),
+        ),
         [operation, rest @ ..] if operation == "aur" => aur::run(rest),
         [operation, rest @ ..] if operation == "bundle" => bundle::run(rest),
         [operation, dir] if operation == "build-libmpv" => build_mpv(Path::new(dir)),
@@ -29,7 +35,7 @@ fn main() -> Result<()> {
             github::stage(repository, branch, commit, Path::new(destination))
         }
         _ => bail!(
-            "Usage: xtask stage <repository> <branch> <commit> <destination> | xtask store | xtask aur ... | xtask bundle ... | xtask build-libmpv <directory>"
+            "Usage: xtask perf ... | xtask stage <repository> <branch> <commit> <destination> | xtask store | xtask aur ... | xtask bundle ... | xtask build-libmpv <directory>"
         ),
     }
 }

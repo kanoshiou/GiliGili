@@ -1,4 +1,5 @@
 mod danmaku;
+pub mod perf;
 mod suite;
 
 use crate::{

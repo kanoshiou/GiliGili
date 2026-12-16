@@ -45,6 +45,9 @@ enum Commands {
     #[command(flatten)]
     Desktop(desktop::Scenario),
     #[cfg(target_os = "macos")]
+    #[command(about = "本地发版体检与基线对比")]
+    Perf(desktop::perf::Options),
+    #[cfg(target_os = "macos")]
     #[command(about = "从四端测试 JSON 导出 Markdown 和 PNG")]
     Export {
         input: PathBuf,
@@ -73,6 +76,8 @@ fn main() -> Result<()> {
         Commands::Install { package } => install::run(&package),
         #[cfg(target_os = "macos")]
         Commands::Desktop(scenario) => desktop::run(scenario),
+        #[cfg(target_os = "macos")]
+        Commands::Perf(options) => desktop::perf::run(options),
         #[cfg(target_os = "macos")]
         Commands::Export { input, out } => benchmark::export(&input, &out),
         Commands::Diagnostics(cli) => diagnostics::execute(*cli),
