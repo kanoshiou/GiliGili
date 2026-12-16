@@ -62,10 +62,20 @@ impl WindowObserver for Macos {
     }
 
     fn has_main_window(&self, members: &[ProcessIdentity]) -> Result<bool> {
+        self.has_window_at_level(members, 0)
+    }
+}
+
+impl Macos {
+    pub fn has_perf_window(&self, members: &[ProcessIdentity]) -> Result<bool> {
+        self.has_window_at_level(members, objc2_app_kit::NSFloatingWindowLevel as i32)
+    }
+
+    fn has_window_at_level(&self, members: &[ProcessIdentity], level: i32) -> Result<bool> {
         if members.is_empty() {
             return Ok(false);
         }
-        Ok(visible_windows(|pid| members.iter().any(|m| m.pid == pid))?
+        Ok(windows_at_level(level, |pid| members.iter().any(|m| m.pid == pid))?
             .into_iter()
             .any(|(pid, _, _)| {
                 members.iter().any(|process| {
@@ -76,6 +86,10 @@ impl WindowObserver for Macos {
 }
 
 pub(super) fn visible_windows(accept: impl Fn(i32) -> bool) -> Result<Vec<(i32, u32, CGRect)>> {
+    windows_at_level(0, accept)
+}
+
+fn windows_at_level(level: i32, accept: impl Fn(i32) -> bool) -> Result<Vec<(i32, u32, CGRect)>> {
     let windows = window_list()?;
     let mut result = Vec::new();
     for i in 0..unsafe { CFArrayGetCount(windows.0) } {
@@ -83,7 +97,7 @@ pub(super) fn visible_windows(accept: impl Fn(i32) -> bool) -> Result<Vec<(i32, 
         let Some(pid) = integer(window, unsafe { kCGWindowOwnerPID }) else {
             continue;
         };
-        if !accept(pid) || integer(window, unsafe { kCGWindowLayer }) != Some(0) {
+        if !accept(pid) || integer(window, unsafe { kCGWindowLayer }) != Some(level) {
             continue;
         }
         let Some(id) = integer(window, unsafe { kCGWindowNumber }).and_then(|id| u32::try_from(id).ok())

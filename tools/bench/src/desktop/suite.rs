@@ -1,7 +1,9 @@
 use super::{home, playback, startup, Load, Macos, Playback, Targets};
 use crate::{
     adapters::{TargetName, presets::resolve_targets},
-    benchmark::{Benchmark, CLIENTS, Client},
+    benchmark::{
+        Benchmark, CLIENTS, Client, HOME_SAMPLE_SECS, PLAY_SAMPLE_SECS, PLAY_SETTLE_SECS, PlaybackTiming,
+    },
     install,
     online::Video,
     path_override,
@@ -30,8 +32,8 @@ pub struct Options {
     target_override: Vec<(TargetName, PathBuf)>,
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=1000))]
     runs: u32,
-    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=600))]
-    seconds: u64,
+    #[arg(long, help = format!("覆盖首页和播放采样时长（默认首页 {HOME_SAMPLE_SECS} 秒，播放 {PLAY_SAMPLE_SECS} 秒）"), value_parser = clap::value_parser!(u64).range(1..=600))]
+    seconds: Option<u64>,
     #[arg(long, default_value = "BV1GJ411x7h7", help = "1080p 片源 BV 号")]
     daily: String,
     #[arg(long, default_value = "BV1R1e4zKEh1", help = "4K 片源 BV 号")]
@@ -67,6 +69,8 @@ pub fn run(options: Options) -> Result<()> {
         target_override: options.target_override,
         runs: options.runs,
     };
+    let home_seconds = options.seconds.unwrap_or(HOME_SAMPLE_SECS);
+    let play_seconds = options.seconds.unwrap_or(PLAY_SAMPLE_SECS);
     let mut clients = Vec::new();
     for target in resolve_targets(&Macos, &apps.targets, &apps.target_override)? {
         clients.push(Client {
@@ -76,6 +80,8 @@ pub fn run(options: Options) -> Result<()> {
             cold_s: Vec::new(),
             tab_s: Vec::new(),
             home: Vec::new(),
+            playback_timing: Some(PlaybackTiming { warmup: PLAY_SETTLE_SECS, seconds: play_seconds }),
+            danmaku_off_verified: false,
             daily: Vec::new(),
             four_k: Vec::new(),
         });
@@ -106,7 +112,7 @@ pub fn run(options: Options) -> Result<()> {
         four_k: options.four_k,
         codec: "H.264（AVC）".into(),
         chrome_extensions: None,
-        seconds: options.seconds,
+        seconds: home_seconds,
         clients,
     };
     if !options.all {
@@ -125,7 +131,7 @@ pub fn run(options: Options) -> Result<()> {
         Ok(format!("冷启动 {cold:.3} s"))
     })?;
     apps.run(None, |session| {
-        let stats = home(session, options.seconds)?;
+        let stats = home(session, home_seconds)?;
         client(&mut result.clients, session.target.name)?.home.push(stats);
         Ok(format!("首页 {stats}"))
     })?;
@@ -137,7 +143,7 @@ pub fn run(options: Options) -> Result<()> {
             require_avc: true,
         };
         apps.run(Some(&play), |session| {
-            let stats = playback(session, &play, options.seconds)?;
+            let stats = playback(session, &play, play_seconds)?;
             let c = client(&mut result.clients, session.target.name)?;
             if load == Load::Daily {
                 c.daily.push(stats)
@@ -146,6 +152,9 @@ pub fn run(options: Options) -> Result<()> {
             }
             Ok(format!("{} {stats}", load.label()))
         })?;
+    }
+    for name in apps.targets {
+        client(&mut result.clients, name)?.danmaku_off_verified = true;
     }
     result.validate()?;
     let path = options.out.join("benchmark.json");

@@ -123,9 +123,18 @@ pub fn position(app: &App) -> Option<f64> {
     visible(app).iter().find_map(|node| clock(node.labels()))
 }
 
-fn settings(app: &App, bounds: CGRect) -> Option<Node> {
+#[derive(Clone, Copy)]
+enum Control {
+    Settings,
+    Danmaku,
+}
+
+fn header_button(app: &App, bounds: CGRect, control: Control) -> Option<Node> {
     let nodes = visible(app);
-    if let Some(node) = nodes.iter().find(|n| n.named("更多设置")) {
+    if let Some(node) = nodes.iter().find(|n| match control {
+        Control::Settings => n.named("更多设置"),
+        Control::Danmaku => n.named("开启弹幕") || n.named("关闭弹幕"),
+    }) {
         return Some(node.clone());
     }
     let mut header: Vec<_> = nodes
@@ -150,10 +159,55 @@ fn settings(app: &App, bounds: CGRect) -> Option<Node> {
     if header.len() < 4 {
         return None;
     }
-    header
-        .into_iter()
-        .max_by(|(_, a), (_, b)| a.max().x.total_cmp(&b.max().x))
-        .map(|(node, _)| node)
+    header.sort_by(|a, b| b.1.origin.x.total_cmp(&a.1.origin.x));
+    let offset = match control {
+        Control::Settings => 0,
+        Control::Danmaku => 3,
+    };
+    header.into_iter().nth(offset).map(|(node, _)| node)
+}
+
+fn reveal_button(app: &App, control: Control) -> Option<Node> {
+    (0..4).find_map(|attempt| {
+        let bounds = reveal(app, attempt > 0)?;
+        sleep(350);
+        header_button(app, bounds, control)
+    })
+}
+
+fn danmaku_button(app: &App, id: u32) -> Result<(Node, bool)> {
+    let button = reveal_button(app, Control::Danmaku).context("找不到 PiliPlus 弹幕开关")?;
+    let bounds = app
+        .window()
+        .and_then(|w| w.bounds())
+        .context("无法定位 PiliPlus 窗口")?;
+    let center = button.bounds().context("无法定位 PiliPlus 弹幕开关")?.mid();
+    app.hover(center, true);
+    sleep(800);
+    let state = vision::rows(app.pid, id, false).into_iter().find_map(|(rect, label)| {
+        let x = bounds.origin.x + rect.mid().x * bounds.size.width;
+        let y = bounds.origin.y + (1. - rect.mid().y) * bounds.size.height;
+        if (x - center.x).abs() > 30. || !(0.0..80.).contains(&(y - center.y)) {
+            return None;
+        }
+        match label.trim() {
+            "开启弹幕" => Some(false),
+            "关闭弹幕" => Some(true),
+            _ => None,
+        }
+    });
+    Ok((button, state.context("无法确认 PiliPlus 弹幕开关提示")?))
+}
+
+pub fn danmaku(app: &App, id: u32, enabled: Option<bool>) -> Result<bool> {
+    focus(app);
+    let (button, current) = danmaku_button(app, id)?;
+    if enabled.is_some_and(|wanted| wanted != current) {
+        ensure!(app.click(&button), "无法切换 PiliPlus 弹幕");
+        sleep(300);
+        return danmaku_button(app, id).map(|(_, state)| state);
+    }
+    Ok(current)
 }
 
 fn details(app: &App) -> Result<Vec<Node>> {
@@ -187,12 +241,7 @@ fn details(app: &App) -> Result<Vec<Node>> {
 
 pub fn dimensions(app: &App, id: u32, require_avc: bool) -> Result<(u32, u32)> {
     focus(app);
-    let button = (0..4)
-        .find_map(|attempt| {
-            let bounds = reveal(app, attempt > 0)?;
-            sleep(350);
-            settings(app, bounds)
-        })
+    let button = reveal_button(app, Control::Settings)
         .context("PiliPlus player settings button is not visible")?;
     ensure!(app.click(&button), "cannot click PiliPlus settings");
     sleep(420);
@@ -226,6 +275,11 @@ pub fn dimensions(app: &App, id: u32, require_avc: bool) -> Result<(u32, u32)> {
     if !nodes.iter().find(|n| n.named("确定")).is_some_and(|n| app.click(n)) {
         app.escape();
         bail!("PiliPlus playback information could not be dismissed")
+    }
+    sleep(420);
+    if visible(app).iter().any(|n| n.named("播放信息") || n.named("播放顺序")) {
+        app.escape();
+        sleep(450);
     }
     resolution.ok_or_else(vision::missing_dimensions)
 }

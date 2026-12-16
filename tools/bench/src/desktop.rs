@@ -1,7 +1,8 @@
+mod danmaku;
 mod suite;
 
 use crate::{
-    benchmark::{Usage, SETTLE_SECS},
+    benchmark::{Usage, HOME_SETTLE_SECS, HOME_SAMPLE_SECS, PLAY_SETTLE_SECS, PLAY_SAMPLE_SECS},
     adapters::{TargetName, chrome, presets::resolve_targets},
     metrics::{self, Phase, ProcessIdentity},
     online::{
@@ -35,6 +36,8 @@ const SAMPLE_MS: u64 = 200;
 pub enum Scenario {
     #[command(about = "默认只测 GiliGili，复用其余三端数据并导出四端报告与截图")]
     Run(suite::Options),
+    #[command(about = "GiliGili 1080P 高密度弹幕开关对照测试")]
+    Danmaku(danmaku::Options),
     #[command(about = "应用主窗口可见耗时。Chrome 分别测浏览器未启动和已启动时打开首页的耗时")]
     ColdStart(Targets),
     #[command(about = "首页静置或轻度浏览的稳态内存和 CPU")]
@@ -70,14 +73,16 @@ pub struct Targets {
 pub struct Observation {
     #[command(flatten)]
     apps: Targets,
-    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..=600), help = "稳态采样时长")]
+    #[arg(long, default_value_t = HOME_SAMPLE_SECS, value_parser = clap::value_parser!(u64).range(1..=600), help = "稳态采样时长")]
     seconds: u64,
 }
 
 #[derive(Args)]
 pub struct VideoArgs {
     #[command(flatten)]
-    observation: Observation,
+    apps: Targets,
+    #[arg(long, default_value_t = PLAY_SAMPLE_SECS, value_parser = clap::value_parser!(u64).range(1..=600), help = "播放采样时长")]
+    seconds: u64,
     #[arg(long)]
     bvid: String,
     #[arg(long, help = "手动选择画质后确认播放")]
@@ -89,6 +94,7 @@ pub fn run(scenario: Scenario) -> Result<()> {
     Macos.verify_window_session()?;
     match scenario {
         Scenario::Run(options) => suite::run(options),
+        Scenario::Danmaku(options) => danmaku::run(options),
         Scenario::ColdStart(apps) => apps.run(None, |session| {
             let (cold, tab) = startup(session)?;
             Ok(match tab {
@@ -153,7 +159,7 @@ impl Targets {
 
 impl VideoArgs {
     fn run(self, load: Load) -> Result<()> {
-        let Observation { apps, seconds } = self.observation;
+        let Self { apps, seconds, .. } = self;
         online::validate_options(&apps.targets)?;
         let guided = self.guided || load == Load::Dense;
         ensure!(!guided || io::stdin().is_terminal(), "手动播放测试需要交互式终端");
@@ -185,7 +191,7 @@ fn startup(session: &mut Session) -> Result<(f64, Option<f64>)> {
 fn home(session: &mut Session, seconds: u64) -> Result<Usage> {
     let started = Macos.launch(session)?;
     let root = ready(session, started)?;
-    settle(seconds)?;
+    settle(HOME_SETTLE_SECS, seconds)?;
     sample(session, root, seconds, |_| Ok(()))
 }
 
@@ -198,24 +204,26 @@ fn playback(session: &mut Session, play: &Playback, seconds: u64) -> Result<Usag
     };
     let root = ready(session, started)?;
     let player = play.prepare(session, root.pid)?;
-    settle(seconds)?;
-    let before = match player.progress(session) {
-        Err(error) if play.require_avc && io::stdin().is_terminal() => {
-            check_interrupted()?;
-            eprintln!(
-                "{error:#}。请在 {} 选择 {} 和 H.264（AVC），播放后按回车重试本轮。",
-                session.target.name,
-                play.load.label()
-            );
-            confirm()?;
-            settle(seconds)?;
-            player.progress(session)?
-        }
-        result => result?,
-    };
-    let stats = sample(session, root, seconds, |session| player.check(session))?;
-    before.verify(player.progress(session)?)?;
-    Ok(stats)
+    player.measure(session, |session| {
+        settle(PLAY_SETTLE_SECS, seconds)?;
+        let before = match player.progress(session) {
+            Err(error) if play.require_avc && io::stdin().is_terminal() => {
+                check_interrupted()?;
+                eprintln!(
+                    "{error:#}。请在 {} 选择 {} 和 H.264（AVC），播放后按回车重试本轮。",
+                    session.target.name,
+                    play.load.label()
+                );
+                confirm()?;
+                settle(PLAY_SETTLE_SECS, seconds)?;
+                player.progress(session)?
+            }
+            result => result?,
+        };
+        let stats = sample(session, root, seconds, |session| player.check(session))?;
+        before.verify(player.progress(session)?)?;
+        Ok(stats)
+    })
 }
 
 fn ready(session: &mut Session, started: Instant) -> Result<ProcessIdentity> {
@@ -227,11 +235,19 @@ fn ready(session: &mut Session, started: Instant) -> Result<ProcessIdentity> {
 }
 
 fn wait_for_window(session: &mut Session, started: Instant) -> Result<ProcessIdentity> {
+    wait_for_window_matching(session, started, |members| Macos.has_main_window(members))
+}
+
+fn wait_for_window_matching(
+    session: &mut Session,
+    started: Instant,
+    matches: impl Fn(&[ProcessIdentity]) -> Result<bool>,
+) -> Result<ProcessIdentity> {
     loop {
         check_interrupted()?;
         let tree = session.observe()?;
         if let Some(root) = tree.roots.first()
-            && Macos.has_main_window(&tree.members)?
+            && matches(&tree.members)?
         {
             return Ok(*root);
         }
@@ -240,17 +256,26 @@ fn wait_for_window(session: &mut Session, started: Instant) -> Result<ProcessIde
     }
 }
 
-fn settle(seconds: u64) -> Result<()> {
-    eprintln!("等待 {SETTLE_SECS} 秒后采样 {seconds} 秒…");
-    wait_until(Instant::now() + Duration::from_secs(SETTLE_SECS))
+fn settle(warmup: u64, seconds: u64) -> Result<()> {
+    eprintln!("等待 {warmup} 秒后采样 {seconds} 秒…");
+    wait_until(Instant::now() + Duration::from_secs(warmup))
 }
 
 fn sample(
     session: &mut Session,
     root: ProcessIdentity,
     seconds: u64,
-    mut check: impl FnMut(&mut Session) -> Result<()>,
+    check: impl FnMut(&mut Session) -> Result<()>,
 ) -> Result<Usage> {
+    sample_raw(session, root, seconds, check).map(|(usage, _)| usage)
+}
+
+fn sample_raw(
+    session: &mut Session,
+    root: ProcessIdentity,
+    seconds: u64,
+    mut check: impl FnMut(&mut Session) -> Result<()>,
+) -> Result<(Usage, Vec<metrics::Sample>)> {
     let mut next_check = Instant::now() + Duration::from_secs(1);
     let mut samples = Vec::new();
     let start = host_clock_ns();
@@ -268,7 +293,7 @@ fn sample(
     let memory = memory_mb(&samples).context("缺少完整的进程树内存样本")?;
     let cpu = metrics::median(samples.iter().filter_map(|sample| sample.cpu_percent))
         .context("缺少 CPU 样本")?;
-    Ok(Usage { memory_mb: memory, cpu })
+    Ok((Usage { memory_mb: memory, cpu }, samples))
 }
 
 fn memory_mb(samples: &[metrics::Sample]) -> Option<f64> {

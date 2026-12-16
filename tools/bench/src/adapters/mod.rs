@@ -46,6 +46,17 @@ pub enum TargetKind {
 }
 
 #[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DanmakuState {
+    #[serde(rename = "false")]
+    Off,
+    #[serde(rename = "mixed")]
+    Reduced,
+    #[serde(rename = "true")]
+    On,
+}
+
+#[cfg(target_os = "macos")]
 pub mod presets;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

@@ -3,7 +3,7 @@ use super::{
     player::{NativeClock, wait_for_playback},
 };
 use crate::{
-    adapters::{TargetName, bilibili, chrome},
+    adapters::{DanmakuState, TargetName, bilibili, chrome},
     local::WindowSize,
     platform::{
         AppController,
@@ -150,6 +150,47 @@ impl Progress {
 }
 
 impl Player {
+    fn danmaku(&self, session: &mut Session, desired: Option<DanmakuState>) -> Result<DanmakuState> {
+        let state = if let Some(page) = &self.page {
+            let browser = session.devtools.as_mut().context("播放器连接已断开")?;
+            browser.danmaku(page, desired)?
+        } else {
+            let enabled = desired.map(|s| s == DanmakuState::On);
+            if capture::danmaku(self.clock.pid, self.clock.window, self.clock.target, enabled)? {
+                DanmakuState::On
+            } else {
+                DanmakuState::Off
+            }
+        };
+        ensure!(desired.is_none_or(|wanted| state == wanted), "弹幕开关未切换到指定状态");
+        Ok(state)
+    }
+
+    pub fn measure<T>(
+        &self,
+        session: &mut Session,
+        sample: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
+        if self.load == Load::Dense {
+            return sample(session);
+        }
+        let initial = self.danmaku(session, None)?;
+        if initial == DanmakuState::Off {
+            return sample(session);
+        }
+        let result = self
+            .danmaku(session, Some(DanmakuState::Off))
+            .and_then(|_| sample(session));
+        if let Err(error) = self.danmaku(session, Some(initial)) {
+            let message = format!("恢复 {} 弹幕开关失败", self.clock.target);
+            return match result {
+                Ok(_) => Err(error.context(message)),
+                Err(sample_error) => Err(sample_error.context(format!("{message}，{error:#}"))),
+            };
+        }
+        result
+    }
+
     fn web(&self, session: &mut Session, page: &chrome::Page) -> Result<chrome::VideoState> {
         let video = session
             .devtools
@@ -178,6 +219,9 @@ impl Player {
     }
 
     pub fn progress(&self, session: &mut Session) -> Result<Progress> {
+        if self.load != Load::Dense {
+            ensure!(self.danmaku(session, None)? == DanmakuState::Off, "播放期间弹幕未关闭");
+        }
         let clock = &self.clock;
         let position = if let Some(page) = &self.page {
             self.web(session, page)?.time

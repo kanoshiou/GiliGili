@@ -1,3 +1,4 @@
+use crate::adapters::DanmakuState;
 use crate::platform::macos::{interrupted, native::host_clock_ns};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -307,6 +308,30 @@ impl Browser {
         Ok(true)
     }
 
+    pub fn danmaku(&mut self, page: &Page, desired: Option<DanmakuState>) -> Result<DanmakuState> {
+        let script = r#"(async desired => {
+            const input = () => document.querySelector('.bpx-player-dm-switch .bui-danmaku-switch-input');
+            const read = () => {
+                const el = input();
+                if (!el || el.disabled) return null;
+                const state = el.indeterminate ? 'mixed' : String(el.checked);
+                return el.getAttribute('aria-checked') === state ? state : null;
+            };
+            let state = read();
+            for (let i = 0; desired && state && state !== desired && i < 2; i++) {
+                input().click();
+                await new Promise(resolve => setTimeout(resolve, 400));
+                const next = read();
+                if (next === state) break;
+                state = next;
+            }
+            return state;
+        })"#;
+        let expression = format!("{script}({})", json!(desired));
+        let value = self.evaluate(page, &expression, desired.is_some(), true)?;
+        serde_json::from_value(value).context("无法确认播放器弹幕状态")
+    }
+
     pub fn select_quality(&mut self, page: &Page, code: u16) -> Result<bool> {
         self.reveal_quality_menu(page)?;
         let option = format!(".bpx-player-ctrl-quality-menu-item[data-value=\"{code}\"]");
@@ -428,8 +453,9 @@ impl Browser {
     fn receive(&mut self, id: u64, method: &str, timeout: Duration) -> Result<Value> {
         let deadline = Instant::now() + timeout;
         let mut bytes = Vec::new();
+        let cleaning_up = method == "Runtime.evaluate" && interrupted();
         loop {
-            ensure!(!interrupted(), "benchmark interrupted");
+            ensure!(cleaning_up || !interrupted(), "benchmark interrupted");
             ensure!(Instant::now() < deadline, "Chrome {method} timed out");
             let data = match self.channel.fill_buf() {
                 Ok(data) => data,

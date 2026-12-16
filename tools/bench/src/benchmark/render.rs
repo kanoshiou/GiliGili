@@ -1,4 +1,4 @@
-use super::{Benchmark, CLIENTS, Client, SETTLE_SECS, Usage, median};
+use super::{Benchmark, CLIENTS, Client, HOME_SETTLE_SECS, PlaybackTiming, Usage, median};
 use crate::{
     adapters::{TargetName, presets::TargetAdapter},
     platform::macos::{
@@ -145,6 +145,10 @@ pub(super) fn report(data: &Benchmark) -> Result<(String, String)> {
     if clients.iter().any(|c| c.client.package_mb.is_some()) {
         panel("安装包（MB）", 200., |c| c.client.package_mb, false)?;
     }
+    let verified = clients.iter().all(|c| c.client.danmaku_off_verified);
+    if verified {
+        html.push_str("<div class='playback-frame'><span>关闭弹幕</span></div>");
+    }
     let chrome = clients
         .iter()
         .find(|c| c.tab.is_some())
@@ -157,14 +161,34 @@ pub(super) fn report(data: &Benchmark) -> Result<(String, String)> {
         chrome.tab.context("缺少新标签页耗时")?,
         chrome.cold
     );
+    let home = PlaybackTiming { warmup: HOME_SETTLE_SECS, seconds: data.seconds };
+    let timing = |c: &Client| c.playback_timing.unwrap_or(home);
+    let first = timing(&data.clients[0]);
+    let mixed = data.clients.iter().any(|c| timing(c) != first);
+    let mut conditions = format!("首页每轮预热 {} 秒，采样 {} 秒。", home.warmup, home.seconds);
+    let warning = if mixed {
+        "各端播放计时不同，结果仅供参考。"
+    } else {
+        ""
+    };
+    if mixed {
+        for c in &data.clients {
+            let t = timing(c);
+            write!(conditions, "{} 播放预热 {} 秒，采样 {} 秒。", c.name, t.warmup, t.seconds)?;
+        }
+    } else if first == home {
+        conditions = format!("首页与播放场景每轮预热 {} 秒，采样 {} 秒。", home.warmup, home.seconds);
+    } else {
+        write!(conditions, "播放每轮预热 {} 秒，采样 {} 秒。", first.warmup, first.seconds)?;
+    }
     write!(
         html,
-        "</main><aside><p><b>测试环境</b><span>{env}</span></p><p><b>在线播放</b><span>{video}</span></p><p><b>Chrome</b><span>{note}</span></p></aside>"
+        "</main><aside><p><b>测试环境</b><span>{env}</span></p><p><b>在线播放</b><span>{video}{warning}</span></p><p><b>Chrome</b><span>{note}</span></p></aside>"
     )?;
+    let danmaku = if verified { "四端均关闭弹幕。" } else { "" };
     writeln!(
         md,
-        "\n## 测试条件\n\n- {video}\n- 首页与播放场景每轮预热 {SETTLE_SECS} 秒，采样 {} 秒。CPU 以单核满载为 100%，内存统计进程树的物理占用。\n- Chrome {note}",
-        data.seconds
+        "\n## 测试条件\n\n- {video}{danmaku}\n- {conditions}{warning}CPU 以单核满载为 100%，内存统计进程树的物理占用。\n- Chrome {note}"
     )?;
     Ok((md, html))
 }

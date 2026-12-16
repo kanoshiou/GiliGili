@@ -155,9 +155,6 @@ pub fn rows(nodes: impl Iterator<Item = Node>, height: f64) -> Rows {
 }
 
 pub fn position(app: &App, duration: Option<f64>) -> Option<f64> {
-    if duration.is_some() {
-        app.focus()
-    }
     let window = app.window()?;
     let bounds = window.bounds()?;
     if let Some(duration) = duration {
@@ -176,6 +173,35 @@ pub fn position(app: &App, duration: Option<f64>) -> Option<f64> {
     app.hover(point(bounds, 0.35, 0.42), false);
     sleep(200);
     clock(rows(window.walk(), f64::INFINITY), false)
+}
+
+pub fn danmaku(app: &App, enabled: Option<bool>) -> Result<bool> {
+    if enabled.is_some() {
+        app.focus();
+    }
+    let window = app.window().context("找不到 GiliGili 播放窗口")?;
+    let bounds = window.bounds().context("无法定位 GiliGili 播放器")?;
+    app.hover(point(bounds, 0.32, 0.40), false);
+    sleep(50);
+    app.hover(point(bounds, 0.35, 0.42), false);
+    let button = || {
+        window.walk().find_map(|node| {
+            if node.named("关闭弹幕") {
+                Some((node, true))
+            } else if node.named("开启弹幕") {
+                Some((node, false))
+            } else {
+                None
+            }
+        })
+    };
+    let (toggle, current) = wait(button).context("找不到 GiliGili 弹幕开关")?;
+    if enabled.is_some_and(|wanted| wanted != current) {
+        ensure!(app.click(&toggle), "无法切换 GiliGili 弹幕");
+        return wait(|| button().map(|(_, state)| state).filter(|s| *s != current))
+            .context("GiliGili 弹幕开关未响应");
+    }
+    Ok(current)
 }
 
 pub fn moving(app: &App, id: u32) -> bool {

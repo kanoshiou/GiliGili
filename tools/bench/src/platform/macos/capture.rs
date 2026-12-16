@@ -24,6 +24,11 @@ enum Request {
         piliplus: bool,
         duration: Option<f64>,
     },
+    Danmaku {
+        window: u32,
+        target: TargetName,
+        enabled: Option<bool>,
+    },
     Motion(u32),
     Play(TargetName),
     Dimensions {
@@ -78,6 +83,12 @@ pub fn run(pid: i32, request: &str) -> Result<()> {
             };
             serde_json::to_value(position.or_else(|| player::visual_position(pid, window)))?
         }
+        Request::Danmaku { window, target, enabled } => match target {
+            TargetName::Piliplus => piliplus::danmaku(&app, window, enabled)?,
+            TargetName::Giligili => player::danmaku(&app, enabled)?,
+            _ => anyhow::bail!("不支持的弹幕控制目标 {target}"),
+        }
+        .into(),
         Request::Motion(window) => player::moving(&app, window).into(),
         Request::Play(target) => match target {
             TargetName::Piliplus => piliplus::start(&app),
@@ -128,6 +139,10 @@ pub fn position(
         duration,
     }
     .call(pid)
+}
+
+pub fn danmaku(pid: i32, window: u32, target: TargetName, enabled: Option<bool>) -> Result<bool> {
+    Request::Danmaku { window, target, enabled }.call(pid)
 }
 
 pub fn moving(pid: i32, window: u32) -> Result<bool> {

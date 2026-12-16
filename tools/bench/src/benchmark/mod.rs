@@ -12,7 +12,16 @@ pub const CLIENTS: [(TargetName, &str, &str); 4] = [
     (TargetName::Chrome, "Chrome 网页端", "#EA4335"),
 ];
 
-pub const SETTLE_SECS: u64 = 15;
+pub const HOME_SETTLE_SECS: u64 = 15;
+pub const HOME_SAMPLE_SECS: u64 = 30;
+pub const PLAY_SETTLE_SECS: u64 = 5;
+pub const PLAY_SAMPLE_SECS: u64 = 15;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlaybackTiming {
+    pub warmup: u64,
+    pub seconds: u64,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct Benchmark {
@@ -35,6 +44,10 @@ pub struct Client {
     #[serde(default)]
     pub tab_s: Vec<f64>,
     pub home: Vec<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_timing: Option<PlaybackTiming>,
+    #[serde(default)]
+    pub danmaku_off_verified: bool,
     pub daily: Vec<Usage>,
     pub four_k: Vec<Usage>,
 }
@@ -53,6 +66,9 @@ impl std::fmt::Display for Usage {
 
 impl Client {
     fn validate(&self, rounds: usize) -> Result<()> {
+        if let Some(timing) = self.playback_timing {
+            ensure!(timing.seconds > 0, "播放采样时长应大于零");
+        }
         let web = self.name == TargetName::Chrome;
         ensure!(!web || self.package_mb.is_none(), "网页端不应包含安装包体积");
         ensure!(self.tab_s.len() == if web { rounds } else { 0 }, "新标签页轮数有误");
@@ -201,6 +217,31 @@ mod tests {
     }
 
     #[test]
+    fn playback_timing_preserves_historical_samples() -> Result<()> {
+        let mut data = Benchmark::published()?;
+        let timing = PlaybackTiming {
+            warmup: PLAY_SETTLE_SECS,
+            seconds: PLAY_SAMPLE_SECS,
+        };
+        for c in &mut data.clients {
+            c.playback_timing = None;
+        }
+        data.clients[0].playback_timing = Some(timing);
+        let (md, html) = render::report(&data)?;
+        assert!(md.contains("首页每轮预热 15 秒，采样 30 秒"));
+        assert_eq!(md.matches("播放预热 5 秒，采样 15 秒").count(), 1);
+        assert_eq!(md.matches("播放预热 15 秒，采样 30 秒").count(), 3);
+        assert!(html.contains("各端播放计时不同"));
+        for client in &mut data.clients {
+            client.playback_timing = Some(timing);
+        }
+        let (md, html) = render::report(&data)?;
+        assert!(md.contains("播放每轮预热 5 秒，采样 15 秒"));
+        assert!(!html.contains("各端播放计时不同"));
+        Ok(())
+    }
+
+    #[test]
     fn summary_uses_measured_medians_and_matches_the_published_report() -> Result<()> {
         let mut data = Benchmark::published()?;
         data.clients.reverse();
@@ -213,6 +254,24 @@ mod tests {
         for value in [&data.codec, &data.daily, &data.four_k] {
             assert!(html.contains(value) && md.contains(value));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn only_verified_comparisons_label_playback_as_danmaku_off() -> Result<()> {
+        let mut data = Benchmark::published()?;
+        for client in &mut data.clients {
+            client.danmaku_off_verified = true;
+        }
+        let (md, html) = render::report(&data)?;
+        assert!(md.contains("关闭弹幕") && html.contains(">关闭弹幕<"));
+        let mut legacy = serde_json::to_value(data)?;
+        legacy["clients"][1]
+            .as_object_mut()
+            .context("缺少客户端")?
+            .remove("danmaku_off_verified");
+        let (md, html) = render::report(&serde_json::from_value(legacy)?)?;
+        assert!(!md.contains("关闭弹幕") && !html.contains("关闭弹幕"));
         Ok(())
     }
 
