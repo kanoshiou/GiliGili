@@ -27,6 +27,7 @@ jobs:
 
     steps:
       - name: Download and verify published installers
+        if: vars.DOGECLOUD_BUCKET != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -40,6 +41,7 @@ jobs:
           sha256sum --strict --check SHA256SUMS
 
       - name: Upload installers with temporary credentials
+        if: vars.DOGECLOUD_BUCKET != ''
         shell: python
         env:
           DOGECLOUD_BUCKET: ${{ vars.DOGECLOUD_BUCKET }}
