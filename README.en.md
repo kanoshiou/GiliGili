@@ -8,7 +8,7 @@
 
 GiliGili is a third-party Bilibili desktop client built with Rust and GPUI for macOS, Windows, and Linux.
 
-[![GiliGili's home screen, video player, live stream categories, anime catalog, and settings](docs/screenshot/overview.webp)](docs/screenshot/overview.webp)
+[![GiliGili home screen, appearance settings with a custom wallpaper, standard playback, and theater mode](docs/screenshot/overview.webp)](docs/screenshot/overview.webp)
 
 ## Features
 

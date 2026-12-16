@@ -8,7 +8,7 @@
 
 GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户端，支持 macOS、Windows 和 Linux。
 
-[![GiliGili 界面预览，包含首页、播放页、直播分区、追番索引和设置页](docs/screenshot/overview.webp)](docs/screenshot/overview.webp)
+[![GiliGili 首页「入站必刷」、自定义外观、标准播放和影院模式](docs/screenshot/overview.webp)](docs/screenshot/overview.webp)
 
 ## 主要功能
 
