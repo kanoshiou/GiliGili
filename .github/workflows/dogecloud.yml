@@ -1,0 +1,98 @@
+name: Mirror installers to DogeCloud
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag (e.g. v0.1.18)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: dogecloud
+    concurrency: dogecloud-${{ inputs.tag }}
+    env:
+      TAG: ${{ inputs.tag }}
+
+    steps:
+      - name: Download and verify published installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '
+            select(.draft == false and .prerelease == false) | .assets[]
+            | select(.name | startswith("giligili-"))
+            | "\(.digest[7:])  \(.name)"' > SHA256SUMS
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'giligili-*'
+          sha256sum --strict --check SHA256SUMS
+
+      - name: Upload installers with temporary credentials
+        shell: python
+        env:
+          DOGECLOUD_BUCKET: ${{ vars.DOGECLOUD_BUCKET }}
+          DOGECLOUD_ACCESS_KEY: ${{ secrets.DOGECLOUD_ACCESS_KEY }}
+          DOGECLOUD_SECRET_KEY: ${{ secrets.DOGECLOUD_SECRET_KEY }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        run: |
+          import base64
+          import hashlib
+          import hmac
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          bucket = os.environ["DOGECLOUD_BUCKET"]
+          access = os.environ.pop("DOGECLOUD_ACCESS_KEY")
+          secret = os.environ.pop("DOGECLOUD_SECRET_KEY")
+          if not (bucket and access and secret):
+              raise SystemExit("Configure the dogecloud environment variable and API keys")
+
+          prefix = f"releases/{os.environ['TAG']}/"
+          path = "/auth/tmp_token.json"
+          body = json.dumps({"channel": "OSS_UPLOAD", "scopes": [f"{bucket}:{prefix}*"]}).encode()
+          signature = hmac.new(secret.encode(), path.encode() + b"\n" + body, "sha1").hexdigest()
+          request = Request("https://api.dogecloud.com" + path, body, headers={
+              "Authorization": f"TOKEN {access}:{signature}",
+              "Content-Type": "application/json",
+          })
+          with urlopen(request, timeout=30) as response:
+              result = json.load(response)
+          if result["code"] != 200:
+              raise SystemExit(f"DogeCloud token request failed (code {result['code']})")
+
+          target = result["data"]["Buckets"][0]
+          credentials = result["data"]["Credentials"]
+          for field in ("accessKeyId", "secretAccessKey", "sessionToken"):
+              print(f"::add-mask::{credentials[field]}", flush=True)
+          os.environ.update(
+              AWS_ACCESS_KEY_ID=credentials["accessKeyId"],
+              AWS_SECRET_ACCESS_KEY=credentials["secretAccessKey"],
+              AWS_SESSION_TOKEN=credentials["sessionToken"],
+          )
+          subprocess.run(["aws", "configure", "set", "default.s3.addressing_style", "virtual"], check=True)
+          for file in sorted(Path.cwd().glob("giligili-*")):
+              with file.open("rb") as stream:
+                  digest = hashlib.file_digest(stream, "md5").digest()
+              print(f"Uploading {prefix}{file.name}", flush=True)
+              subprocess.run([
+                  "aws", "s3api", "put-object", "--region", "automatic",
+                  "--endpoint-url", target["s3Endpoint"], "--bucket", target["s3Bucket"],
+                  "--key", prefix + file.name, "--body", str(file),
+                  "--content-md5", base64.b64encode(digest).decode(),
+                  "--content-type", "application/octet-stream",
+              ], check=True)
