@@ -21,7 +21,7 @@ fetch() {
     else
         printf '%s  %s.tar\n' "$checksum" "$name" | sha256sum -c -
     fi
-    mkdir "$name"
+    mkdir -p "$name"
     tar -xf "$name.tar" --strip-components=1 -C "$name"
 }
 
@@ -114,6 +114,9 @@ fetch ffmpeg https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz 8155bdaf6640bfcec20
 )
 
 fetch libplacebo https://codeload.github.com/haasn/libplacebo/tar.gz/refs/tags/v7.387.0 f9e62d3774a9c4cfd198ec3abaa88294aaade2e31c04d5ab02bcf4abc98b1df5
+if [[ $OSTYPE == darwin* ]]; then
+    fetch libplacebo/3rdparty/fast_float https://codeload.github.com/fastfloat/fast_float/tar.gz/97b54ca9e75f5303507699d27c6b4f4efe4641a1 2b132274539286e41f37857cac22aa8441d21bd86d55de825a3342b149f66801
+fi
 build libplacebo --default-library=static -Ddemos=false "${placebo[@]}"
 sed -i.bak "/^Libs:/s/$/ -l$cxx/" deps/lib/pkgconfig/libplacebo.pc
 if [[ $OSTYPE == linux* ]]; then

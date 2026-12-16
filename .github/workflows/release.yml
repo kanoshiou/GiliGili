@@ -108,7 +108,7 @@ jobs:
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - name: Identify system playback dependencies
+      - name: Configure playback libraries
         id: playback-deps
         shell: bash
         run: |
@@ -119,25 +119,23 @@ jobs:
           esac
           versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          mpv="$RUNNER_TEMP/mpv"
+          echo "root=$mpv" >> "$GITHUB_OUTPUT"
+          echo "MPV_DIR=$mpv/build" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "GILIGILI_PATCHED_LIBMPV=$mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
+          fi
 
       - name: Cache playback libraries
         id: playback-cache
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: ${{ runner.temp }}/mpv/build
+          path: ${{ env.MPV_DIR }}
           key: libmpv-${{ matrix.container || matrix.runner }}-${{ matrix.target }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs', 'tools/xtask/src/main.rs', '.github/workflows/release.yml') }}
 
       - name: Build playback libraries
         if: steps.playback-cache.outputs.cache-hit != 'true'
-        run: cargo run --locked -p xtask -- build-libmpv "${{ runner.temp }}/mpv"
-
-      - name: Select playback libraries
-        shell: bash
-        run: |
-          echo "MPV_DIR=$RUNNER_TEMP/mpv/build" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            echo "GILIGILI_PATCHED_LIBMPV=$RUNNER_TEMP/mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
-          fi
+        run: cargo run --locked -p xtask -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
 
       - name: Build signed interpolation component
         id: interpolation
