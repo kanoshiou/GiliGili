@@ -331,8 +331,10 @@ impl Element for ViewportRow {
                 });
             });
         }
-        let interactive = self.reveal || self.live || self.focus.contains_focused(window, cx);
-        let visible = interactive || bounds.intersects(&window.content_mask().bounds);
+        let direct = self.reveal || self.live;
+        let visible = direct
+            || bounds.intersects(&window.content_mask().bounds)
+            || self.focus.contains_focused(window, cx);
         if row.is_some() {
             self.layout.dimensions.set(Some(bounds.size));
         } else if self
@@ -348,30 +350,16 @@ impl Element for ViewportRow {
             *row = None;
             return;
         }
-        window.set_focus_handle(&self.focus, cx);
-        if interactive || window.is_a11y_active() {
-            if let Some(element) = row.as_mut() {
-                element.prepaint(window, cx);
-            } else {
-                *row = Some(self.measure(bounds, window, cx));
-            }
-            return;
-        }
         let current = self.clone();
-        let mut element = window.cached_element(
-            "visible-comment",
-            StyleRefinement::default().w(bounds.size.width).h(bounds.size.height),
+        prepaint_visible_row(
+            &self.focus,
+            direct,
+            bounds,
+            row,
+            move |bounds, window, cx| current.measure(bounds, window, cx),
+            window,
             cx,
-            move |_, _| {
-                canvas(
-                    move |bounds, window, cx| current.measure(bounds, window, cx),
-                    |_, mut element, window, cx| element.paint(window, cx),
-                )
-                .size_full()
-            },
         );
-        element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
-        *row = Some(element);
     }
 
     fn paint(
@@ -387,5 +375,142 @@ impl Element for ViewportRow {
         if let Some(row) = row {
             row.paint(window, cx);
         }
+    }
+}
+
+fn prepaint_visible_row(
+    focus: &FocusHandle,
+    direct: bool,
+    bounds: Bounds<Pixels>,
+    row: &mut Option<AnyElement>,
+    measure: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> AnyElement + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.set_focus_handle(focus, cx);
+    if direct || window.is_a11y_active() {
+        if let Some(element) = row.as_mut() {
+            element.prepaint(window, cx);
+        } else {
+            *row = Some(measure(bounds, window, cx));
+        }
+        return;
+    }
+    let mut element = window.cached_element(
+        "visible-comment",
+        StyleRefinement::default().w(bounds.size.width).h(bounds.size.height),
+        cx,
+        move |_, _| canvas(measure, |_, mut element, window, cx| element.paint(window, cx)).size_full(),
+    );
+    element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+    *row = Some(element);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{
+        Modifiers, MouseButton, TestAppContext, TestDispatcher,
+        base::Button,
+        assets::IconName,
+        component::{
+            Root,
+            menu::{DropdownMenu, PopupMenuItem},
+        },
+    };
+    use ui_kit::ui;
+
+    const ACTIONS: [&str; 5] = [
+        "toggle-comment-thread",
+        "comment-like",
+        "comment-dislike",
+        "reply-to-comment",
+        "expand-comment",
+    ];
+
+    fn controls(clicks: Rc<RefCell<Vec<&'static str>>>) -> AnyElement {
+        let buttons = ACTIONS.map(|id| {
+            let clicks = clicks.clone();
+            Button::new(id)
+                .size(px(32.))
+                .debug_selector(move || id.into())
+                .on_click(move |_, _, _| clicks.borrow_mut().push(id))
+        });
+        let menu = ui::page::icon_button("comment-menu", IconName::Ellipsis, "更多")
+            .debug_selector(|| "comment-menu".into())
+            .dropdown_menu(|menu, _, _| menu.item(PopupMenuItem::new("复制")))
+            .on_open_change(move |open, _, _| {
+                if *open {
+                    clicks.borrow_mut().push("comment-menu");
+                }
+            });
+        div().flex().children(buttons).child(menu).into_any_element()
+    }
+
+    #[test]
+    fn cached_row_buttons_keep_the_press_across_focus_redraws() {
+        struct Row {
+            focus: FocusHandle,
+            clicks: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl Render for Row {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let focus = self.focus.clone();
+                let clicks = self.clicks.clone();
+                canvas(
+                    move |bounds, window, cx| {
+                        let mut row = None;
+                        prepaint_visible_row(
+                            &focus,
+                            false,
+                            bounds,
+                            &mut row,
+                            move |bounds, window, cx| {
+                                let mut buttons = controls(clicks);
+                                buttons.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                                buttons
+                            },
+                            window,
+                            cx,
+                        );
+                        row.unwrap()
+                    },
+                    |_, mut row, window, cx| row.paint(window, cx),
+                )
+                .w(px(240.))
+                .h(px(32.))
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let row = app.update(|cx| cx.new(|cx| Row { focus: cx.focus_handle(), clicks: clicks.clone() }));
+        let (_, cx) = app.add_window_view(|window, cx| Root::new(row.clone(), window, cx));
+        cx.run_until_parked();
+        let position = cx.debug_bounds(ACTIONS[0]).unwrap().center();
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let other = cx.debug_bounds(ACTIONS[1]).unwrap().center();
+        cx.simulate_mouse_up(other, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert!(clicks.borrow().is_empty());
+
+        for id in ACTIONS.into_iter().chain([ACTIONS[0]]) {
+            let position = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert!(clicks.borrow().is_empty());
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(*clicks.borrow(), [id]);
+            clicks.borrow_mut().clear();
+        }
+
+        let menu = cx.debug_bounds("comment-menu").unwrap().center();
+        cx.simulate_click(menu, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*clicks.borrow(), ["comment-menu"]);
     }
 }
