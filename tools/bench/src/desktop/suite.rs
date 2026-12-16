@@ -82,6 +82,7 @@ pub fn run(options: Options) -> Result<()> {
             home: Vec::new(),
             playback_timing: Some(PlaybackTiming { warmup: PLAY_SETTLE_SECS, seconds: play_seconds }),
             danmaku_off_verified: false,
+            danmaku: None,
             daily: Vec::new(),
             four_k: Vec::new(),
         });

@@ -48,8 +48,21 @@ pub struct Client {
     pub playback_timing: Option<PlaybackTiming>,
     #[serde(default)]
     pub danmaku_off_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danmaku: Option<DanmakuComparison>,
     pub daily: Vec<Usage>,
     pub four_k: Vec<Usage>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DanmakuComparison {
+    video: String,
+    start_s: u64,
+    seconds: u64,
+    conditions: String,
+    counts: Vec<usize>,
+    off: Vec<Usage>,
+    on: Vec<Usage>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -73,7 +86,20 @@ impl Client {
         ensure!(!web || self.package_mb.is_none(), "网页端不应包含安装包体积");
         ensure!(self.tab_s.len() == if web { rounds } else { 0 }, "新标签页轮数有误");
         ensure!(self.cold_s.len() == rounds, "冷启动轮数有误");
-        for samples in [&self.home, &self.daily, &self.four_k] {
+        let mut groups = vec![&self.home, &self.daily, &self.four_k];
+        if let Some(dm) = &self.danmaku {
+            Video::from_bvid(&dm.video)?;
+            ensure!(
+                self.name == TargetName::Giligili
+                    && dm.seconds > 0
+                    && dm.start_s.checked_add(dm.seconds).is_some()
+                    && dm.counts.len() == rounds
+                    && !dm.counts.contains(&0),
+                "弹幕对照数据有误"
+            );
+            groups.extend([&dm.off, &dm.on]);
+        }
+        for samples in groups {
             ensure!(samples.len() == rounds, "资源采样轮数有误");
             ensure!(
                 samples.iter().all(|s| s.cpu.is_finite()
@@ -248,7 +274,8 @@ mod tests {
         data.validate()?;
         let (md, html) = render::report(&data)?;
         assert_eq!(md, include_str!("../../../../docs/BENCHMARK.md"));
-        assert_eq!(html.matches("<section").count(), 8);
+        assert_eq!(html.matches("<section").count(), 10);
+        assert!(html.contains("780 条") && html.contains("<strong>48.89</strong>"));
         assert!(!html.contains("<table"));
         assert!(html.contains("安装包（MB）"));
         for value in [&data.codec, &data.daily, &data.four_k] {
@@ -271,7 +298,17 @@ mod tests {
             .context("缺少客户端")?
             .remove("danmaku_off_verified");
         let (md, html) = render::report(&serde_json::from_value(legacy)?)?;
-        assert!(!md.contains("关闭弹幕") && !html.contains("关闭弹幕"));
+        assert!(!md.contains("关闭弹幕") && !html.contains("<span>关闭弹幕</span></div>"));
+        Ok(())
+    }
+
+    #[test]
+    fn old_reports_omit_the_danmaku_comparison() -> Result<()> {
+        let mut data = Benchmark::published()?;
+        data.clients[0].danmaku = None;
+        let (_, html) = render::report(&data)?;
+        assert_eq!(html.matches("<section").count(), 8);
+        assert!(!html.contains("弹幕测试"));
         Ok(())
     }
 

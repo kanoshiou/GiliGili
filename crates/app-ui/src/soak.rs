@@ -451,6 +451,7 @@ pub fn run_danmaku(
     backend: impl Backend + 'static,
     connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
     link: VideoLink,
+    interval: std::ops::Range<f64>,
 ) {
     crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
@@ -468,11 +469,11 @@ pub fn run_danmaku(
                         && status.phase == media_core::playback::Phase::Playing
                         && let Some(video) = status.info.as_ref().and_then(|info| info.video.as_ref())
                     {
-                        let (enabled, cues, fps) = view.read(cx).sample_danmaku(cx);
+                        let (enabled, cues, fps, interval_cues) = view.read(cx).sample_danmaku(&interval, cx);
                         let size = window.viewport_size();
                         println!("danmaku {}", serde_json::json!({
                             "position": status.position, "resolution": video.resolution,
-                            "codec": video.codec, "enabled": enabled, "cues": cues, "fps": fps,
+                            "codec": video.codec, "enabled": enabled, "cues": cues, "fps": fps, "interval_cues": interval_cues,
                             "window": [f32::from(size.width), f32::from(size.height)]
                         }));
                     }

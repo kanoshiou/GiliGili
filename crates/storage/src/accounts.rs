@@ -160,6 +160,17 @@ fn decode_cookies<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cookies,
 impl AccountStore {
     pub const FILENAME: &str = "accounts.sqlite3";
 
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { connection })
+    }
+
+    pub fn in_memory() -> Result<Self, StoreError> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self { connection })
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let path = path.as_ref();
         open_private_file(path).map_err(StoreError::File)?;
@@ -499,6 +510,22 @@ impl Accounts for AccountStore {
 mod tests {
     use super::*;
     use app_core::accounts::{AccountScope, AccountSelection, LoginTarget, PlaybackAccount};
+
+    #[test]
+    fn read_only_playback_selection_cannot_change_the_saved_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(AccountStore::FILENAME);
+        let source = AccountStore::open(&path).unwrap();
+        source.login(LoginRequest::Add, &qr_session(1)).unwrap();
+        let view = AccountStore::open_read_only(&path).unwrap();
+        let selection =
+            AccountSelection::read(&view, Purpose::Playback, AccountScope::SavedOnly).unwrap();
+        assert!(view.switch(Purpose::Playback, Identity::Guest).is_err());
+        let temporary = AccountStore::in_memory().unwrap();
+        temporary.login(LoginRequest::Add, &selection.session.unwrap()).unwrap();
+        temporary.switch(Purpose::Playback, Identity::Guest).unwrap();
+        assert_eq!(source.selected(Purpose::Playback).unwrap(), selection.identity);
+    }
 
     #[test]
     fn promoting_an_account_moves_only_following_purposes() {

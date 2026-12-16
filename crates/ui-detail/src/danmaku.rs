@@ -507,8 +507,15 @@ impl DetailView {
     }
 
     #[cfg(feature = "memory-soak")]
-    pub fn sample_danmaku(&self, cx: &App) -> (bool, usize, Option<f64>) {
-        (self.danmaku_enabled(), self.danmaku.cues.len(), self.danmaku.fps(cx))
+    pub fn sample_danmaku(
+        &self,
+        interval: &std::ops::Range<f64>,
+        cx: &App,
+    ) -> (bool, usize, Option<f64>, usize) {
+        let cues = &self.danmaku.cues;
+        let first = cues.partition_point(|cue| cue.position < interval.start);
+        let end = cues.partition_point(|cue| cue.position < interval.end);
+        (self.danmaku_enabled(), cues.len(), self.danmaku.fps(cx), end - first)
     }
 
     pub(super) fn danmaku_enabled(&self) -> bool {

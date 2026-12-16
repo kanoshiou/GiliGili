@@ -38,3 +38,6 @@ i { display: block; height: 100%; border-radius: 5px; background: var(--color) }
 aside { margin-top: 23px; padding-top: 18px; border-top: 1px solid #e6ebf3; display: grid; gap: 7px; line-height: 1.6 }
 p { margin: 0; display: flex; gap: 20px }
 b { flex: 0 0 68px; color: #172944; font-weight: 600 }
+.danmaku { margin-top: 38px }
+.danmaku .playback-frame { grid-area: 1 / 1 / 2 / 3 }
+.danmaku + aside { margin-top: 34px; border: 0; padding-top: 10px }

@@ -149,6 +149,43 @@ pub(super) fn report(data: &Benchmark) -> Result<(String, String)> {
     if verified {
         html.push_str("<div class='playback-frame'><span>关闭弹幕</span></div>");
     }
+    html.push_str("</main>");
+    let mut dm_note = String::new();
+    if let Some(dm) = &giligili.client.danmaku {
+        let off = usage(&dm.off)?;
+        let on = usage(&dm.on)?;
+        let count = median(dm.counts.iter().map(|&n| n as f64)).context("缺少弹幕计数")?;
+        html.push_str("<main class='danmaku'>");
+        for (title, a, b, floor) in [
+            ("CPU（%）", off.cpu, on.cpu, 60.),
+            ("内存（MB）", off.memory_mb, on.memory_mb, 360.),
+        ] {
+            let scale = a.max(b).max(floor);
+            write!(html, "<section><h2>{title}</h2>")?;
+            for (label, color, value) in [("关闭弹幕", "#B3DEFF", a), ("开启弹幕", giligili.color, b)]
+            {
+                let width = value / scale * 100.;
+                write!(
+                    html,
+                    "<div class='row' style='--color:{color}'><span>{label}</span><div class='track'><i style='width:{width:.4}%'></i></div><strong>{value:.2}</strong></div>"
+                )?;
+            }
+            html.push_str("</section>");
+        }
+        write!(
+            html,
+            "<div class='playback-frame'><span>GiliGili · 1080p 高密度弹幕 · {} 秒 {count} 条</span></div></main>",
+            dm.seconds
+        )?;
+        write!(
+            dm_note,
+            "<p><b>弹幕测试</b><span>{} · {}–{} 秒 · {}</span></p>",
+            escape(&dm.video),
+            dm.start_s,
+            dm.start_s + dm.seconds,
+            escape(&dm.conditions)
+        )?;
+    }
     let chrome = clients
         .iter()
         .find(|c| c.tab.is_some())
@@ -183,7 +220,7 @@ pub(super) fn report(data: &Benchmark) -> Result<(String, String)> {
     }
     write!(
         html,
-        "</main><aside><p><b>测试环境</b><span>{env}</span></p><p><b>在线播放</b><span>{video}{warning}</span></p><p><b>Chrome</b><span>{note}</span></p></aside>"
+        "<aside><p><b>测试环境</b><span>{env}</span></p><p><b>在线播放</b><span>{video}{warning}</span></p>{dm_note}<p><b>Chrome</b><span>{note}</span></p></aside>"
     )?;
     let danmaku = if verified { "四端均关闭弹幕。" } else { "" };
     writeln!(
@@ -209,7 +246,11 @@ pub(super) fn screenshot(dir: &Path, html: &str) -> Result<()> {
                 "--disable-extensions",
                 "--disable-sync",
                 "--force-device-scale-factor=2",
-                "--window-size=1160,970",
+                if html.contains("<main class='danmaku'>") {
+                    "--window-size=1160,1138"
+                } else {
+                    "--window-size=1160,970"
+                },
             ])
             .arg(format!("--user-data-dir={}", dir.join("profile").display()))
             .arg(format!("--screenshot={}", png.display()))

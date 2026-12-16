@@ -15,6 +15,15 @@
       "home": [{"cpu": 0.0, "memory_mb": 126.99}, {"cpu": 0.0, "memory_mb": 170.07}, {"cpu": 0.0, "memory_mb": 127.26}],
       "playback_timing": {"warmup": 5, "seconds": 15},
       "danmaku_off_verified": true,
+      "danmaku": {
+        "video": "BV1yt4y1Q7SS",
+        "start_s": 56,
+        "seconds": 15,
+        "conditions": "100% 显示区域 · 21 px · 允许重叠 · 关闭合并 · 关闭云屏蔽 · 避开人物",
+        "counts": [775, 791, 780],
+        "off": [{"cpu": 8.174523648237834, "memory_mb": 213.156944}, {"cpu": 7.76071395197129, "memory_mb": 218.940544}, {"cpu": 7.5883162441103424, "memory_mb": 201.589768}],
+        "on": [{"cpu": 49.65266879288261, "memory_mb": 316.269888}, {"cpu": 48.89221169713244, "memory_mb": 312.263952}, {"cpu": 48.245025518917146, "memory_mb": 327.83691999999996}]
+      },
       "daily": [{"cpu": 8.52, "memory_mb": 211.26}, {"cpu": 8.12, "memory_mb": 221.68}, {"cpu": 8.56, "memory_mb": 215.16}],
       "four_k": [{"cpu": 16.46, "memory_mb": 281.9}, {"cpu": 15.44, "memory_mb": 273.68}, {"cpu": 15.12, "memory_mb": 282.35}]
     },
