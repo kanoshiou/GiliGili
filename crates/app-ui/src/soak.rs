@@ -333,7 +333,7 @@ pub fn run(
     connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
     report: impl Fn(Sample) + 'static,
 ) {
-    crate::run_with(local, Clips(backend, clips), connect, move |window, cx| {
+    crate::run_with(local, Clips(backend, clips), connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             let mut session = Session {
                 main,

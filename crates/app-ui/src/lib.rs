@@ -16,6 +16,8 @@ mod space_view;
 mod startup;
 #[cfg(feature = "memory-soak")]
 pub mod soak;
+#[cfg(feature = "playback-test")]
+pub mod playback_test;
 
 use std::{
     cell::{Cell, RefCell},
@@ -2605,13 +2607,14 @@ pub fn run(
     playback_backend: impl Backend + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
-    run_with(local, playback_backend, connect, |_, _| {});
+    run_with(local, playback_backend, connect, false, |_, _| {});
 }
 
 fn run_with(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl Backend + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
+    background: bool,
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
 ) {
     #[cfg(any(target_os = "linux", windows))]
@@ -2659,6 +2662,9 @@ fn run_with(
         receiver
     };
     app.run(move |cx| {
+        if background {
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
+        }
         gpui_kit::init(cx);
         gpui_kit::component::tooltip::TooltipDefaults::new()
             .with_move_transition(false)
@@ -2673,7 +2679,7 @@ fn run_with(
             accounts,
             placement,
             session,
-            settings,
+            mut settings,
             mut settings_error,
             wallpaper,
             api,
@@ -2685,6 +2691,10 @@ fn run_with(
         }
         #[cfg(any(target_os = "linux", windows))]
         cx.global::<InterfaceFonts>().prewarm(&settings, cx);
+        if background {
+            settings.media.volume.level = 0;
+            settings.media.system_media.enabled = false;
+        }
         cx.set_global(history);
         Services::install(api, local.clone(), Arc::new(playback_backend), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);
@@ -2731,7 +2741,7 @@ fn run_with(
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
-        let opening = desktop::Desktop::open(cx, window_prefs, placement, move |window, cx| {
+        let opening = desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
             ui::after_next_draw(window, move |_, _cx| {
                 #[cfg(target_os = "macos")]
                 desktop::app_menu::install(_cx);
@@ -2748,6 +2758,9 @@ fn run_with(
                 local.record_error("无法打开主窗口", &error.to_string());
                 eprintln!("Could not open the {APP_NAME} window: {error:#}");
                 std::process::exit(1);
+            }
+            if background {
+                return;
             }
             cx.update(|cx| {
                 desktop::Desktop::listen(activations, cx);

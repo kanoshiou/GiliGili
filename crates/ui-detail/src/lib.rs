@@ -1,3 +1,5 @@
+#[cfg(feature = "playback-test")]
+pub mod playback_test;
 mod cast;
 mod chrome;
 mod commands;
@@ -520,6 +522,8 @@ pub struct DetailView {
     danmaku: DanmakuState,
     subtitles: Subtitles,
     interaction: InteractiveState,
+    #[cfg(feature = "playback-test")]
+    probe: Option<playback_test::Sample>,
     seek_revision: u64,
     metadata_request: Option<Task<()>>,
     playback_request: Option<Task<()>>,
@@ -807,6 +811,8 @@ impl DetailView {
             danmaku: DanmakuState::new(Default::default(), cx),
             subtitles: Subtitles::default(),
             interaction: InteractiveState::default(),
+            #[cfg(feature = "playback-test")]
+            probe: None,
             seek_revision: 0,
             metadata_request: None,
             playback_request: None,
@@ -1520,6 +1526,11 @@ impl DetailView {
                     if !self.player_window.in_pip() {
                         VideoFrame::bind_display(&self.frame, player.as_ref(), window, cx);
                     }
+                    #[cfg(feature = "playback-test")]
+                    if let Some(sample) = &mut self.probe {
+                        sample.player_started = true;
+                        player.output_gate().set_video_visible(true);
+                    }
                     self.subtitles.restore(player.as_ref());
                 }
                 let mut checkpoint = Checkpoint::new();
@@ -1923,6 +1934,10 @@ impl DetailView {
             .and_then(|_| self.selection_start());
         if !matches!(self.playback, Playback::Active { .. }) {
             return;
+        }
+        #[cfg(feature = "playback-test")]
+        if let Some(sample) = &mut self.probe {
+            sample.record(&update);
         }
         let mut first_frame = false;
         if let Some(frame) = update.frame {

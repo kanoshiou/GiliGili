@@ -1479,6 +1479,10 @@ fn play_url(
                     }
                 }
             }
+            #[cfg(feature = "playback-test")]
+            if info.as_ref().is_some_and(|i| i.video.is_some() && i.audio.is_some()) {
+                current.stats.av_offset_seconds = diagnostics::av_offset(mpv);
+            }
             (status != current || visibility_changed && visible).then(|| {
                 status = current;
                 status.clone()

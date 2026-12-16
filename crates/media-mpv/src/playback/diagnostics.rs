@@ -296,6 +296,10 @@ fn cdn_endpoint(source: &str) -> Option<CdnEndpoint> {
     })
 }
 
+pub(super) fn av_offset(mpv: &Mpv) -> Option<f64> {
+    finite(mpv, "avsync")
+}
+
 fn playback_stats(mpv: &Mpv, video: bool, audio: bool, online: bool) -> PlaybackStats {
     let cache = mpv.get_property::<MpvNode>("demuxer-cache-state").ok();
     PlaybackStats {
@@ -303,7 +307,7 @@ fn playback_stats(mpv: &Mpv, video: bool, audio: bool, online: bool) -> Playback
         output_dropped_frames: video.then(|| unsigned(mpv, "frame-drop-count")).flatten(),
         video_bitrate: video.then(|| unsigned(mpv, "video-bitrate")).flatten(),
         audio_bitrate: audio.then(|| unsigned(mpv, "audio-bitrate")).flatten(),
-        av_offset_seconds: (video && audio).then(|| finite(mpv, "avsync")).flatten(),
+        av_offset_seconds: (video && audio).then(|| av_offset(mpv)).flatten(),
         buffer_seconds: cache.as_ref().and_then(|cache| cache.nonnegative(c"cache-duration")),
         buffer_bytes: cache.as_ref().and_then(|cache| cache.unsigned(c"fw-bytes")),
         input_bytes_per_second: cache

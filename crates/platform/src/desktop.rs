@@ -187,6 +187,7 @@ impl<T: DesktopView> Desktop<T> {
         cx: &mut App,
         prefs: WindowPrefs,
         placement: Option<Placement>,
+        background: bool,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
         #[cfg(target_os = "linux")]
@@ -224,11 +225,12 @@ impl<T: DesktopView> Desktop<T> {
             ),
         });
         cx.on_action(|_: &Quit, cx| cx.quit());
-        Self::attach(cx, build)
+        Self::attach(cx, background, build)
     }
 
     fn attach(
         cx: &mut App,
+        background: bool,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
         let desktop = cx.global::<Self>();
@@ -243,13 +245,19 @@ impl<T: DesktopView> Desktop<T> {
             _ => None,
         };
         options.inactive_frame_interval = None;
+        if background {
+            options.focus = false;
+            options.show = false;
+        }
         #[cfg(target_os = "macos")]
         {
             options.show = false;
         }
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             #[cfg(target_os = "macos")]
-            native_window::present_after_draw(window, cx);
+            if !background {
+                native_window::present_after_draw(window, cx);
+            }
             let view = build(window, cx);
             let observers = view.update(cx, |view, cx| {
                 view.attach_window(window, cx);
@@ -427,7 +435,7 @@ impl<T: DesktopView> Desktop<T> {
             let desktop = cx.global_mut::<Self>();
             desktop.screens = screens;
             desktop.reopening = Some(vec![Box::new(open)]);
-            let opening = Self::attach(cx, move |_, _| view);
+            let opening = Self::attach(cx, false, move |_, _| view);
             cx.spawn(async move |cx| {
                 let result = opening.await;
                 cx.update(|cx| {

@@ -123,8 +123,14 @@ license = "MIT"
 workspace = true
 
 [features]
+playback-test = ["app-ui/playback-test", "media-mpv/playback-test"]
 driver = ["platform/driver"]
 memory-soak = ["adapter/memory-soak", "app-ui/memory-soak"]
+
+[[test]]
+name = "playback"
+harness = false
+required-features = ["playback-test"]
 
 [[test]]
 name = "memory"
