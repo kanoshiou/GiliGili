@@ -13,8 +13,10 @@
       "package_mb": 22.378496,
       "cold_s": [2.197, 0.175, 0.184],
       "home": [{"cpu": 0.0, "memory_mb": 126.99}, {"cpu": 0.0, "memory_mb": 170.07}, {"cpu": 0.0, "memory_mb": 127.26}],
-      "daily": [{"cpu": 8.38, "memory_mb": 260.29}, {"cpu": 8.37, "memory_mb": 258.6}, {"cpu": 8.54, "memory_mb": 244.12}],
-      "four_k": [{"cpu": 14.7, "memory_mb": 288.07}, {"cpu": 14.96, "memory_mb": 286.13}, {"cpu": 16.0, "memory_mb": 274.25}]
+      "playback_timing": {"warmup": 5, "seconds": 15},
+      "danmaku_off_verified": true,
+      "daily": [{"cpu": 8.52, "memory_mb": 211.26}, {"cpu": 8.12, "memory_mb": 221.68}, {"cpu": 8.56, "memory_mb": 215.16}],
+      "four_k": [{"cpu": 16.46, "memory_mb": 281.9}, {"cpu": 15.44, "memory_mb": 273.68}, {"cpu": 15.12, "memory_mb": 282.35}]
     },
     {
       "name": "bilibili",
@@ -22,8 +24,10 @@
       "package_mb": 191.7,
       "cold_s": [1.25, 0.761, 0.766],
       "home": [{"cpu": 1.06, "memory_mb": 467.62}, {"cpu": 0.97, "memory_mb": 460.68}, {"cpu": 0.94, "memory_mb": 455.39}],
-      "daily": [{"cpu": 60.73, "memory_mb": 918.32}, {"cpu": 70.51, "memory_mb": 858.1}, {"cpu": 69.11, "memory_mb": 871.57}],
-      "four_k": [{"cpu": 53.74, "memory_mb": 1025.94}, {"cpu": 69.76, "memory_mb": 1005.91}, {"cpu": 64.74, "memory_mb": 1020.02}]
+      "playback_timing": {"warmup": 5, "seconds": 15},
+      "danmaku_off_verified": true,
+      "daily": [{"cpu": 58.97, "memory_mb": 865.49}, {"cpu": 57.77, "memory_mb": 828.73}, {"cpu": 56.92, "memory_mb": 852.12}],
+      "four_k": [{"cpu": 61.21, "memory_mb": 983.39}, {"cpu": 65.06, "memory_mb": 992.43}, {"cpu": 69.76, "memory_mb": 969.25}]
     },
     {
       "name": "piliplus",
@@ -31,8 +35,10 @@
       "package_mb": 54.23,
       "cold_s": [0.47, 0.279, 0.283],
       "home": [{"cpu": 0, "memory_mb": 157.52}, {"cpu": 0, "memory_mb": 147.31}, {"cpu": 0, "memory_mb": 153.85}],
-      "daily": [{"cpu": 43.34, "memory_mb": 680.42}, {"cpu": 44.09, "memory_mb": 682.91}, {"cpu": 44.0, "memory_mb": 690.02}],
-      "four_k": [{"cpu": 45.85, "memory_mb": 689.41}, {"cpu": 49.76, "memory_mb": 704.08}, {"cpu": 46.07, "memory_mb": 691.58}]
+      "playback_timing": {"warmup": 5, "seconds": 15},
+      "danmaku_off_verified": true,
+      "daily": [{"cpu": 22.13, "memory_mb": 462.01}, {"cpu": 22.61, "memory_mb": 466.25}, {"cpu": 21.97, "memory_mb": 458.97}],
+      "four_k": [{"cpu": 45.05, "memory_mb": 713.24}, {"cpu": 46.03, "memory_mb": 709.45}, {"cpu": 47.87, "memory_mb": 705.27}]
     },
     {
       "name": "chrome",
@@ -40,8 +46,10 @@
       "tab_s": [0.739, 0.567, 0.577],
       "cold_s": [0.983, 0.867, 0.913],
       "home": [{"cpu": 8.81, "memory_mb": 546.06}, {"cpu": 8.29, "memory_mb": 541.01}, {"cpu": 9.2, "memory_mb": 564.34}],
-      "daily": [{"cpu": 44.12, "memory_mb": 830.25}, {"cpu": 42.89, "memory_mb": 913.04}, {"cpu": 44.12, "memory_mb": 988.04}],
-      "four_k": [{"cpu": 35.21, "memory_mb": 947.25}, {"cpu": 41.6, "memory_mb": 1002.94}, {"cpu": 37.62, "memory_mb": 989.29}]
+      "playback_timing": {"warmup": 5, "seconds": 15},
+      "danmaku_off_verified": true,
+      "daily": [{"cpu": 27.94, "memory_mb": 961.54}, {"cpu": 17.76, "memory_mb": 903.16}, {"cpu": 17.01, "memory_mb": 882.56}],
+      "four_k": [{"cpu": 40.39, "memory_mb": 1060.43}, {"cpu": 40.48, "memory_mb": 1092.79}, {"cpu": 37.63, "memory_mb": 1135.08}]
     }
   ]
 }
