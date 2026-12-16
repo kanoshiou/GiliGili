@@ -10,38 +10,107 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: ${{ matrix.target }}
-    outputs:
-      rife_linux_public_key: ${{ steps.interpolation.outputs.linux_public_key }}
+  linux_rife:
+    name: Linux RIFE
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.container }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            container: ubuntu:22.04
-            target: x86_64-unknown-linux-gnu
-            package: linux-x64.AppImage
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            package: macos-arm64.dmg
-          - runner: windows-2025
-            target: x86_64-pc-windows-gnu
-            package: windows-x64.exe
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 30
+    outputs:
+      public_key: ${{ steps.interpolation.outputs.linux_public_key }}
     env:
-      RUST_TARGET: ${{ matrix.target }}
-      ARTIFACT_NAME: giligili-${{ matrix.package }}
-      WINDOWS_MSIX_NAME: giligili-windows-x64.msix
+      BUILD_SYSTEM: ubuntu:22.04
+      RUST_TARGET: x86_64-unknown-linux-gnu
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Prepare Linux RIFE environment
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git libssl-dev libvulkan-dev ninja-build pkg-config python3 zstd
+
+      - &install-rustup
+        name: Install rustup
+        shell: bash
+        run: |
+          curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - &install-rust
+        name: Install Rust toolchain
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            rustup set default-host "$RUST_TARGET"
+            printf 'CARGO_PROFILE_DIST_LTO=thin\n' >> "$GITHUB_ENV"
+          fi
+          rustup toolchain install --profile minimal --no-self-update
+          rustup target add "$RUST_TARGET"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - &configure-rife
+        name: Configure interpolation cache
+        if: runner.os != 'macOS'
+        shell: bash
+        run: echo "RIFE_ROOT=$RUNNER_TEMP/rife" >> "$GITHUB_ENV"
+
+      - &cache-rife
+        name: Cache unsigned interpolation component
+        if: runner.os != 'macOS'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          key: rife-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-rife', 'tools/interpolation/**') }}
+          path: |
+            ${{ env.RIFE_ROOT }}-build/gili-rife*
+            ${{ env.RIFE_ROOT }}/models/rife-v4.6
+            ${{ env.RIFE_ROOT }}/LICENSE
+            ${{ env.RIFE_ROOT }}/src/ncnn/LICENSE.txt
+            ${{ env.RIFE_ROOT }}/src/ncnn/glslang/LICENSE.txt
+
+      - &sign-rife
+        name: Build signed interpolation component
+        id: interpolation
+        if: runner.os != 'macOS'
+        shell: bash
+        run: bash scripts/build-rife
+
+      - &upload-rife
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os != 'macOS'
+        with:
+          name: ${{ env.RIFE_PACKAGE }}
+          path: ${{ env.RIFE_PACKAGE }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  linux:
+    name: x86_64-unknown-linux-gnu
+    needs: linux_rife
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 90
+    env:
+      BUILD_SYSTEM: ubuntu:22.04
+      RUST_TARGET: x86_64-unknown-linux-gnu
+      ARTIFACT_NAME: giligili-linux-x64.AppImage
       RELEASE_PROFILE: dist
       CARGO_BUILD_JOBS: '2'
-
+      GILIGILI_RIFE_PUBLIC_KEY: ${{ needs.linux_rife.outputs.public_key }}
     steps:
       - name: Prepare Linux build environment
-        if: runner.os == 'Linux'
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -53,12 +122,135 @@ jobs:
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libass-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
             libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
-          curl --fail --silent --show-error https://sh.rustup.rs | sh -s -- -y --default-toolchain none --no-modify-path
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - *install-rustup
+      - *checkout
+      - *install-rust
+
+      - &cache-rust
+        name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          persist-credentials: false
+          key: ${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ env.RELEASE_PROFILE }}
+          cache-bin: 'false'
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+
+      - &configure-mpv
+        name: Configure playback libraries
+        id: playback-deps
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) packages=(libass gnutls libva vdpau alsa libpulse) ;;
+            macOS) packages=(libass gnutls libcurl) ;;
+            Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
+          esac
+          versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          mpv="$RUNNER_TEMP/mpv"
+          echo "root=$mpv" >> "$GITHUB_OUTPUT"
+          echo "MPV_DIR=$mpv/build" >> "$GITHUB_ENV"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "GILIGILI_PATCHED_LIBMPV=$mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
+          fi
+
+      - &cache-mpv
+        name: Cache playback libraries
+        id: playback-cache
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ env.MPV_DIR }}
+          key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs') }}
+
+      - &build-mpv
+        name: Build playback libraries
+        if: steps.playback-cache.outputs.cache-hit != 'true'
+        run: cargo run --locked -p xtask -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
+
+      - &build-release
+        name: Build release
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            test -n "$GILIGILI_RIFE_PUBLIC_KEY"
+          fi
+          cargo build --locked --profile "$RELEASE_PROFILE" --package giligili --bin giligili --target "$RUST_TARGET" \
+            --message-format=json-render-diagnostics > release-build.json
+          jq_flags=(-ers)
+          if [[ "$RUNNER_OS" == Windows ]]; then jq_flags+=(-b); fi
+          jq "${jq_flags[@]}" '
+            first(.[] | select(.reason == "compiler-artifact" and .target.name == "giligili" and .executable)) as $app
+            | first(.[] | select(.reason == "build-script-executed" and .package_id == $app.package_id) | .out_dir) as $resources
+            | "RELEASE_BINARY=\($app.executable)", "RELEASE_RESOURCES=\($resources)"
+          ' release-build.json >> "$GITHUB_ENV"
+
+      - name: Build Linux AppImage
+        shell: bash
+        run: |
+          mkdir -p dist
+          cargo run --locked -p xtask -- bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
+
+      - name: Test playback with packaged libmpv
+        shell: bash
+        run: |
+          image="$PWD/dist/$ARTIFACT_NAME"
+          tests=$(cargo test --locked -p media-mpv --lib --no-run --message-format=json-render-diagnostics \
+            | jq -ers 'first(.[] | select(.reason == "compiler-artifact" and .executable) | .executable)')
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract > /dev/null
+          export APPDIR="$PWD/squashfs-root"
+          install -m755 "$tests" "$APPDIR/usr/bin/playback-tests"
+          "$APPDIR/usr/bin/playback-tests" --test-threads=1
+
+      - name: Verify AppImage host VA-API selection
+        shell: bash
+        run: |
+          probe=$(mktemp -d)
+          mkdir -p "$probe/usr/bin"
+          cp "$RUNNER_TEMP/squashfs-root/AppRun" "$probe/"
+          ln -s /usr/bin/printenv "$probe/usr/bin/giligili"
+          lib=/usr/lib/x86_64-linux-gnu
+          appdir=$("$probe/AppRun" APPDIR)
+          test "$appdir" = "$(realpath "$probe")"
+          preload=$(LD_PRELOAD='' "$probe/AppRun" LD_PRELOAD)
+          test "$preload" = "$lib/libva.so.2:$lib/libva-drm.so.2:$lib/libva-x11.so.2"
+          custom=$(LD_PRELOAD="$lib/libva.so.2" "$probe/AppRun" LD_PRELOAD)
+          test "$custom" = "$lib/libva.so.2"
+
+      - &upload-installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/${{ env.ARTIFACT_NAME }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  build:
+    name: ${{ matrix.target }}
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            package: macos-arm64.dmg
+          - runner: windows-2025
+            target: x86_64-pc-windows-gnu
+            package: windows-x64.exe
+    env:
+      BUILD_SYSTEM: ${{ matrix.runner }}
+      RUST_TARGET: ${{ matrix.target }}
+      ARTIFACT_NAME: giligili-${{ matrix.package }}
+      WINDOWS_MSIX_NAME: giligili-windows-x64.msix
+      RELEASE_PROFILE: dist
+      CARGO_BUILD_JOBS: '2'
+
+    steps:
+      - *checkout
 
       - name: Install macOS build tools
         if: runner.os == 'macOS'
@@ -91,138 +283,16 @@ jobs:
           "MINGW_BIN=$mingwBin" >> $env:GITHUB_ENV
           "MSYS2_LOCATION=$env:MSYS2_LOCATION" >> $env:GITHUB_ENV
 
-      - name: Install Rust toolchain
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            rustup set default-host "$RUST_TARGET"
-            printf 'CARGO_PROFILE_DIST_LTO=thin\n' >> "$GITHUB_ENV"
-          fi
-          rustup toolchain install --profile minimal --no-self-update
-          rustup target add "$RUST_TARGET"
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          key: ${{ matrix.container || matrix.runner }}-${{ matrix.target }}-${{ env.RELEASE_PROFILE }}
-          cache-bin: 'false'
-          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-
-      - name: Configure playback libraries
-        id: playback-deps
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in
-            Linux) packages=(libass gnutls libva vdpau alsa libpulse) ;;
-            macOS) packages=(libass gnutls libcurl) ;;
-            Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
-          esac
-          versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
-          echo "versions=$versions" >> "$GITHUB_OUTPUT"
-          mpv="$RUNNER_TEMP/mpv"
-          echo "root=$mpv" >> "$GITHUB_OUTPUT"
-          echo "MPV_DIR=$mpv/build" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            echo "GILIGILI_PATCHED_LIBMPV=$mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
-          fi
-
-      - name: Cache playback libraries
-        id: playback-cache
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ env.MPV_DIR }}
-          key: libmpv-${{ matrix.container || matrix.runner }}-${{ matrix.target }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs', 'tools/xtask/src/main.rs', '.github/workflows/release.yml') }}
-
-      - name: Build playback libraries
-        if: steps.playback-cache.outputs.cache-hit != 'true'
-        run: cargo run --locked -p xtask -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
-
-      - name: Build signed interpolation component
-        id: interpolation
-        if: runner.os != 'macOS'
-        shell: bash
-        run: |
-          set -euo pipefail
-          src="$RUNNER_TEMP/rife"
-          build="$RUNNER_TEMP/rife-build"
-          git init -q "$src"
-          git -C "$src" fetch --depth 1 https://github.com/nihui/rife-ncnn-vulkan.git a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
-          git -C "$src" checkout --detach FETCH_HEAD
-          git -C "$src" submodule update --init --depth 1 src/ncnn
-          git -C "$src/src/ncnn" submodule update --init --depth 1 glslang
-          binary="$build/gili-rife"
-          flags=()
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            binary="$binary.exe"
-            flags=(-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON "-DCMAKE_PREFIX_PATH=$MINGW_BIN/..")
-          fi
-          cmake -G Ninja -S tools/interpolation -B "$build" -DCMAKE_BUILD_TYPE=Release "-DRIFE=$src" "${flags[@]}"
-          cmake --build "$build" --target gili-rife --parallel 2
-          name="rife-${RUNNER_OS,,}-x64.ggf"
-          key=$(cargo run --locked -p xtask -- pack-rife "$binary" "$src" "$name")
-          echo "$key" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            echo "linux_public_key=${key#GILIGILI_RIFE_PUBLIC_KEY=}" >> "$GITHUB_OUTPUT"
-          fi
-          echo "RIFE_PACKAGE=$name" >> "$GITHUB_ENV"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: runner.os != 'macOS'
-        with:
-          name: ${{ env.RIFE_PACKAGE }}
-          path: ${{ env.RIFE_PACKAGE }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-
-      - name: Build release
-        shell: bash
-        run: |
-          cargo build --locked --profile "$RELEASE_PROFILE" --package giligili --bin giligili --target "$RUST_TARGET" \
-            --message-format=json-render-diagnostics > release-build.json
-          jq_flags=(-ers)
-          if [[ "$RUNNER_OS" == Windows ]]; then jq_flags+=(-b); fi
-          jq "${jq_flags[@]}" '
-            first(.[] | select(.reason == "compiler-artifact" and .target.name == "giligili" and .executable)) as $app
-            | first(.[] | select(.reason == "build-script-executed" and .package_id == $app.package_id) | .out_dir) as $resources
-            | "RELEASE_BINARY=\($app.executable)", "RELEASE_RESOURCES=\($resources)"
-          ' release-build.json >> "$GITHUB_ENV"
-
-      - name: Build Linux AppImage
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          mkdir -p dist
-          cargo run --locked -p xtask -- bundle linux "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
-
-      - name: Test playback with packaged libmpv
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          image="$PWD/dist/$ARTIFACT_NAME"
-          tests=$(cargo test --locked -p media-mpv --lib --no-run --message-format=json-render-diagnostics \
-            | jq -ers 'first(.[] | select(.reason == "compiler-artifact" and .executable) | .executable)')
-          cd "$RUNNER_TEMP"
-          "$image" --appimage-extract > /dev/null
-          export APPDIR="$PWD/squashfs-root"
-          install -m755 "$tests" "$APPDIR/usr/bin/playback-tests"
-          "$APPDIR/usr/bin/playback-tests" --test-threads=1
-
-      - name: Verify AppImage host VA-API selection
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          probe=$(mktemp -d)
-          mkdir -p "$probe/usr/bin"
-          cp "$RUNNER_TEMP/squashfs-root/AppRun" "$probe/"
-          ln -s /usr/bin/printenv "$probe/usr/bin/giligili"
-          lib=/usr/lib/x86_64-linux-gnu
-          appdir=$("$probe/AppRun" APPDIR)
-          test "$appdir" = "$(realpath "$probe")"
-          preload=$(LD_PRELOAD='' "$probe/AppRun" LD_PRELOAD)
-          test "$preload" = "$lib/libva.so.2:$lib/libva-drm.so.2:$lib/libva-x11.so.2"
-          custom=$(LD_PRELOAD="$lib/libva.so.2" "$probe/AppRun" LD_PRELOAD)
-          test "$custom" = "$lib/libva.so.2"
+      - *install-rust
+      - *cache-rust
+      - *configure-mpv
+      - *cache-mpv
+      - *build-mpv
+      - *configure-rife
+      - *cache-rife
+      - *sign-rife
+      - *upload-rife
+      - *build-release
 
       - name: Build Apple Silicon DMG
         if: runner.os == 'macOS'
@@ -250,13 +320,7 @@ jobs:
           }
           cargo run --locked -p xtask -- bundle windows "$env:RELEASE_BINARY" "dist/$env:ARTIFACT_NAME" "$env:RELEASE_RESOURCES" "$env:MPV_DIR" "$env:MINGW_BIN" "dist/$env:WINDOWS_MSIX_NAME"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: dist/${{ env.ARTIFACT_NAME }}
-          archive: false
-          overwrite: true
-          if-no-files-found: error
+      - *upload-installer
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: runner.os == 'Windows'
@@ -269,7 +333,7 @@ jobs:
 
   verify_appimage:
     name: AppImage dependencies on ${{ matrix.system }}
-    needs: build
+    needs: linux
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -301,7 +365,7 @@ jobs:
 
   arch:
     name: Arch Linux x86_64
-    needs: build
+    needs: linux_rife
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
@@ -344,7 +408,7 @@ jobs:
       - name: Build Arch package and AUR recipes
         shell: bash
         env:
-          GILIGILI_RIFE_PUBLIC_KEY: ${{ needs.build.outputs.rife_linux_public_key }}
+          GILIGILI_RIFE_PUBLIC_KEY: ${{ needs.linux_rife.outputs.public_key }}
         run: |
           test -n "$GILIGILI_RIFE_PUBLIC_KEY"
           chown -R packager:packager "$CARGO_HOME" "$CARGO_TARGET_DIR"

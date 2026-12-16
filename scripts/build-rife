@@ -1,0 +1,28 @@
+set -euo pipefail
+
+src="${RIFE_ROOT:-$RUNNER_TEMP/rife}"
+build="$src-build"
+binary="$build/gili-rife"
+if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
+
+if [[ ! -f "$binary" ]]; then
+    git init -q "$src"
+    git -C "$src" fetch --depth 1 https://github.com/nihui/rife-ncnn-vulkan.git a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
+    git -C "$src" checkout --detach FETCH_HEAD
+    git -C "$src" submodule update --init --depth 1 src/ncnn
+    git -C "$src/src/ncnn" submodule update --init --depth 1 glslang
+    flags=()
+    if [[ "$RUNNER_OS" == Windows ]]; then
+        flags=(-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON "-DCMAKE_PREFIX_PATH=$MINGW_BIN/..")
+    fi
+    cmake -G Ninja -S tools/interpolation -B "$build" -DCMAKE_BUILD_TYPE=Release "-DRIFE=$src" "${flags[@]}"
+    cmake --build "$build" --target gili-rife --parallel 2
+fi
+
+name="rife-${RUNNER_OS,,}-x64.ggf"
+key=$(cargo run --locked -p xtask -- pack-rife "$binary" "$src" "$name")
+echo "$key" >> "$GITHUB_ENV"
+if [[ "$RUNNER_OS" == Linux ]]; then
+    echo "linux_public_key=${key#GILIGILI_RIFE_PUBLIC_KEY=}" >> "$GITHUB_OUTPUT"
+fi
+echo "RIFE_PACKAGE=$name" >> "$GITHUB_ENV"
