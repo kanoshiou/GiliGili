@@ -28,6 +28,42 @@ fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf
     Ok(path)
 }
 
+fn build_xkbcommon(dir: &Path, app: &Path) -> Result<PathBuf> {
+    let archive = download(
+        dir,
+        "libxkbcommon.tar.gz",
+        "https://codeload.github.com/xkbcommon/libxkbcommon/tar.gz/refs/tags/xkbcommon-1.13.3",
+        "b50339154ec5351fe985cfa874cd3367e1e656b2688a1f23f3ed856fbb94d6f2",
+    )?;
+    let source = dir.join("libxkbcommon");
+    let build = dir.join("xkb-build");
+    fs::create_dir(&source)?;
+    execute(
+        Command::new("tar")
+            .arg("-xf")
+            .arg(archive)
+            .args(["--strip-components=1", "-C"])
+            .arg(&source),
+    )?;
+    execute(Command::new("meson").arg("setup").arg(&build).arg(&source).args([
+        "--prefix=/usr",
+        "--buildtype=minsize",
+        "-Ddebug=false",
+        "-Denable-tools=false",
+        "-Denable-xkbregistry=false",
+    ]))?;
+    execute(
+        Command::new("meson")
+            .args(["compile", "-C"])
+            .arg(&build)
+            .args(["xkbcommon", "xkbcommon-x11"]),
+    )?;
+    let licenses = app.join("usr/share/licenses/libxkbcommon");
+    fs::create_dir_all(&licenses)?;
+    fs::copy(source.join("LICENSE"), licenses.join("LICENSE"))?;
+    Ok(build)
+}
+
 fn playback_libraries(mpv: &Path) -> Result<Vec<PathBuf>> {
     let dependencies = read(Command::new("ldd").env("LC_ALL", "C").arg(mpv))?;
     let mut libraries = vec![mpv.to_owned()];
@@ -113,7 +149,9 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
             .env("PATCHELF", dir.join("bin/patchelf"));
         cmd
     };
+    let xkb = build_xkbcommon(dir, &app)?;
     let mut deploy = tool(linuxdeploy);
+    deploy.env("LD_LIBRARY_PATH", xkb);
     for path in &libraries {
         deploy.arg("--library").arg(path);
     }

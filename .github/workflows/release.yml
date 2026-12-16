@@ -117,11 +117,12 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
+            bison build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libass-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
             libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
+          python3 -m pip install --no-deps meson==1.11.0
 
       - *install-rustup
       - *checkout
