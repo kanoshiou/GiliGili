@@ -2636,7 +2636,20 @@ fn run_with(
     let restore_session = true;
     let (app, startup) = startup::begin(local.clone(), connect, restore_session);
     let app = app.with_assets(ui::icons::Icons).with_quit_mode(QuitMode::Explicit);
-    app.on_reopen(desktop::Desktop::show);
+    #[cfg(target_os = "macos")]
+    let passive = !background
+        && std::env::var_os("GILIGILI_PERF_WORKER").as_deref() == Some(std::ffi::OsStr::new("1"));
+    #[cfg(target_os = "macos")]
+    let background = background || passive;
+    #[cfg(target_os = "macos")]
+    let app = if background {
+        app.with_windowing(gpui::WindowingRequest::Headless)
+    } else {
+        app
+    };
+    if !background {
+        app.on_reopen(desktop::Desktop::show);
+    }
     #[cfg(target_os = "macos")]
     let activations = {
         use platform::desktop::links::Activation;
@@ -2662,6 +2675,7 @@ fn run_with(
         receiver
     };
     app.run(move |cx| {
+        #[cfg(not(target_os = "macos"))]
         if background {
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         }
@@ -2741,18 +2755,25 @@ fn run_with(
         let mut startup = MainView::prepare(session, accounts, cx);
         startup.wallpaper = wallpaper;
         let (presented, first_draw) = async_channel::bounded(1);
-        let opening = desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
-            ui::after_next_draw(window, move |_, _cx| {
+        let opening =
+            desktop::Desktop::open(cx, window_prefs, placement, background, move |window, cx| {
                 #[cfg(target_os = "macos")]
-                desktop::app_menu::install(_cx);
-                let _ = presented.try_send(());
+                if passive {
+                    platform::desktop::present_in_background(window, cx);
+                }
+                ui::after_next_draw(window, move |_, _cx| {
+                    #[cfg(target_os = "macos")]
+                    if !background {
+                        desktop::app_menu::install(_cx);
+                    }
+                    let _ = presented.try_send(());
+                });
+                cx.new(|cx| {
+                    let view = MainView::new(startup, settings_error, true, window, cx);
+                    started(window, cx);
+                    view
+                })
             });
-            cx.new(|cx| {
-                let view = MainView::new(startup, settings_error, true, window, cx);
-                started(window, cx);
-                view
-            })
-        });
         cx.spawn(async move |cx| {
             if let Err(error) = opening.await {
                 local.record_error("无法打开主窗口", &error.to_string());

@@ -127,6 +127,12 @@ impl Render for DetailView {
             self.sync_online_viewers(window.is_visible() && window.is_window_active(), cx);
         }
         let root = self.detail_root(mode, cx).relative();
+        #[cfg(feature = "memory-soak")]
+        let root = root.children(self.on_detail_paint.take().map(|paint| {
+            gpui_kit::canvas(|_, _, _| (), move |_, _, _, _| paint())
+                .absolute()
+                .size_full()
+        }));
         match mode {
             Some(ExpandedPlayerMode::Fullscreen) => {
                 self.comment_resize.cancel();

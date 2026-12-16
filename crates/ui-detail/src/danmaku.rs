@@ -506,6 +506,11 @@ impl DetailView {
         cx.notify();
     }
 
+    #[cfg(feature = "memory-soak")]
+    pub fn sample_danmaku(&self, cx: &App) -> (bool, usize, Option<f64>) {
+        (self.danmaku_enabled(), self.danmaku.cues.len(), self.danmaku.fps(cx))
+    }
+
     pub(super) fn danmaku_enabled(&self) -> bool {
         self.danmaku.prefs.enabled
     }

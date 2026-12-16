@@ -132,6 +132,10 @@ name = "playback"
 harness = false
 required-features = ["playback-test"]
 
+[[example]]
+name = "perf-worker"
+required-features = ["memory-soak"]
+
 [[test]]
 name = "memory"
 harness = false

@@ -118,6 +118,24 @@ fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> 
 }
 
 #[cfg(target_os = "macos")]
+pub fn present_in_background(window: &Window, cx: &mut App) {
+    window.defer(cx, |window, _| {
+        if let Some(native) = ns_window(window) {
+            native.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            native.setIgnoresMouseEvents(true);
+            native.setHasShadow(false);
+            native.setAlphaValue(1. / 255.);
+            native.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+            native.setCollectionBehavior(
+                Behavior::IgnoresCycle | Behavior::CanJoinAllSpaces | Behavior::FullScreenAuxiliary,
+            );
+            native.orderFrontRegardless();
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn present_after_draw(window: &Window, cx: &mut App) {
     window.defer(cx, |window, _| {
         if let Some(native) = ns_window(window) {

@@ -524,6 +524,8 @@ pub struct DetailView {
     interaction: InteractiveState,
     #[cfg(feature = "playback-test")]
     probe: Option<playback_test::Sample>,
+    #[cfg(feature = "memory-soak")]
+    pub on_detail_paint: Option<Box<dyn FnOnce()>>,
     seek_revision: u64,
     metadata_request: Option<Task<()>>,
     playback_request: Option<Task<()>>,
@@ -813,6 +815,8 @@ impl DetailView {
             interaction: InteractiveState::default(),
             #[cfg(feature = "playback-test")]
             probe: None,
+            #[cfg(feature = "memory-soak")]
+            on_detail_paint: None,
             seek_revision: 0,
             metadata_request: None,
             playback_request: None,
@@ -1589,6 +1593,14 @@ impl DetailView {
         let trace = self.startup_trace.take()?;
         trace.mark(stage);
         Some(trace)
+    }
+
+    #[cfg(feature = "memory-soak")]
+    pub fn sample_status(&self) -> Option<&media_core::playback::Status> {
+        match &self.playback {
+            Playback::Active { status, .. } => Some(status),
+            _ => None,
+        }
     }
 
     pub fn focus_player(&self, window: &Window, cx: &mut Context<Self>) {

@@ -273,11 +273,16 @@ async fn drawn(cx: &mut AsyncWindowContext) -> Result<()> {
     Ok(())
 }
 
-struct Clips<B>(B, PathBuf);
+enum MediaInput {
+    Files(PathBuf),
+    Http(String),
+}
+
+struct Clips<B>(B, MediaInput);
 
 impl<B> Clips<B> {
     fn local(&self, media: Source) -> io::Result<Source> {
-        let Source::Online(media) = media else {
+        let Source::Online(mut media) = media else {
             return Err(io::Error::other("未收到测试视频流"));
         };
         let cid = media
@@ -287,8 +292,13 @@ impl<B> Clips<B> {
             .and_then(|path| path.strip_suffix(".mp4"))
             .and_then(|id| id.parse::<NonZeroU64>().ok())
             .ok_or_else(|| io::Error::other("测试媒体地址无效"))?;
-        let path = self.1.join(format!("{cid}.mp4"));
-        Ok(Source::File(path))
+        match &self.1 {
+            MediaInput::Files(dir) => Ok(Source::File(dir.join(format!("{cid}.mp4")))),
+            MediaInput::Http(url) => {
+                media.candidates[0].url.clone_from(url);
+                Ok(Source::Online(media))
+            }
+        }
     }
 }
 
@@ -333,7 +343,8 @@ pub fn run(
     connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
     report: impl Fn(Sample) + 'static,
 ) {
-    crate::run_with(local, Clips(backend, clips), connect, false, move |window, cx| {
+    let backend = Clips(backend, MediaInput::Files(clips));
+    crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             let mut session = Session {
                 main,
@@ -346,6 +357,131 @@ pub fn run(
                 std::process::exit(1);
             }
             let _ = cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+pub fn run_perf(
+    local: impl LocalData<Settings> + 'static,
+    backend: impl Backend + 'static,
+    connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
+    url: Option<String>,
+) {
+    let play = url.is_some();
+    let backend = Clips(backend, MediaInput::Http(url.unwrap_or_default()));
+    crate::run_with(local, backend, connect, false, move |window, cx| {
+        cx.spawn_in(window, async move |main, cx| {
+            if let Err(error) = measure(main, play, cx).await {
+                eprintln!("本地性能采样中止，{error:#}");
+                std::process::exit(1);
+            }
+        })
+        .detach();
+    });
+}
+
+async fn measure(main: WeakEntity<MainView>, play: bool, cx: &mut AsyncWindowContext) -> Result<()> {
+    use std::cell::Cell;
+    use media_core::playback::Phase;
+    cx.update(|_, cx| ui::take_painted_covers(cx))?;
+    drawn(cx).await?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while cx.update(|_, cx| ui::take_painted_covers(cx).is_empty())? {
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("首页封面未绘制").into());
+        }
+        cx.background_executor().timer(Duration::from_millis(50)).await;
+    }
+    println!("home");
+    if !play {
+        return Ok(());
+    }
+    cx.background_executor().timer(Duration::from_secs(1)).await;
+    let painted = Rc::new(Cell::new(None));
+    let start = Instant::now();
+    main.update_in(cx, |main, window, cx| {
+        let link = VideoLink {
+            id: VideoId::Av(NonZeroU64::MIN),
+            part: None,
+            start: None,
+        };
+        main.open_detail(link, VideoOpen { play_now: true, ..Default::default() }, window, cx);
+        if let Route::Detail { view, .. } = main.history.current() {
+            let painted = painted.clone();
+            view.update(cx, |detail, _| {
+                detail.on_detail_paint = Some(Box::new(move || painted.set(Some(start.elapsed()))));
+            });
+        }
+    })?;
+    let mut delays = vec![start.elapsed().as_micros()];
+    while start.elapsed() < Duration::from_secs(1) {
+        let interval = Duration::from_millis(8);
+        let due = Instant::now() + interval;
+        cx.background_executor().timer(interval).await;
+        delays.push(Instant::now().saturating_duration_since(due).as_micros());
+    }
+    while painted.get().is_none() && start.elapsed() < Duration::from_secs(10) {
+        cx.background_executor().timer(Duration::from_millis(20)).await;
+    }
+    let paint = painted.get().ok_or_else(|| io::Error::other("详情页未绘制"))?;
+    println!("opening {} {delays:?}", paint.as_micros());
+    loop {
+        main.update_in(cx, |main, window, cx| {
+            if window.is_visible()
+                && let Route::Detail { view, .. } = main.history.current()
+                && let Some(status) = view.read(cx).sample_status()
+                && status.phase == Phase::Playing
+                && let Some(video) = status.info.as_ref().and_then(|info| info.video.as_ref())
+                && let Some([width, height]) = video.resolution
+                && let Some(codec) = &video.codec
+            {
+                println!(
+                    "playing {} {width}x{height} {codec} {:?}",
+                    status.position, video.hardware_decoder
+                );
+            }
+        })?;
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+    }
+}
+
+pub fn run_danmaku(
+    local: impl LocalData<Settings> + 'static,
+    backend: impl Backend + 'static,
+    connect: impl FnOnce(&NetworkPrefs) -> std::result::Result<Application, String> + Send + 'static,
+    link: VideoLink,
+) {
+    crate::run_with(local, backend, connect, false, move |window, cx| {
+        cx.spawn_in(window, async move |main, cx| {
+            if drawn(cx).await.is_err() {
+                return;
+            }
+            let _ = main.update_in(cx, |main, window, cx| {
+                main.open_detail(link, VideoOpen { play_now: true, ..Default::default() }, window, cx);
+            });
+            loop {
+                let observed = main.update_in(cx, |main, window, cx| {
+                    if window.is_visible()
+                        && let Route::Detail { view, .. } = main.history.current()
+                        && let Some(status) = view.read(cx).sample_status()
+                        && status.phase == media_core::playback::Phase::Playing
+                        && let Some(video) = status.info.as_ref().and_then(|info| info.video.as_ref())
+                    {
+                        let (enabled, cues, fps) = view.read(cx).sample_danmaku(cx);
+                        let size = window.viewport_size();
+                        println!("danmaku {}", serde_json::json!({
+                            "position": status.position, "resolution": video.resolution,
+                            "codec": video.codec, "enabled": enabled, "cues": cues, "fps": fps,
+                            "window": [f32::from(size.width), f32::from(size.height)]
+                        }));
+                    }
+                });
+                if observed.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+            }
         })
         .detach();
     });

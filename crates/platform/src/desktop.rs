@@ -30,8 +30,8 @@ use geometry::Screen;
 pub use geometry::{place_x11, x11_has_compositor};
 #[cfg(target_os = "macos")]
 pub use native_window::{
-    WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,
-    transition_window,
+    WindowTransition, activate_for_transition, hide_after_transition, present_in_background,
+    restore_window_opacity, transition_window,
 };
 #[cfg(windows)]
 pub use native_window::{
