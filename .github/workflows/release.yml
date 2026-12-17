@@ -584,24 +584,59 @@ jobs:
             fi
           }
           verify_tag
-          store_note='[从 Microsoft Store 安装 GiliGili](https://apps.microsoft.com/detail/9nwjwfppwdzq)'
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          notes=$'### 下载安装\n\n| 系统 | 架构 | 下载 |\n| :--- | :--- | :--- |'
+          components=
+          declare -A labels=()
+          download_row() {
+            local target=$1 platform=$2 arch=$3 installers='' file name format link
+            if [[ $target == windows-x64 ]]; then
+              installers='[Microsoft Store](https://apps.microsoft.com/detail/9nwjwfppwdzq)'
+            fi
+            for file in "$packages/release/giligili-$target".*; do
+              [[ -f "$file" ]] || continue
+              name=${file##*/}
+              format=${name#*.}
+              case "$format" in
+                dmg) format=DMG; link='下载安装包 (.dmg)' ;;
+                exe) format=EXE; link='独立安装包 (.exe)' ;;
+                flatpak) format=Flatpak; link=Flatpak ;;
+                pkg.tar.zst) link='二进制包' ;;
+                *) link=$format ;;
+              esac
+              labels[$name]="$platform · ${4:-$arch} · $format"
+              installers+="${installers:+ · }[$link]($base/$name)"
+            done
+            if [[ -n "$installers" ]]; then
+              if [[ $target == arch-x64 ]]; then
+                installers="[AUR](https://aur.archlinux.org/packages/giligili-bin) · $installers"
+              fi
+              notes+=$'\n'"| **$platform** | $arch | $installers |"
+            fi
+            name="rife-$target.ggf"
+            if [[ -f "$packages/release/$name" ]]; then
+              labels[$name]="$platform · $arch · RIFE 插帧组件"
+              components+="${components:+ · }[$platform $arch]($base/$name)"
+            fi
+          }
+          download_row macos-arm64 macOS 'Apple Silicon' 'Apple 芯片'
+          download_row macos-x64 macOS Intel 'Intel 芯片'
+          download_row windows-x64 Windows x64
+          download_row linux-x64 Linux x64
+          download_row arch-x64 'Arch Linux' x64
+
+          if [[ -n "$components" ]]; then
+            notes+=$'\n\n<details>\n<summary><b>可选组件 · RIFE 视频插帧</b></summary>\n\n'
+            notes+="$components"$'\n\n</details>'
+          fi
+
           assets=()
           for file in "$packages"/release/*; do
-            case "${file##*/}" in
-              giligili-macos-arm64.dmg) label='macOS · Apple 芯片 · DMG' ;;
-              giligili-macos-x64.dmg) label='macOS · Intel 芯片 · DMG' ;;
-              giligili-windows-x64.exe) label='Windows · x64 · EXE' ;;
-              giligili-linux-x64.AppImage) label='Linux · x64 · AppImage' ;;
-              giligili-linux-x64.flatpak) label='Linux · x64 · Flatpak' ;;
-              giligili-arch-x64.pkg.tar.zst) label='Arch Linux · x64 · pkg.tar.zst' ;;
-              rife-linux-x64.ggf) label='Linux · x64 · RIFE 插帧组件' ;;
-              rife-windows-x64.ggf) label='Windows · x64 · RIFE 插帧组件' ;;
-              *) assets+=("$file"); continue ;;
-            esac
-            assets+=("$file#$label")
+            name=${file##*/}
+            assets+=("$file${labels[$name]:+#${labels[$name]}}")
           done
           draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --generate-notes --notes "$store_note" -- "${assets[@]}")
+            --generate-notes --notes "$notes" -- "${assets[@]}")
           draft_id=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" -f per_page=100 \
             | jq -er --arg url "$draft_url" --arg tag "$GITHUB_REF_NAME" '
                 [.[][] | select(.draft and .html_url == $url and .tag_name == $tag)]
