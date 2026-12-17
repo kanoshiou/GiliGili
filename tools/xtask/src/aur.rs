@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{ffi::OsString, fs, path::Path, process::Command};
 use sha2::{Digest, Sha256};
 
+const HOMEPAGE: &str = "https://giligili.wenmou.top/";
 const SOURCE: &str = include_str!("../../../scripts/aur/PKGBUILD");
 const BINARY: &str = include_str!("../../../scripts/aur/PKGBUILD.bin");
 
@@ -46,11 +47,15 @@ fn build(url: &str, commit: &str, output: &Path, deps_only: bool) -> Result<()> 
     let version = env!("CARGO_PKG_VERSION");
     let pkgver = version.replacen('-', "", 1).replace('-', ".");
     let key = std::env::var("GILIGILI_RIFE_PUBLIC_KEY").ok();
-    let source = SOURCE
+    let render = |template: &str| {
+        template
+            .replace("@homepage@", HOMEPAGE)
+            .replace("@repository@", url)
+            .replace("@version@", &pkgver)
+    };
+    let source = render(SOURCE)
         .replace("@rife_key@", &crate::interpolation::recipe_key(key.as_deref())?)
-        .replace("@url@", url)
-        .replace("@commit@", commit)
-        .replace("@version@", &pkgver);
+        .replace("@commit@", commit);
     let stage = tempfile::tempdir()?;
     let dir = stage.path();
     fs::write(dir.join("PKGBUILD"), source)?;
@@ -73,9 +78,7 @@ fn build(url: &str, commit: &str, output: &Path, deps_only: bool) -> Result<()> 
     };
     let info = read(Command::new("bsdtar").arg("-xOf").arg(package).arg(".PKGINFO"))?;
     let deps = dependencies(&info, &pkgver)?;
-    let binary = BINARY
-        .replace("@url@", url)
-        .replace("@version@", &pkgver)
+    let binary = render(BINARY)
         .replace("@tag_version@", if version == pkgver { "$pkgver" } else { version })
         .replace("@depends@", &deps)
         .replace("@sha256@", &digest(package)?);

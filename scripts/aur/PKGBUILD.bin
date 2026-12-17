@@ -3,13 +3,13 @@ pkgver=@version@
 pkgrel=1
 pkgdesc='A native Bilibili desktop client'
 arch=(x86_64)
-url='@url@'
+url='@homepage@'
 license=(MIT)
 depends=(@depends@)
 provides=("giligili=$pkgver")
 conflicts=(giligili)
 options=(!strip !debug)
-source=("giligili-$pkgver-arch-x64.pkg.tar.zst::$url/releases/download/v@tag_version@/giligili-arch-x64.pkg.tar.zst")
+source=("giligili-$pkgver-arch-x64.pkg.tar.zst::@repository@/releases/download/v@tag_version@/giligili-arch-x64.pkg.tar.zst")
 sha256sums=('@sha256@')
 
 package() {
