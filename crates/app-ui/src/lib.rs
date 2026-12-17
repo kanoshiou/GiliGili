@@ -2626,16 +2626,20 @@ fn run_with<B: Backend + 'static>(
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
 ) {
     #[cfg(any(target_os = "linux", windows))]
-    let (activations, restore_session) = match platform::desktop::links::start() {
-        Ok(platform::desktop::links::Startup::Primary { activations, restore_session }) => {
-            (activations, restore_session)
-        }
-        Ok(platform::desktop::links::Startup::Forwarded) => return,
-        Err(error) => {
-            #[cfg(windows)]
-            local.record_error("无法启动 GiliGili", &error.kind().to_string());
-            eprintln!("无法启动 GiliGili：{error}");
-            std::process::exit(1);
+    let (activations, restore_session) = if background {
+        (async_channel::unbounded().1, false)
+    } else {
+        match platform::desktop::links::start() {
+            Ok(platform::desktop::links::Startup::Primary { activations, restore_session }) => {
+                (activations, restore_session)
+            }
+            Ok(platform::desktop::links::Startup::Forwarded) => return,
+            Err(error) => {
+                #[cfg(windows)]
+                local.record_error("无法启动 GiliGili", &error.kind().to_string());
+                eprintln!("无法启动 GiliGili：{error}");
+                std::process::exit(1);
+            }
         }
     };
     let local: Arc<dyn LocalData<Settings>> = Arc::new(local);

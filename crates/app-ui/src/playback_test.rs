@@ -1,12 +1,18 @@
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use app_core::{Application, NetworkPrefs, backup::LocalData, links::Bvid};
-use media_core::playback::Backend;
+use media_core::playback::{Backend, Phase};
 use gpui_kit::{AsyncWindowContext, WeakEntity};
+use ui_core::shortcuts::PLAYBACK_SPACE;
 pub use ui_detail::playback_test::{Sample, Step};
 use super::{MainView, Route, Settings, VideoId, VideoLink, VideoOpen};
 
 pub enum Input {
     File(PathBuf),
+    Controls(PathBuf),
     Online(Bvid),
 }
 
@@ -16,9 +22,10 @@ async fn measure(
     cx: &mut AsyncWindowContext,
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
+    let controls = matches!(input, Input::Controls(_));
     let detail = main.update_in(cx, |main, window, cx| {
         match input {
-            Input::File(path) => main.open_local_video(path, window, cx),
+            Input::File(path) | Input::Controls(path) => main.open_local_video(path, window, cx),
             Input::Online(bvid) => main.open_detail(
                 VideoLink { id: VideoId::Bv(bvid), part: None, start: None },
                 VideoOpen { play_now: true, ..Default::default() },
@@ -32,14 +39,16 @@ async fn measure(
         view.update(cx, |view, cx| view.begin_sample(Step::Open, window, cx))?;
         Ok(view.downgrade())
     })??;
+    if controls {
+        return check_controls(detail, cx).await;
+    }
     let mut passed = true;
     for step in [Step::Open, Step::Forward, Step::Backward, Step::Refresh] {
         if !matches!(step, Step::Open) {
             detail.update_in(cx, |view, window, cx| view.begin_sample(step, window, cx))??;
         }
         loop {
-            cx.background_executor().timer(Duration::from_millis(16)).await;
-            cx.update(|window, cx| window.draw(cx).clear(cx))?;
+            draw_frame(cx).await?;
             if let Some(sample) = detail.update_in(cx, |view, _, _| view.take_sample())?? {
                 passed &= report(sample);
                 break;
@@ -70,4 +79,91 @@ pub fn run(
         })
         .detach();
     });
+}
+
+async fn check_controls(
+    detail: WeakEntity<ui_detail::DetailView>,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<()> {
+    #[derive(Debug)]
+    enum Check {
+        Playing,
+        Pausing,
+        Paused(Duration),
+        Resuming { position: Duration, frames: usize },
+    }
+
+    let mut check = Check::Playing;
+    let mut start = Instant::now();
+    loop {
+        draw_frame(cx).await?;
+        let (status, frames) = detail.update_in(cx, |view, _, _| {
+            let status = view.sample_status().map(|s| {
+                (
+                    s.phase.clone(),
+                    s.confirmed_position,
+                    s.info.as_ref().is_some_and(|i| i.audio.is_some()),
+                )
+            });
+            (status, view.sampled_frames())
+        })?;
+        if start.elapsed() > Duration::from_secs(6) {
+            return Err(io::Error::other(format!(
+                "{check:?} 超时，收到 {frames} 帧，位置 {:?}",
+                status.and_then(|(_, p, _)| p)
+            ))
+            .into());
+        }
+        let Some((phase, Some(position), audio)) = status else {
+            continue;
+        };
+        let elapsed = start.elapsed();
+        match check {
+            Check::Playing
+                if phase == Phase::Playing
+                    && audio
+                    && frames >= 2
+                    && position >= Duration::from_millis(200) =>
+            {
+                println!("播放 {elapsed:?}，位置 {position:?}，收到 {frames} 帧");
+                check = Check::Pausing;
+            }
+            Check::Pausing if phase == Phase::Paused => {
+                check = Check::Paused(position);
+                start = Instant::now();
+                continue;
+            }
+            Check::Paused(at) => {
+                if phase != Phase::Paused || at != position {
+                    return Err(io::Error::other("暂停后状态或进度改变").into());
+                }
+                if elapsed < Duration::from_millis(350) {
+                    continue;
+                }
+                println!("暂停 {elapsed:?}，位置 {position:?}，收到 {frames} 帧");
+                check = Check::Resuming { position, frames };
+            }
+            Check::Resuming { position: at, frames: before }
+                if phase == Phase::Playing
+                    && frames > before
+                    && position >= at + Duration::from_millis(200) =>
+            {
+                println!("恢复 {elapsed:?}，位置 {position:?}，收到 {frames} 帧");
+                return Ok(());
+            }
+            _ => continue,
+        }
+        start = Instant::now();
+        let keystroke = gpui::Keystroke::parse(PLAYBACK_SPACE)?;
+        cx.update(|window, cx| {
+            window.dispatch_keystroke(keystroke.clone(), cx);
+            window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+        })?;
+    }
+}
+
+async fn draw_frame(cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
+    cx.background_executor().timer(Duration::from_millis(16)).await;
+    cx.update(|window, cx| window.draw(cx).clear(cx))?;
+    Ok(())
 }

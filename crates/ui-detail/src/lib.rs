@@ -1607,7 +1607,7 @@ impl DetailView {
         Some(trace)
     }
 
-    #[cfg(feature = "memory-soak")]
+    #[cfg(any(feature = "memory-soak", feature = "playback-test"))]
     pub fn sample_status(&self) -> Option<&media_core::playback::Status> {
         match &self.playback {
             Playback::Active { status, .. } => Some(status),

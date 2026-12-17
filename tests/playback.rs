@@ -13,11 +13,13 @@ use storage::{backup, cache::Cache, offline};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Err("隐藏窗口播放测试目前仅支持 macOS".into());
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
+        return Err("隐藏窗口播放测试目前仅支持 macOS 和 Linux".into());
     }
     if let Some(input) = env::var_os("GILIGILI_PLAYBACK_WORKER") {
-        let input = if let Some(bvid) = input.to_str().and_then(app_core::links::Bvid::parse) {
+        let input = if env::var_os("GILIGILI_PLAYBACK_CONTROLS").is_some() {
+            Input::Controls(input.into())
+        } else if let Some(bvid) = input.to_str().and_then(app_core::links::Bvid::parse) {
             Input::Online(bvid)
         } else {
             Input::File(input.into())
@@ -25,6 +27,12 @@ fn main() -> Result<()> {
         return worker(input);
     }
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "--controls") {
+        if args.len() > 2 {
+            return Err("用法：--controls [本地视频路径]".into());
+        }
+        return run(args.get(1).map_or("local", String::as_str), true);
+    }
     let inputs = if args.is_empty() {
         vec!["local".into(), "BV1GJ411x7h7".into()]
     } else {
@@ -32,7 +40,7 @@ fn main() -> Result<()> {
     };
     let mut failed = Vec::new();
     for input in inputs {
-        if let Err(error) = run(&input) {
+        if let Err(error) = run(&input, false) {
             eprintln!("{input} 测试失败，{error}");
             failed.push(input);
         }
@@ -43,10 +51,10 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn run(input: &str) -> Result<()> {
+fn run(input: &str, controls: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let source = if input == "local" {
-        let file = root.path().join("1080p60.mp4");
+        let file = root.path().join(if controls { "controls.mp4" } else { "1080p60.mp4" });
         let status = Command::new("ffmpeg")
             .args([
                 "-nostdin",
@@ -55,13 +63,17 @@ fn run(input: &str) -> Result<()> {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=1920x1080:rate=60",
+                if controls {
+                    "testsrc2=size=320x180:rate=30"
+                } else {
+                    "testsrc2=size=1920x1080:rate=60"
+                },
                 "-f",
                 "lavfi",
                 "-i",
                 "sine=frequency=440:sample_rate=48000",
                 "-t",
-                "15",
+                if controls { "5" } else { "15" },
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -77,18 +89,25 @@ fn run(input: &str) -> Result<()> {
             return Err("生成测试视频失败".into());
         }
         file
-    } else if app_core::links::Bvid::parse(input).is_some() {
+    } else if !controls && app_core::links::Bvid::parse(input).is_some() {
         input.into()
     } else {
         Path::new(input).canonicalize()?
     };
     eprintln!("播放测试 {input}");
-    let mut child = Command::new(env::current_exe()?)
+    let mut command = Command::new(env::current_exe()?);
+    if controls {
+        command.env("GILIGILI_PLAYBACK_CONTROLS", "1");
+    }
+    for key in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] {
+        command.env_remove(key);
+    }
+    let mut child = command
         .env("HOME", root.path())
         .env("GILIGILI_PLAYBACK_WORKER", source)
         .current_dir(root.path())
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(135);
+    let deadline = Instant::now() + Duration::from_secs(if controls { 25 } else { 135 });
     loop {
         if let Some(status) = child.try_wait()? {
             if status.success() {
@@ -107,7 +126,9 @@ fn run(input: &str) -> Result<()> {
 
 fn worker(input: Input) -> Result<()> {
     let source = match &input {
-        Input::File(path) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        Input::File(path) | Input::Controls(path) => {
+            path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+        }
         Input::Online(id) => id.to_string(),
     };
     playback_test::run(
