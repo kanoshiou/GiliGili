@@ -15,6 +15,18 @@ pub mod package;
 pub const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
 pub const APP_NAME: &str = "GiliGili";
 
+pub fn flatpak_id() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty())
+    } else {
+        None
+    }
+}
+
+fn desktop_id() -> String {
+    flatpak_id().unwrap_or_else(|| APP_ID.to_owned())
+}
+
 pub fn diagnostic_environment() -> &'static str {
     static INFO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     INFO.get_or_init(|| {

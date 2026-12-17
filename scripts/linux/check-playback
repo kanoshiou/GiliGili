@@ -2,14 +2,19 @@ set -euo pipefail
 
 results=$PWD/playback-results
 mkdir -p "$results"
-HOME=$(mktemp -d)
-export HOME
-unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME WAYLAND_DISPLAY
+tmp=$(mktemp -d)
+unset WAYLAND_DISPLAY
+if [[ $1 == --flatpak ]]; then
+    set -- flatpak run --user --filesystem="$tmp/test.mp4:ro" "$2"
+else
+    export HOME="$tmp"
+    unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
+fi
 
 ffmpeg -nostdin -loglevel error -f lavfi -i 'color=red:s=480x270:r=15,drawbox=color=blue:t=fill:enable=gte(mod(t\,6)\,3)' \
-    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 -c:v libx264 -preset ultrafast -c:a aac "$HOME/test.mp4"
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 -c:v libx264 -preset ultrafast -c:a aac "$tmp/test.mp4"
 
-"$1" --open-file "$HOME/test.mp4" >"$results/client.log" 2>&1 &
+"$@" --open-file "$tmp/test.mp4" >"$results/client.log" 2>&1 &
 client=$!
 trap 'kill "$client" 2>/dev/null || true' EXIT
 

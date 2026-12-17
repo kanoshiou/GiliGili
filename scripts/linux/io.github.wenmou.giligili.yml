@@ -1,0 +1,88 @@
+app-id: io.github.wenmou.giligili
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: giligili
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-download
+  - --filesystem=xdg-pictures
+  - --filesystem=xdg-videos:ro
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.mpris.MediaPlayer2.giligili
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - '*.la'
+modules:
+  - name: zimg
+    config-opts: [--disable-static]
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/zimg/COPYING
+    sources:
+      - type: archive
+        url: https://codeload.github.com/sekrit-twc/zimg/tar.gz/refs/tags/release-3.0.6
+        archive-type: tar-gzip
+        sha256: be89390f13a5c9b2388ce0f44a5e89364a20c1c57ce46d382b1fcc3967057577
+  - name: libXpresent
+    config-opts: [--disable-static]
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/libXpresent/COPYING
+    sources:
+      - type: archive
+        url: https://www.x.org/releases/individual/lib/libXpresent-1.0.2.tar.xz
+        sha256: 4e5b21b4812206a4b223013606ae31170502c1043038777a1ef8f70c09d37602
+  - name: libmpv
+    buildsystem: simple
+    build-options:
+      build-args: [--share=network]
+    build-commands:
+      - python3 -m pip install --no-index --no-deps --prefix=/app jinja2-*.whl
+      - PATH="$PWD/bin:$PATH" CMAKE_BUILD_PARALLEL_LEVEL="$FLATPAK_BUILDER_N_JOBS" bash build-libmpv
+      - install -Dm755 build/libmpv.so.2 /app/lib/libmpv.so.2
+      - install -Dm644 build/libass.LICENSE /app/share/licenses/libass/LICENSE
+      - cd work && cp --parents mpv/Copyright mpv/LICENSE.* ffmpeg/COPYING.* ffmpeg/LICENSE.md dav1d/COPYING libplacebo/LICENSE libdisplay-info/LICENSE /app/share/licenses/
+    cleanup:
+      - /lib/python*
+    sources:
+      - type: file
+        path: ../build-libmpv
+      - type: file
+        path: ../fetch-source
+      - type: file
+        url: https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl
+        sha256: 85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67
+      - type: archive
+        url: https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-x86_64.tar.gz
+        sha256: 38861b171079e440b25ac86483284f690d0ee7921dba98b0c8fe04a9b0a11667
+        strip-components: 0
+  - name: giligili
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 giligili /app/bin/giligili
+      - install -Dm644 LICENSE /app/share/licenses/giligili/LICENSE
+      - install -Dm644 iconoir.LICENSE /app/share/licenses/iconoir/LICENSE
+      - install -Dm644 $FLATPAK_ID.metainfo.xml /app/share/metainfo/$FLATPAK_ID.metainfo.xml
+      - install -Dm644 logo.svg /app/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
+      - install -Dm644 giligili.desktop /app/share/applications/$FLATPAK_ID.desktop
+      - sed -i "s/^\(Icon\|StartupWMClass\)=.*/\1=$FLATPAK_ID/" /app/share/applications/$FLATPAK_ID.desktop
+    sources:
+      - type: file
+        path: ../../target/flatpak/cargo/dist/giligili
+      - type: file
+        path: ../../LICENSE
+      - type: file
+        path: ../../crates/ui-kit/assets/iconoir/LICENSE
+        dest-filename: iconoir.LICENSE
+      - type: file
+        path: ../../logo.svg
+      - type: file
+        path: giligili.desktop
+      - type: file
+        path: io.github.wenmou.giligili.metainfo.xml

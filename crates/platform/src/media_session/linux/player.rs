@@ -6,7 +6,7 @@ use mpris_server::{
 };
 
 use super::super::{Command, Playback, Snapshot, Source};
-use crate::{APP_ID, APP_NAME};
+use crate::{APP_NAME, desktop_id};
 
 const NORMAL_RATE: f64 = 1.0;
 
@@ -57,7 +57,7 @@ impl<S: Source> RootInterface for Player<S> {
     }
 
     async fn desktop_entry(&self) -> fdo::Result<String> {
-        Ok(APP_ID.to_owned())
+        Ok(desktop_id())
     }
 
     async fn supported_uri_schemes(&self) -> fdo::Result<Vec<String>> {

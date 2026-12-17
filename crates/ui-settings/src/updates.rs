@@ -213,6 +213,8 @@ impl Card {
                 } else {
                     let detail = if UpdateTarget::detect().is_some() {
                         "该版本尚未提供适用的安装包"
+                    } else if platform::flatpak_id().is_some() {
+                        "请从发布说明下载新版 Flatpak 安装包"
                     } else if cfg!(target_os = "linux") {
                         "请通过系统包管理器更新，或安装 AppImage"
                     } else {

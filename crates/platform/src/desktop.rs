@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{APP_ID, APP_NAME};
+use crate::{APP_NAME, desktop_id};
 #[cfg(target_os = "linux")]
 use entry::{desktop_entry_path, write_desktop_entry};
 pub use geometry::{PipZoom, Placement};
@@ -358,7 +358,7 @@ impl<T: DesktopView> Desktop<T> {
             display_id,
             window_min_size: Some(min_size),
             window_decorations: Some(decorations),
-            app_id: Some(APP_ID.into()),
+            app_id: Some(desktop_id()),
             ..defaults
         };
         options.titlebar.get_or_insert_default().title = Some(APP_NAME.into());

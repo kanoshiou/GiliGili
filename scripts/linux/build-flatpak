@@ -1,0 +1,32 @@
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+manifest=scripts/linux/io.github.wenmou.giligili.yml
+id=$(basename "$manifest" .yml)
+work=$PWD/target/flatpak
+output=${1:-outputs/flatpak/giligili-linux-x64.flatpak}
+mkdir -p "$work" "$(dirname "$output")"
+builder=(flatpak-builder --disable-rofiles-fuse --force-clean --state-dir="$work/state" --default-branch=stable)
+"${builder[@]}" --stop-at=giligili "$work/build" "$manifest"
+
+toolchain=$(dirname "$(dirname "$(rustup which cargo)")")
+cache=${CARGO_HOME:-$HOME/.cargo}
+"$toolchain/bin/cargo" fetch --locked --target x86_64-unknown-linux-gnu
+mkdir -p "$work/cargo"
+args=()
+if [[ -n ${GILIGILI_RIFE_PUBLIC_KEY:-} ]]; then
+    args+=(--env="GILIGILI_RIFE_PUBLIC_KEY=$GILIGILI_RIFE_PUBLIC_KEY")
+fi
+flatpak build --readonly --filesystem="$PWD:ro" --filesystem="$work/cargo" \
+    --filesystem="$toolchain:ro" --env="PATH=$toolchain/bin:/usr/bin" \
+    --filesystem="$cache/registry:ro" --filesystem="$cache/git:ro" --env="CARGO_HOME=$cache" \
+    --env="CARGO_TARGET_DIR=$work/cargo" "${args[@]}" "$work/build" \
+    cargo build --frozen --profile dist --package giligili --bin giligili
+
+"${builder[@]}" --repo="$work/repo" "$work/build" "$manifest"
+flatpak build --runtime "$work/build" ldd -r /app/bin/giligili /app/lib/libmpv.so.2 > "$work/dependencies" 2>&1
+if grep -E 'not found|undefined symbol|libpipewire-|libjack\.so' "$work/dependencies"; then
+    exit 1
+fi
+flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+    "$work/repo" "$output" "$id" stable

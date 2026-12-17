@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wenmou.giligili</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>GiliGili</name>
+  <summary>Watch Bilibili videos and live streams</summary>
+  <summary xml:lang="zh_CN">观看哔哩哔哩视频和直播</summary>
+  <description>
+    <p>GiliGili is a desktop client for Bilibili. Browse recommendations, search for videos, follow creators and play local video files with danmaku.</p>
+    <p xml:lang="zh_CN">GiliGili 是一款哔哩哔哩桌面客户端，支持浏览推荐、搜索视频、查看关注动态、观看直播和播放本地视频。</p>
+  </description>
+  <launchable type="desktop-id">io.github.wenmou.giligili.desktop</launchable>
+  <url type="homepage">https://github.com/mengdehong/GiliGili</url>
+  <url type="bugtracker">https://github.com/mengdehong/GiliGili/issues</url>
+</component>
