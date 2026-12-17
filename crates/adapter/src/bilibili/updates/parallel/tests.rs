@@ -14,7 +14,6 @@ fn fixture() -> (Package, Vec<u8>) {
     data[PART_SIZE as usize..].fill(13);
     let package = Package {
         url: "https://example.com/package".parse().unwrap(),
-        mirror_url: None,
         size,
         sha256: Sha256::digest(&data).into(),
     };

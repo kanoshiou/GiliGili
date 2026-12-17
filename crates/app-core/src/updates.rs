@@ -23,7 +23,6 @@ impl PackageKind {
 #[derive(Clone)]
 pub struct Package {
     pub url: Url,
-    pub mirror_url: Option<Url>,
     pub size: u64,
     pub sha256: [u8; 32],
 }

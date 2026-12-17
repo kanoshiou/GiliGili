@@ -21,6 +21,7 @@ use super::{
 };
 
 const REPOSITORY: &str = "mengdehong/GiliGili";
+const ORANGE_ORIGIN: &str = "https://orange.giligili.wenmou.top:8443";
 const MIRROR_ORIGIN: &str = "https://download.giligili.wenmou.top";
 const RELEASE_LIMIT: u64 = 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
@@ -86,14 +87,7 @@ impl Asset {
             *byte = u8::from_str_radix(digest.get(index * 2..index * 2 + 2).unwrap_or_default(), 16)
                 .map_err(|_| "安装包的 SHA-256 校验值无效。")?;
         }
-        let mirror_url = Url::parse(&format!("{MIRROR_ORIGIN}/releases/{tag}/{}", self.name))
-            .map_err(|_| "镜像下载地址无效。")?;
-        Ok(Package {
-            url,
-            mirror_url: Some(mirror_url),
-            size: self.size,
-            sha256,
-        })
+        Ok(Package { url, size: self.size, sha256 })
     }
 }
 
@@ -145,17 +139,10 @@ impl Updates for Api {
             return Ok(DownloadOutcome::Cancelled);
         }
         let requests = self.transport.update_requests()?;
-        let mut sources = [
-            Some(Source::GitHub(package.url.clone())),
-            package.mirror_url.clone().map(Source::Cloudflare),
-        ];
-        if let [Some(github), Some(mirror)] = &sources
-            && mirror_is_faster(&requests, github, mirror, package.size)
-        {
-            sources.swap(0, 1);
-        }
+        let mut sources = package_sources(&package.url)?;
+        prioritize_fastest(&requests, &mut sources, package.size);
         download_from_sources(
-            sources.iter().flatten(),
+            &sources,
             output,
             cancelled,
             progress,
@@ -204,6 +191,7 @@ fn download_source(
 enum Source {
     GitHub(Url),
     Cloudflare(Url),
+    Orange(Url),
 }
 
 impl Source {
@@ -211,6 +199,7 @@ impl Source {
         match self {
             Self::GitHub(_) => "GitHub",
             Self::Cloudflare(_) => "Cloudflare R2",
+            Self::Orange(_) => "新加坡直连",
         }
     }
 
@@ -236,7 +225,7 @@ impl Source {
         let start = Instant::now();
         let response = match self {
             Self::GitHub(url) => request(url.clone(), range.map(|_| timeout)),
-            Self::Cloudflare(url) => request(url.clone(), Some(timeout)),
+            Self::Cloudflare(url) | Self::Orange(url) => request(url.clone(), Some(timeout)),
         }?;
         if !matches!(self, Self::GitHub(_)) || !response.status().is_redirection() {
             return Ok(response);
@@ -258,9 +247,24 @@ impl Source {
     }
 }
 
-fn mirror_is_faster(requests: &UpdateRequests, github: &Source, mirror: &Source, size: u64) -> bool {
+fn package_sources(url: &Url) -> Result<[Source; 3], String> {
+    let path = url
+        .path()
+        .strip_prefix(&format!("/{REPOSITORY}/releases/download/"))
+        .ok_or("安装包下载地址无效。")?;
+    let mirror = |origin: &str| {
+        Url::parse(&format!("{origin}/releases/{path}")).map_err(|_| "镜像下载地址无效。".to_string())
+    };
+    Ok([
+        Source::GitHub(url.clone()),
+        Source::Cloudflare(mirror(MIRROR_ORIGIN)?),
+        Source::Orange(mirror(ORANGE_ORIGIN)?),
+    ])
+}
+
+fn prioritize_fastest(requests: &UpdateRequests, sources: &mut [Source], size: u64) {
     let (tx, rx) = mpsc::channel();
-    for source in [github, mirror] {
+    for (index, source) in sources.iter().enumerate() {
         let source = source.clone();
         let requests = requests.clone();
         let tx = tx.clone();
@@ -270,12 +274,14 @@ fn mirror_is_faster(requests: &UpdateRequests, github: &Source, mirror: &Source,
             if let Ok(response) = source.request(&requests, Some(&range), PROBE_TIMEOUT)
                 && complete_sample(response, size, end)
             {
-                let _ = tx.send(source);
+                let _ = tx.send(index);
             }
         });
     }
     drop(tx);
-    matches!(rx.recv_timeout(PROBE_TIMEOUT), Ok(Source::Cloudflare(_)))
+    if let Ok(index) = rx.recv_timeout(PROBE_TIMEOUT) {
+        sources.swap(0, index);
+    }
 }
 
 fn complete_sample(response: Response, size: u64, end: u64) -> bool {
@@ -422,8 +428,20 @@ mod tests {
         .into_release(Some(PackageKind::Dmg))
         .unwrap();
         let package = release.package.unwrap();
+        let [
+            Source::GitHub(_),
+            Source::Cloudflare(cloudflare),
+            Source::Orange(orange),
+        ] = package_sources(&package.url).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(
-            package.mirror_url.unwrap().as_str(),
+            orange.as_str(),
+            "https://orange.giligili.wenmou.top:8443/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
+        );
+        assert_eq!(
+            cloudflare.as_str(),
             "https://download.giligili.wenmou.top/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
         );
     }
@@ -456,7 +474,6 @@ mod tests {
         let mirror = Url::parse(&format!("{MIRROR_ORIGIN}/releases/package")).unwrap();
         let package = Package {
             url: github.clone(),
-            mirror_url: Some(mirror.clone()),
             size: 5,
             sha256: Sha256::digest(b"hello").into(),
         };
@@ -521,7 +538,7 @@ mod tests {
         let (outcome, staged) =
             staged_download(&|| false, &mut |event| progress.push(event), |source| {
                 Ok(match source {
-                    Source::Cloudflare(_) => b"err01".as_slice(),
+                    Source::Cloudflare(_) | Source::Orange(_) => b"err01".as_slice(),
                     Source::GitHub(_) => b"hello".as_slice(),
                 })
             });
@@ -543,7 +560,6 @@ mod tests {
     fn reports_bytes_then_verification_and_rejects_a_wrong_digest() {
         let package = Package {
             url: Url::parse("https://example.com/package").unwrap(),
-            mirror_url: None,
             size: 5,
             sha256: Sha256::digest(b"hello").into(),
         };

@@ -609,7 +609,6 @@ mod tests {
                 notes_url: "https://example.com/release".parse().unwrap(),
                 package: Some(Box::new(Package {
                     url: "https://example.com/package".parse().unwrap(),
-                    mirror_url: None,
                     size: 5,
                     sha256: [0; 32],
                 })),
