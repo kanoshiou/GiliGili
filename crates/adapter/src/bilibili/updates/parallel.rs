@@ -1,11 +1,11 @@
 use std::{
-    collections::VecDeque,
     fs::{self, File},
     io::{self, Read, Write},
     ops::Range,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, mpsc,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -14,13 +14,14 @@ use std::{
 use reqwest::{StatusCode, blocking::Response, header};
 use sha2::{Digest, Sha256};
 
-use super::{DownloadError, DownloadOutcome, DownloadProgress, Package, verify_digest};
+use super::{DownloadError, DownloadOutcome, DownloadProgress, Package, Source, verify_digest};
 use crate::media_http::is_identity;
 
 const WORKERS: usize = 8;
 const PART_SIZE: u64 = 2 * 1024 * 1024;
 const ATTEMPTS: usize = 4;
 const PART_TIMEOUT: Duration = Duration::from_secs(20);
+const RACE_AFTER: Duration = Duration::from_secs(1);
 const CANCEL_INTERVAL: Duration = Duration::from_millis(100);
 const BUFFER_SIZE: usize = 64 * 1024;
 
@@ -71,7 +72,7 @@ impl Cache {
 
 pub(super) enum Transfer {
     Finished(DownloadOutcome),
-    Single,
+    Single(Vec<usize>),
 }
 
 impl From<io::Error> for DownloadError {
@@ -80,7 +81,7 @@ impl From<io::Error> for DownloadError {
     }
 }
 
-pub(super) fn matches_range(response: &Response, range: Range<u64>, total: u64) -> bool {
+fn matches_range(response: &Response, range: Range<u64>, total: u64) -> bool {
     let expected = format!("bytes {}-{}/{total}", range.start, range.end - 1);
     response.status() == StatusCode::PARTIAL_CONTENT
         && is_identity(response.headers())
@@ -97,11 +98,44 @@ pub(super) fn matches_range(response: &Response, range: Range<u64>, total: u64) 
 struct Part {
     path: PathBuf,
     range: Range<u64>,
-    failures: usize,
+    file: Option<File>,
+    active: Vec<usize>,
+    started: Instant,
+    raced: bool,
+    complete: Arc<AtomicBool>,
+}
+
+impl Part {
+    fn append(&mut self, offset: u64, bytes: &[u8]) -> io::Result<u64> {
+        let skip = (self.range.start - offset) as usize;
+        if skip >= bytes.len() {
+            return Ok(0);
+        }
+        let file = match &mut self.file {
+            Some(file) => file,
+            None => self
+                .file
+                .insert(File::options().create(true).append(true).open(&self.path)?),
+        };
+        let bytes = &bytes[skip..];
+        file.write_all(bytes)?;
+        self.range.start += bytes.len() as u64;
+        if self.range.is_empty() {
+            self.file = None;
+            self.complete.store(true, Ordering::Relaxed);
+        }
+        Ok(bytes.len() as u64)
+    }
+}
+
+enum Event {
+    Bytes(u64, Vec<u8>),
+    Done(Attempt),
 }
 
 enum Attempt {
     Complete,
+    Superseded,
     Unsupported,
     Failed(String),
     Retry(Option<Duration>),
@@ -128,15 +162,16 @@ impl Window {
 }
 
 pub(super) fn download(
+    sources: &[Source],
     package: &Package,
     cache: &Cache,
     output: &mut File,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(DownloadProgress),
-    open: impl Fn(&str, Duration) -> Result<Response, String> + Sync,
+    open: impl Fn(&Source, &str, Duration) -> Result<Response, String> + Send + Sync + 'static,
 ) -> Result<Transfer, DownloadError> {
     let size = package.size;
-    let mut queue = VecDeque::new();
+    let mut parts = Vec::new();
     let mut received = 0;
     for start in (0..size).step_by(PART_SIZE as usize) {
         let end = (start + PART_SIZE).min(size);
@@ -153,11 +188,19 @@ pub(super) fn download(
         };
         received += len;
         if start + len < end {
-            queue.push_back(Part { path, range: start + len..end, failures: 0 });
+            parts.push(Part {
+                path,
+                range: start + len..end,
+                file: None,
+                active: Vec::new(),
+                started: Instant::now(),
+                raced: false,
+                complete: Arc::default(),
+            });
         }
     }
     progress(DownloadProgress::Starting { received });
-    let result = transfer(queue, size, cancelled, progress, open, received)?;
+    let result = transfer(sources, parts, size, cancelled, progress, open, received)?;
     if let Some(result) = result {
         return Ok(result);
     }
@@ -165,74 +208,167 @@ pub(super) fn download(
     assemble(package, cache, output, cancelled)
 }
 
+struct Lane {
+    window: Window,
+    active: usize,
+    failures: usize,
+    ready: Option<Instant>,
+}
+
+impl Lane {
+    fn new() -> Self {
+        Self {
+            window: Window { limit: 1, successes: 0 },
+            active: 0,
+            failures: 0,
+            ready: Some(Instant::now()),
+        }
+    }
+
+    fn retry(&mut self, delay: Option<Duration>) {
+        self.window.record(false);
+        self.failures += 1;
+        if self.failures >= ATTEMPTS || delay.is_some_and(|d| d > Duration::from_secs(30)) {
+            self.ready = None;
+        } else if let Some(ready) = &mut self.ready {
+            let backoff = Duration::from_millis(500 << (self.failures - 1));
+            *ready = (*ready).max(Instant::now() + backoff.max(delay.unwrap_or_default()));
+        }
+    }
+}
+
+fn assignment(lanes: &[Lane], parts: &[Part]) -> Option<(usize, usize)> {
+    let now = Instant::now();
+    let pending = parts
+        .iter()
+        .position(|part| !part.range.is_empty() && part.active.is_empty());
+    lanes
+        .iter()
+        .enumerate()
+        .filter(|(_, lane)| {
+            lane.active < lane.window.limit && lane.ready.is_some_and(|ready| ready <= now)
+        })
+        .filter_map(|(source, _)| {
+            let index = pending.or_else(|| {
+                parts.iter().position(|part| {
+                    !part.range.is_empty()
+                        && !part.raced
+                        && !part.active.contains(&source)
+                        && now.duration_since(part.started) >= RACE_AFTER
+                })
+            })?;
+            Some((source, index))
+        })
+        .min_by_key(|&(source, _)| lanes[source].active)
+}
+
 fn transfer(
-    mut queue: VecDeque<Part>,
+    sources: &[Source],
+    mut parts: Vec<Part>,
     size: u64,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(DownloadProgress),
-    open: impl Fn(&str, Duration) -> Result<Response, String> + Sync,
+    open: impl Fn(&Source, &str, Duration) -> Result<Response, String> + Send + Sync + 'static,
     mut received: u64,
 ) -> Result<Option<Transfer>, DownloadError> {
-    let total = AtomicU64::new(received);
-    let stop = AtomicBool::new(false);
-    thread::scope(|scope| {
-        let scheduler = thread::current();
-        let mut active = Vec::with_capacity(WORKERS);
-        let mut window = Window { limit: 4, successes: 0 };
-        let mut ready = Instant::now();
-        let result = (|| {
-            loop {
-                if cancelled() {
-                    return Ok::<_, DownloadError>(Some(Transfer::Finished(DownloadOutcome::Cancelled)));
-                }
-                let next = total.load(Ordering::Relaxed);
-                if next != received {
-                    received = next;
+    let mut lanes: Vec<_> = sources.iter().map(|_| Lane::new()).collect();
+    let mut single = Vec::new();
+    let mut failures = Vec::new();
+    let open = Arc::new(open);
+    let (tx, rx) = mpsc::sync_channel(WORKERS);
+    let mut schedule = Instant::now();
+    loop {
+        if cancelled() {
+            return Ok(Some(Transfer::Finished(DownloadOutcome::Cancelled)));
+        }
+        if received == size {
+            return Ok(None);
+        }
+        let mut running = lanes.iter().map(|lane| lane.active).sum::<usize>();
+        while running < WORKERS && Instant::now() >= schedule {
+            let Some((i, j)) = assignment(&lanes, &parts) else {
+                schedule = Instant::now() + CANCEL_INTERVAL;
+                break;
+            };
+            let part = &mut parts[j];
+            if part.active.is_empty() {
+                part.started = Instant::now();
+            } else {
+                part.raced = true;
+            }
+            part.active.push(i);
+            lanes[i].active += 1;
+            running += 1;
+            let range = part.range.clone();
+            let source = sources[i].clone();
+            let open = open.clone();
+            let tx = tx.clone();
+            let complete = part.complete.clone();
+            thread::Builder::new().spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    fetch_part(
+                        range,
+                        size,
+                        |header| open(&source, header, PART_TIMEOUT),
+                        |offset, bytes| {
+                            !complete.load(Ordering::Relaxed)
+                                && tx.send((i, j, Event::Bytes(offset, bytes))).is_ok()
+                        },
+                    )
+                }))
+                .unwrap_or_else(|_| Attempt::Failed("下载线程已停止。".into()));
+                let _ = tx.send((i, j, Event::Done(result)));
+            })?;
+        }
+        if running == 0 && lanes.iter().all(|lane| lane.ready.is_none()) {
+            if !single.is_empty() {
+                return Ok(Some(Transfer::Single(single)));
+            }
+            return Err(DownloadError::Source(failures.join(" ")));
+        }
+        let Ok((i, j, event)) = rx.recv_timeout(CANCEL_INTERVAL) else {
+            continue;
+        };
+        let part = &mut parts[j];
+        let result = match event {
+            Event::Bytes(offset, bytes) => {
+                let written = part.append(offset, &bytes)?;
+                if written != 0 {
+                    received += written;
                     progress(DownloadProgress::Downloading { received });
-                    continue;
                 }
-                if active.is_empty() && queue.is_empty() {
-                    return Ok(None);
-                }
-                while active.len() < window.limit && Instant::now() >= ready {
-                    let Some(mut part) = queue.pop_front() else { break };
-                    let (open, total, stop, scheduler) = (&open, &total, &stop, scheduler.clone());
-                    active.push(thread::Builder::new().spawn_scoped(scope, move || {
-                        let result = fetch_part(&mut part, size, open, stop, total);
-                        scheduler.unpark();
-                        (part, result)
-                    })?);
-                }
-                let Some(index) = active.iter().position(thread::ScopedJoinHandle::is_finished) else {
-                    thread::park_timeout(CANCEL_INTERVAL);
-                    continue;
-                };
-                let (mut part, result) = active
-                    .swap_remove(index)
-                    .join()
-                    .map_err(|_| DownloadError::Source("下载线程已停止。".into()))?;
-                match result? {
-                    Attempt::Complete => window.record(true),
-                    Attempt::Unsupported => return Ok(Some(Transfer::Single)),
-                    Attempt::Failed(message) => return Err(DownloadError::Source(message)),
-                    Attempt::Retry(delay) => {
-                        window.record(false);
-                        part.failures += 1;
-                        if part.failures >= ATTEMPTS
-                            || delay.is_some_and(|d| d > Duration::from_secs(30))
-                        {
-                            return Err(DownloadError::Source("下载中断，请稍后重试。".into()));
-                        }
-                        let backoff = Duration::from_millis(500 << (part.failures - 1));
-                        ready = ready.max(Instant::now() + backoff.max(delay.unwrap_or_default()));
-                        queue.push_front(part);
-                    }
+                continue;
+            }
+            Event::Done(result) => result,
+        };
+        schedule = Instant::now();
+        part.active.retain(|&source| source != i);
+        let lane = &mut lanes[i];
+        lane.active -= 1;
+        match result {
+            Attempt::Complete => {
+                lane.window.record(true);
+                lane.failures = 0;
+            }
+            Attempt::Superseded => {}
+            Attempt::Unsupported => {
+                lane.ready = None;
+                if !single.contains(&i) {
+                    single.push(i);
                 }
             }
-        })();
-        stop.store(true, Ordering::Relaxed);
-        result
-    })
+            Attempt::Failed(message) => {
+                lane.ready = None;
+                failures.push(format!("{}：{message}", sources[i].name()));
+            }
+            Attempt::Retry(delay) => {
+                lane.retry(delay);
+                if lane.ready.is_none() {
+                    failures.push(format!("{}：下载中断，请稍后重试。", sources[i].name()));
+                }
+            }
+        }
+    }
 }
 
 fn assemble(
@@ -267,51 +403,44 @@ fn assemble(
 }
 
 fn fetch_part(
-    part: &mut Part,
+    mut range: Range<u64>,
     size: u64,
-    open: &impl Fn(&str, Duration) -> Result<Response, String>,
-    stop: &AtomicBool,
-    total: &AtomicU64,
-) -> io::Result<Attempt> {
-    let range = &mut part.range;
-    let initial = range.start;
+    open: impl FnOnce(&str) -> Result<Response, String>,
+    send: impl Fn(u64, Vec<u8>) -> bool,
+) -> Attempt {
     let header = format!("bytes={}-{}", range.start, range.end - 1);
-    let Ok(mut response) = open(&header, PART_TIMEOUT) else {
-        return Ok(Attempt::Retry(None));
+    let Ok(mut response) = open(&header) else {
+        return Attempt::Retry(None);
     };
     let status = response.status();
     if status == StatusCode::OK {
-        return Ok(Attempt::Unsupported);
+        return Attempt::Unsupported;
     }
     if status.is_server_error()
         || matches!(status, StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT)
     {
-        return Ok(Attempt::Retry(super::super::network::retry_after(response.headers())));
+        return Attempt::Retry(super::super::network::retry_after(response.headers()));
     }
     if !matches_range(&response, range.clone(), size) {
-        return Ok(Attempt::Failed(format!("分片响应无效（{status}）。")));
+        return Attempt::Failed(format!("分片响应无效（{status}）。"));
     }
-    let mut file = File::options().create(true).append(true).open(&part.path)?;
     let mut buffer = [0; BUFFER_SIZE];
-    while !stop.load(Ordering::Relaxed) {
-        let Ok(n) = response.read(&mut buffer) else { break };
+    while !range.is_empty() {
+        let Ok(n) = response.read(&mut buffer) else {
+            return Attempt::Retry(None);
+        };
         if n == 0 {
-            break;
+            return Attempt::Retry(None);
         }
         if n as u64 > range.end - range.start {
-            return Ok(Attempt::Failed("分片大小无效。".into()));
+            return Attempt::Failed("分片大小无效。".into());
         }
-        file.write_all(&buffer[..n])?;
-        total.fetch_add(n as u64, Ordering::Relaxed);
+        if !send(range.start, buffer[..n].to_vec()) {
+            return Attempt::Superseded;
+        }
         range.start += n as u64;
-        if range.is_empty() {
-            return Ok(Attempt::Complete);
-        }
-        if range.start - initial >= BUFFER_SIZE as u64 {
-            part.failures = 0;
-        }
     }
-    Ok(Attempt::Retry(None))
+    Attempt::Complete
 }
 
 #[cfg(test)]

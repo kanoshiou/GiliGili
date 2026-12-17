@@ -3,8 +3,7 @@ mod parallel;
 use std::{
     fs::File,
     io::{self, Read, Seek, Write},
-    sync::mpsc,
-    thread,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -25,8 +24,6 @@ const ORANGE_ORIGIN: &str = "https://orange.giligili.wenmou.top:8443";
 const MIRROR_ORIGIN: &str = "https://download.giligili.wenmou.top";
 const RELEASE_LIMIT: u64 = 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
-const PROBE_SIZE: u64 = 256 * 1024;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Deserialize)]
@@ -140,16 +137,18 @@ impl Updates for Api {
             return Ok(DownloadOutcome::Cancelled);
         }
         let requests = self.transport.update_requests()?;
-        let mut sources = package_sources(&package.url)?;
-        prioritize_fastest(&requests, &mut sources, package.size);
+        let sources = package_sources(&package.url)?;
         let cache =
             parallel::Cache::open(cache, package).map_err(|e| format!("无法打开更新缓存。{e}"))?;
-        let result =
-            download_from_sources(&sources, output, cancelled, progress, |source, output, progress| {
-                download_source(package, &cache, output, cancelled, progress, |range, timeout| {
-                    source.request(&requests, range, timeout)
-                })
-            });
+        let result = download_package(
+            &sources,
+            package,
+            &cache,
+            output,
+            cancelled,
+            progress,
+            move |source, range, timeout| source.request(&requests, range, timeout),
+        );
         if matches!(result, Ok(DownloadOutcome::Verified)) {
             let _ = cache.clear();
         }
@@ -157,34 +156,55 @@ impl Updates for Api {
     }
 }
 
-fn download_source(
+fn download_package(
+    sources: &[Source],
     package: &Package,
     cache: &parallel::Cache,
     output: &mut File,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(DownloadProgress),
-    open: impl Fn(Option<&str>, Duration) -> Result<Response, String> + Sync,
-) -> Result<DownloadOutcome, DownloadError> {
-    match parallel::download(package, cache, output, cancelled, progress, |range, timeout| {
-        open(Some(range), timeout)
-    })? {
-        parallel::Transfer::Finished(outcome) => return Ok(outcome),
-        parallel::Transfer::Single => {}
-    }
-    if cancelled() {
-        return Ok(DownloadOutcome::Cancelled);
-    }
-    let response = open(None, DOWNLOAD_TIMEOUT).map_err(DownloadError::Source)?;
-    if response.status() != StatusCode::OK {
-        return Err(DownloadError::Source(
-            HttpError::StatusCode(response.status().as_u16()).to_string(),
-        ));
-    }
-    if response.content_length().is_some_and(|size| size != package.size) {
-        return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
-    }
-    progress(DownloadProgress::Starting { received: 0 });
-    copy_verified(response, package, output, cancelled, progress)
+    open: impl Fn(&Source, Option<&str>, Duration) -> Result<Response, String> + Send + Sync + 'static,
+) -> Result<DownloadOutcome, String> {
+    reset_output(output).map_err(|e| format!("无法重置安装包。{e}"))?;
+    let open = Arc::new(open);
+    let ranges = open.clone();
+    let fallback = match parallel::download(
+        sources,
+        package,
+        cache,
+        output,
+        cancelled,
+        progress,
+        move |source, range, timeout| ranges(source, Some(range), timeout),
+    ) {
+        Ok(parallel::Transfer::Finished(outcome)) => return Ok(outcome),
+        Ok(parallel::Transfer::Single(indices)) => indices,
+        Err(DownloadError::File(error)) => return Err(format!("无法读写安装包。{error}")),
+        Err(DownloadError::Source(error)) => return Err(error),
+        Err(DownloadError::Corrupt(_)) => (0..sources.len()).collect(),
+    };
+    download_from_sources(
+        fallback.iter().map(|&i| &sources[i]),
+        output,
+        cancelled,
+        progress,
+        |source, output, progress| {
+            if cancelled() {
+                return Ok(DownloadOutcome::Cancelled);
+            }
+            let response = open(source, None, DOWNLOAD_TIMEOUT).map_err(DownloadError::Source)?;
+            if response.status() != StatusCode::OK {
+                return Err(DownloadError::Source(
+                    HttpError::StatusCode(response.status().as_u16()).to_string(),
+                ));
+            }
+            if response.content_length().is_some_and(|size| size != package.size) {
+                return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
+            }
+            progress(DownloadProgress::Starting { received: 0 });
+            copy_verified(response, package, output, cancelled, progress)
+        },
+    )
 }
 
 #[derive(Clone)]
@@ -265,40 +285,6 @@ fn package_sources(url: &Url) -> Result<[Source; 3], String> {
         Source::Cloudflare(mirror(MIRROR_ORIGIN)?),
         Source::Orange(mirror(ORANGE_ORIGIN)?),
     ])
-}
-
-fn prioritize_fastest(requests: &UpdateRequests, sources: &mut [Source], size: u64) {
-    let (tx, rx) = mpsc::channel();
-    for (index, source) in sources.iter().enumerate() {
-        let source = source.clone();
-        let requests = requests.clone();
-        let tx = tx.clone();
-        let _ = thread::Builder::new().spawn(move || {
-            let end = size.min(PROBE_SIZE) - 1;
-            let range = format!("bytes=0-{end}");
-            if let Ok(response) = source.request(&requests, Some(&range), PROBE_TIMEOUT)
-                && complete_sample(response, size, end)
-            {
-                let _ = tx.send(index);
-            }
-        });
-    }
-    drop(tx);
-    if let Ok(index) = rx.recv_timeout(PROBE_TIMEOUT) {
-        sources.swap(0, index);
-    }
-}
-
-fn complete_sample(response: Response, size: u64, end: u64) -> bool {
-    let sample_size = end + 1;
-    let limit = match response.status() {
-        StatusCode::PARTIAL_CONTENT if parallel::matches_range(&response, 0..sample_size, size) => {
-            sample_size + 1
-        }
-        StatusCode::OK if response.content_length() == Some(size) => sample_size,
-        _ => return false,
-    };
-    matches!(io::copy(&mut response.take(limit), &mut io::sink()), Ok(size) if size == sample_size)
 }
 
 fn reset_output(output: &mut File) -> io::Result<()> {
@@ -451,25 +437,6 @@ mod tests {
             cloudflare.as_str(),
             "https://download.giligili.wenmou.top/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
         );
-    }
-
-    #[test]
-    fn probes_require_a_complete_sample_of_the_expected_asset_size() {
-        for (status, range, body, valid) in [
-            (206, "bytes 0-2/5", "hel", true),
-            (206, "bytes 0-2/6", "hel", false),
-            (206, "bytes 0-2/5", "he", false),
-            (206, "bytes 0-2/5", "hell", false),
-            (200, "", "hello", true),
-            (200, "", "hell", false),
-        ] {
-            let response = http::Response::builder()
-                .status(status)
-                .header(header::CONTENT_RANGE, range)
-                .body(body)
-                .unwrap();
-            assert_eq!(complete_sample(response.into(), 5, 2), valid);
-        }
     }
 
     fn staged_download<R: Read>(
