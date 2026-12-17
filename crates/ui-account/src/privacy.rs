@@ -25,11 +25,8 @@ impl PrivacyForm {
         if self.saved.is_empty() {
             return "暂无可编辑项".into();
         }
-        let public = self.saved.iter().filter(|setting| setting.enabled).count();
-        match public {
-            0 => "全部仅自己可见".into(),
-            count => format!("已公开 {count} 项"),
-        }
+        let enabled = self.saved.iter().filter(|setting| setting.enabled).count();
+        format!("已开启 {enabled} / {} 项", self.saved.len())
     }
 
     pub fn changes(&self) -> Vec<PrivacySetting> {
@@ -99,10 +96,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_privacy_response_is_distinct_from_all_private() {
+    fn summary_distinguishes_no_settings_from_disabled_settings() {
         assert_eq!(PrivacyForm::new(vec![]).summary(), "暂无可编辑项");
         let form = PrivacyForm::new(vec![PrivacySetting { key: PrivacyKey::Fans, enabled: false }]);
-        assert_eq!(form.summary(), "全部仅自己可见");
+        assert_eq!(form.summary(), "已开启 0 / 1 项");
     }
 
     #[test]
@@ -114,9 +111,9 @@ mod tests {
         form.set(PrivacyKey::Fans, true);
         form.set(PrivacyKey::Games, true);
         assert!(form.changes() == [PrivacySetting { key: PrivacyKey::Fans, enabled: true }]);
-        assert_eq!(form.summary(), "已公开 1 项");
+        assert_eq!(form.summary(), "已开启 1 / 2 项");
         form.commit();
-        assert_eq!(form.summary(), "已公开 2 项");
+        assert_eq!(form.summary(), "已开启 2 / 2 项");
         assert!(form.changes().is_empty());
     }
 }
