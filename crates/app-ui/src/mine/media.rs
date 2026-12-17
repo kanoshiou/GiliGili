@@ -1,14 +1,15 @@
 use std::{cell::RefCell, rc::Rc};
+use app_core::accounts::{Identity, Purpose};
 use gpui_kit::{
-    AnyElement, Context, Entity, FontWeight, Subscription, Window,
+    AnyElement, Context, Div, Entity, FontWeight, Subscription, Window,
     assets::IconName,
     component::{
-        Sizable,
+        Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    px,
+    px, rgb,
 };
 use ui_library::library_view::{LibraryList, LibraryView};
 use super::AccountPage;
@@ -138,40 +139,48 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let profile = self.mine_profile();
-        let inset = ui::page::PAGE_INSET * self.settings.scale();
-        let body_width = (width - 2. * inset).max(1.);
+        let scale = self.settings.scale();
+        let inset = ui::page::PAGE_INSET * scale;
+        let account = media.account.borrow();
+        let guest = matches!(account.as_ref().map(|account| &account.view), Some(Ok(None)));
+        let mut body_width = (width - 2. * inset).max(1.);
+        if guest {
+            body_width = body_width.min(1120. * scale);
+        }
         if let Some(profile) = &profile {
             profile.update(cx, |view, cx| view.set_layout(width, palette, &self.settings, cx));
             if let Some(Subpage::Space(SpaceSubpage::Content { kind, .. })) = self.history.subpage() {
                 return self.media_detail(kind.label(), profile.clone(), palette, cx);
             }
         }
-        for list in [&media.history, &media.later] {
-            list.update(cx, |view, cx| view.set_layout(body_width, palette, cx));
-        }
+        let saved = self.account_view.read(cx).snapshot();
+        let show_history = !guest
+            || !saved.is_ok_and(|accounts| accounts.selected(Purpose::History) == Identity::Guest);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .w_full()
+            .gap_4()
+            .when(guest, |body| body.max_w(px(body_width)).mx_auto().gap_6());
         let (header, activity) = if let Some(profile) = profile {
             profile.update(cx, |view, cx| view.media_sections(window, cx))
+        } else if guest {
+            let first_login = saved.is_ok_and(|accounts| accounts.accounts.is_empty());
+            (media_login(palette, first_login, body_width / scale < 480.), None)
+        } else if account.is_some() {
+            (ui::notice(palette, "无法读取主账号", None), None)
         } else {
-            let failed = media
-                .account
-                .borrow()
-                .as_ref()
-                .is_some_and(|account| account.view.is_err());
-            let header = if failed {
-                ui::notice(palette, "无法读取主账号", None)
-            } else {
-                div().child(Button::new("login-media").small().label("登录主账号").on_click(
-                    |_, window, cx| {
-                        crate::account_view::open_guest_login(
-                            app_core::accounts::Purpose::Main,
-                            window,
-                            cx,
-                        )
-                    },
-                ))
-            };
-            (header, None)
+            (ui::notice(palette, "正在读取主账号…", None), None)
         };
+        body = body.child(header);
+        for list in [show_history.then_some(&media.history), (!guest).then_some(&media.later)]
+            .into_iter()
+            .flatten()
+        {
+            list.update(cx, |view, cx| view.set_layout(body_width, palette, cx));
+            body = body.child(list.clone());
+        }
         ui::scroll_area(
             &page.scroll,
             div()
@@ -179,19 +188,63 @@ impl MainView {
                 .restrict_scroll_to_axis()
                 .px(px(inset))
                 .py_4()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_4()
-                        .min_w_0()
-                        .child(header)
-                        .child(media.history.clone())
-                        .child(media.later.clone())
-                        .children(activity)
-                        .child(self.offline_preview(&media.offline, body_width, palette, cx)),
-                ),
+                .child(body.children(activity).child(self.offline_preview(
+                    &media.offline,
+                    body_width,
+                    palette,
+                    cx,
+                ))),
         )
         .into_any_element()
     }
+}
+
+fn media_login(palette: Palette, first_login: bool, compact: bool) -> Div {
+    let description = if first_login {
+        "同步观看进度、稍后再看和收藏。"
+    } else {
+        "查看主账号的稍后再看和收藏。"
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap_4()
+        .p_5()
+        .rounded_lg()
+        .border_1()
+        .border_color(palette.panel_border())
+        .bg(palette.surface_fill())
+        .when(compact, |card| card.flex_col().text_center())
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size_12()
+                .rounded_full()
+                .bg(palette.field_fill())
+                .child(
+                    Icon::new(IconName::CircleUser)
+                        .size(px(26.))
+                        .text_color(rgb(palette.muted)),
+                ),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .when(!compact, |text| text.flex_1())
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("登录哔哩哔哩"))
+                .child(ui::caption(palette).text_sm().child(description)),
+        )
+        .child(
+            ui::button("login-media", "登录主账号", true)
+                .px_4()
+                .on_click(|_, window, cx| {
+                    crate::account_view::open_guest_login(Purpose::Main, window, cx)
+                }),
+        )
 }

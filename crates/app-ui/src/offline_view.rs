@@ -328,11 +328,19 @@ impl MainView {
             .gap_1()
             .child(rail.heading("离线缓存", div(), more));
         if items.is_empty() {
-            return section.child(ui::caption(palette).text_sm().py_2().child(match entries {
-                Ok(_) => "暂无已缓存媒体",
-                Err(_) if queue.opening() => "正在读取离线缓存…",
-                Err(_) => "无法读取离线缓存，请在下载管理中查看详情。",
-            }));
+            let (title, hint) = match entries {
+                Ok(_) => ("暂无已缓存媒体", Some("在详情页选择「下载视频」，即可在这里离线观看。")),
+                Err(_) if queue.opening() => ("正在读取离线缓存…", None),
+                Err(_) => ("无法读取离线缓存", Some("请在下载管理中查看详情。")),
+            };
+            return section.child(
+                page::empty_state(IconName::HardDrive, title, hint, palette)
+                    .mt_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(palette.panel_border())
+                    .bg(palette.surface_fill().opacity(0.5)),
+            );
         }
         let app = crate::application(cx);
         let scale = self.settings.scale();
