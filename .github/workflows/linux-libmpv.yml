@@ -1,0 +1,66 @@
+name: Linux playback library
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      continue-on-error:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    continue-on-error: ${{ inputs.continue-on-error }}
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    env:
+      BUILD_SYSTEM: ubuntu:22.04
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Prepare Linux build environment
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git hwdata bison ninja-build pkg-config python3-jinja2 python3-pip zstd \
+            libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libxpresent-dev libxrandr-dev libxss-dev \
+            libasound2-dev libfribidi-dev libharfbuzz-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
+            libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
+
+      - name: Install rustup
+        shell: bash
+        run: |
+          target="$(uname -m)-unknown-linux-gnu"
+          base="https://static.rust-lang.org/rustup/dist/$target"
+          curl -fsSLO "$base/rustup-init"
+          curl -fsSLO "$base/rustup-init.sha256"
+          sha256sum --check rustup-init.sha256
+          chmod +x rustup-init
+          ./rustup-init -y --default-toolchain none --no-modify-path
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "RUST_TARGET=$target" >> "$GITHUB_ENV"
+        working-directory: /tmp
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - run: rustup toolchain install --profile minimal --no-self-update
+
+      - uses: ./.github/actions/build-libmpv
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-libmpv
+          path: ${{ env.MPV_DIR }}/libmpv.so.2
+          if-no-files-found: error
+          retention-days: 1

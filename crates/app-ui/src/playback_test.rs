@@ -30,6 +30,10 @@ async fn measure(
         Input::Controls(path) => {
             let detail = open_file(&main, path, cx)?;
             check_controls(&detail, cx).await?;
+            #[cfg(target_os = "macos")]
+            if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
+                check_picture(PathBuf::from(root), cx).await?;
+            }
             return Ok(());
         }
         Input::File(path) => {
@@ -82,6 +86,42 @@ pub fn run(
         })
         .detach();
     });
+}
+
+#[cfg(target_os = "macos")]
+async fn check_picture(root: PathBuf, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
+    for (name, channel, other) in [("red", 0, 2), ("blue", 2, 0)] {
+        let start = Instant::now();
+        loop {
+            draw_frame(cx).await?;
+            let image = cx.update(|window, _| window.render_to_image())??;
+            let (w, h) = image.dimensions();
+            if w < 64 || h < 64 {
+                return Err(io::Error::other("播放窗口过小，无法验证画面").into());
+            }
+            let mut matches = 0;
+            for y in h / 2 - 32..h / 2 + 32 {
+                for x in w / 2 - 32..w / 2 + 32 {
+                    let pixel = image.get_pixel(x, y);
+                    if pixel[channel].saturating_sub(pixel[other]) > 150 {
+                        matches += 1;
+                    }
+                }
+            }
+            let found = matches > 3000;
+            if found || start.elapsed() > Duration::from_secs(8) {
+                let path = root.join(format!("{name}.png"));
+                cx.background_executor().spawn(async move { image.save(path) }).await?;
+                if !found {
+                    return Err(io::Error::other(format!("未渲染预期画面 {name}")).into());
+                }
+                println!("已验证 {name} 画面");
+                break;
+            }
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+        }
+    }
+    Ok(())
 }
 
 async fn check_controls(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::Result<Duration> {
@@ -148,6 +188,18 @@ async fn check_controls(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_ki
                     && frames > before
                     && position >= at + Duration::from_millis(200) =>
             {
+                detail.update_in(cx, |view, _, _| {
+                    if let Some(video) = view
+                        .sample_status()
+                        .and_then(|s| s.info.as_ref())
+                        .and_then(|i| i.video.as_ref())
+                    {
+                        println!(
+                            "视频解码器 {:?}，硬件解码 {:?}",
+                            video.decoder, video.hardware_decoder
+                        );
+                    }
+                })?;
                 println!("恢复 {elapsed:?}，位置 {position:?}，收到 {frames} 帧");
                 return Ok(position);
             }

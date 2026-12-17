@@ -72,7 +72,12 @@ impl DetailView {
         let started = Instant::now();
         let mut revision = None;
         let target = match step {
-            Step::Open => 0.,
+            Step::Open => {
+                if let Playback::Active { player, .. } = &self.playback {
+                    player.output_gate().set_video_visible(true);
+                }
+                0.
+            }
             Step::Forward | Step::Backward => {
                 let delta = if matches!(step, Step::Forward) { 5. } else { -5. };
                 let jump = self

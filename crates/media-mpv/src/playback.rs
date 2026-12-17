@@ -428,6 +428,12 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         init.set_property("config", "no")?;
         #[cfg(test)]
         init.set_option("ao", "null")?;
+        #[cfg(all(target_os = "macos", feature = "playback-test", not(test)))]
+        if let Some(root) = std::env::var_os("GILIGILI_PLAYBACK_OUTPUT") {
+            let path = std::path::PathBuf::from(root).join("audio.wav");
+            init.set_option("ao", "pcm")?;
+            init.set_option("ao-pcm-file", path.to_string_lossy().as_ref())?;
+        }
         if audio_only {
             init.set_option("vid", "no")?;
         } else {

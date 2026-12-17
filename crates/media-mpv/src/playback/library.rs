@@ -64,9 +64,9 @@ fn load_macos_library() -> io::Result<()> {
             .filter(|path| path.is_file());
         let built = option_env!("GILIGILI_BUILT_LIBMPV").map(PathBuf::from);
         let built = built.filter(|path| Some(path) != configured.as_ref());
-        for path in configured.into_iter().chain(built).chain(local) {
+        for path in configured.iter().chain(built.iter()).chain(local.iter()) {
             let result = unsafe {
-                libmpv2_sys::load_checked(&path, |library| {
+                libmpv2_sys::load_checked(path, |library| {
                     library
                         .get::<*const ()>(VIDEO_TOOLBOX.to_bytes_with_nul())
                         .map(drop)
@@ -75,6 +75,11 @@ fn load_macos_library() -> io::Result<()> {
             };
             match result {
                 Ok(()) => return Ok(()),
+                #[cfg(feature = "playback-test")]
+                Err(error) if configured.is_some() => {
+                    eprintln!("播放测试无法加载指定的定制版 libmpv（{error}）");
+                    return Err(error);
+                }
                 Err(error) => eprintln!("开发版 libmpv 加载失败（{error}），尝试备用库"),
             }
         }

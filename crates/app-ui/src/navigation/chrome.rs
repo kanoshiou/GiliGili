@@ -3,10 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app_core::{
-    accounts::Purpose,
-    space::account::ProfileSummary,
-};
+use app_core::{accounts::Purpose, space::account::ProfileSummary};
 use gpui_kit::{
     Anchor, App, Axis, Context, CursorStyle, Div, ElementId, Empty, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,

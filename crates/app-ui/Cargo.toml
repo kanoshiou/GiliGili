@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 memory-soak = ["ui-detail/memory-soak", "ui-dynamics/memory-soak", "ui-kit/memory-soak"]
-playback-test = ["ui-detail/playback-test", "ui-search/playback-test"]
+playback-test = ["gpui_platform_macos/test-support", "ui-detail/playback-test", "ui-search/playback-test"]
 
 [dependencies]
 app-core.workspace = true

@@ -3,17 +3,33 @@ set -euo pipefail
 results=$PWD/playback-results
 mkdir -p "$results"
 tmp=$(mktemp -d)
-unset WAYLAND_DISPLAY
+ffmpeg -nostdin -loglevel error -f lavfi -i 'color=red:s=480x270:r=15,drawbox=color=blue:t=fill:enable=gte(mod(t\,6)\,3)' \
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 -c:v libx264 -preset ultrafast -c:a aac "$tmp/test.mp4"
+
+check_audio() {
+    ffmpeg -nostdin -i "$results/audio.wav" -af volumedetect -f null - 2>"$results/volume.log"
+    awk '/mean_volume:/ { print; if ($(NF-1) > -60) audible=1 } END { exit !audible }' "$results/volume.log"
+}
+
+if [[ $1 == --macos ]]; then
+    export GILIGILI_PLAYBACK_OUTPUT="$results"
+    cargo test --locked -p giligili --features playback-test --test playback -- --controls "$tmp/test.mp4" \
+        2>&1 | tee "$results/controls.log"
+    check_audio
+    exit 0
+fi
+
 if [[ $1 == --flatpak ]]; then
+    unset WAYLAND_DISPLAY
     set -- flatpak run --user --filesystem="$tmp/test.mp4:ro" "$2"
 else
     export HOME="$tmp"
     unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME
 fi
 
-ffmpeg -nostdin -loglevel error -f lavfi -i 'color=red:s=480x270:r=15,drawbox=color=blue:t=fill:enable=gte(mod(t\,6)\,3)' \
-    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 -c:v libx264 -preset ultrafast -c:a aac "$tmp/test.mp4"
-
+if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    set -- env -u DISPLAY "$@"
+fi
 "$@" --open-file "$tmp/test.mp4" >"$results/client.log" 2>&1 &
 client=$!
 trap 'kill "$client" 2>/dev/null || true' EXIT
@@ -35,7 +51,9 @@ wait_for_color() {
 }
 
 wait_for_color r b
+if [[ -n ${MPV_DIR:-} && $1 != flatpak ]]; then
+    grep -F "$MPV_DIR/libmpv.so.2" "/proc/$client/maps" >"$results/libmpv.log"
+fi
 ffmpeg -nostdin -loglevel error -y -f pulse -i "$PULSE_SINK.monitor" -t 1 "$results/audio.wav"
-ffmpeg -nostdin -i "$results/audio.wav" -af volumedetect -f null - 2>"$results/volume.log"
-awk '/mean_volume:/ { print; if ($(NF-1) > -60) audible=1 } END { exit !audible }' "$results/volume.log"
+check_audio
 wait_for_color b r

@@ -143,47 +143,7 @@ jobs:
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - &configure-mpv
-        name: Configure playback libraries
-        id: playback-deps
-        shell: bash
-        run: |
-          case "$RUNNER_OS" in
-            Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
-            macOS) packages=(libass gnutls libcurl) ;;
-            Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
-          esac
-          versions=$(pkg-config --modversion lcms2 zimg "${packages[@]}" | tr -d '\r' | paste -sd- -)
-          echo "versions=$versions" >> "$GITHUB_OUTPUT"
-          mpv="$RUNNER_TEMP/mpv"
-          echo "root=$mpv" >> "$GITHUB_OUTPUT"
-          echo "MPV_DIR=$mpv/build" >> "$GITHUB_ENV"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            echo "GILIGILI_PATCHED_LIBMPV=$mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
-          fi
-
-      - &sources-mpv
-        name: Cache libmpv sources
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ runner.temp }}/mpv-sources
-          key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-libmpv', 'tools/xtask/src/bundle/linux.rs') }}
-          restore-keys: mpv-sources-${{ env.RUST_TARGET }}-
-
-      - &cache-mpv
-        name: Cache playback libraries
-        id: playback-cache
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
-        with:
-          path: ${{ env.MPV_DIR }}
-          key: libmpv-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ steps.playback-deps.outputs.versions }}-${{ hashFiles('scripts/build-libmpv', 'scripts/macos/libmpv-videotoolbox.patch', 'tools/xtask/src/mpv.rs') }}
-
-      - &build-mpv
-        name: Build playback libraries
-        if: steps.playback-cache.outputs.cache-hit != 'true'
-        env:
-          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/mpv-sources
-        run: cargo run --locked -p xtask -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
+      - uses: ./.github/actions/build-libmpv
 
       - &build-release
         name: Build release
@@ -295,7 +255,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
           pactl set-default-sink "$PULSE_SINK"
-          dbus-run-session -- xvfb-run -a bash scripts/linux/check-playback --flatpak io.github.wenmou.giligili
+          dbus-run-session -- xvfb-run -a bash scripts/check-playback --flatpak io.github.wenmou.giligili
 
       - *upload-installer
 
@@ -357,10 +317,7 @@ jobs:
 
       - *install-rust
       - *cache-rust
-      - *configure-mpv
-      - *sources-mpv
-      - *cache-mpv
-      - *build-mpv
+      - uses: ./.github/actions/build-libmpv
       - *configure-rife
       - *sources-rife
       - *cache-rife
@@ -511,7 +468,14 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  libmpv_arm64:
+    uses: ./.github/workflows/linux-libmpv.yml
+    with:
+      runner: ubuntu-24.04-arm
+      continue-on-error: true
+
   verify_linux_arm64:
+    needs: libmpv_arm64
     name: Linux ARM64 / ${{ matrix.suite }}
     runs-on: ubuntu-24.04-arm
     continue-on-error: true
@@ -543,7 +507,7 @@ jobs:
 
       - name: Install system dependencies
         run: |
-          packages=(libgbm-dev libmpv2 libssl-dev pkg-config)
+          packages=(libgbm-dev libssl-dev pkg-config)
           if [[ '${{ matrix.suite }}' == desktop ]]; then
             packages+=(
               libfontconfig-dev libglib2.0-dev libwayland-dev libx11-xcb-dev
@@ -554,6 +518,8 @@ jobs:
           fi
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - uses: ./.github/actions/use-linux-libmpv
 
       - name: Test application and playback libraries
         if: matrix.suite == 'core'
@@ -566,18 +532,7 @@ jobs:
       - name: Check playback controls, video and audio
         if: matrix.suite == 'desktop'
         timeout-minutes: 4
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
-          PIPEWIRE_REMOTE: giligili-no-pipewire
-          PULSE_SINK: giligili_ci
-        run: |
-          XDG_RUNTIME_DIR=$(mktemp -d)
-          export XDG_RUNTIME_DIR
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
-          pactl set-default-sink "$PULSE_SINK"
-          xvfb-run -a cargo test --locked -p giligili --features playback-test --test playback -- --controls
-          xvfb-run -a bash scripts/linux/check-playback target/debug/giligili
+        run: xvfb-run -a bash scripts/linux/test-playback
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: "!cancelled() && matrix.suite == 'desktop'"

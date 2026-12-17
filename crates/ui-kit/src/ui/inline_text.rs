@@ -682,7 +682,7 @@ mod tests {
             cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
             cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
             cx.run_until_parked();
-            let copied = cx.update(|window, cx| TextSelection::selected_text(window, cx));
+            let copied = cx.update(TextSelection::selected_text);
             assert_eq!(copied, "一二三四五六七");
         }
     }

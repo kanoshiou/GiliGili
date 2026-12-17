@@ -2719,7 +2719,11 @@ fn run_with<B: Backend + 'static>(
         #[cfg(any(target_os = "linux", windows))]
         cx.global::<InterfaceFonts>().prewarm(&settings, cx);
         if background {
-            settings.media.volume.level = 0;
+            if !cfg!(all(target_os = "macos", feature = "playback-test"))
+                || std::env::var_os("GILIGILI_PLAYBACK_OUTPUT").is_none()
+            {
+                settings.media.volume.level = 0;
+            }
             settings.media.system_media.enabled = false;
         }
         cx.set_global(history);
