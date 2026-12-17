@@ -277,7 +277,7 @@ impl SettingsView {
                 view.cloud_privacy.update(cx, |_, cx| cx.notify());
                 cx.notify();
             }),
-            cx.observe_global_in::<ui_core::danmaku::RuleSync>(window, Self::cloud_rules_changed),
+            cx.observe_global_in::<ui_core::danmaku::RuleSync>(window, Self::sync_rule_lists),
             cx.observe_global::<AppUpdate>(|_, cx| cx.notify()),
             cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
@@ -308,7 +308,7 @@ impl SettingsView {
             data_settings: DataSettings::new(&settings.webdav.prefs, window, cx),
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
             subtitle_fullscreen_preview: false,
-            danmaku_rule_editor: RuleEditor::new(window, cx),
+            danmaku_rule_editor: RuleEditor::default(),
             cdn_settings: CdnSettings::new(window, cx),
             maintenance: MaintenanceSettings::new(&settings, window, cx),
             error_log: Default::default(),
@@ -357,10 +357,6 @@ impl SettingsView {
         }
         let previous = visit.detail.replace(detail);
         if previous != detail {
-            if previous == Some(crate::SettingsDetail::DanmakuRules) {
-                self.close_cloud_rules();
-                self.cancel_danmaku_rule(cx);
-            }
             visit.detail_scroll.set_offset(Default::default());
         }
         self.cloud_privacy.update(cx, |view, cx| {
@@ -375,6 +371,7 @@ impl SettingsView {
             cx.notify()
         });
         self.active = Some(visit);
+        self.sync_rule_lists(window, cx);
         if section == Section::Playback || self.interpolation.info.is_none() {
             self.manage_interpolation(media_core::playback::interpolation::ComponentAction::Inspect, cx);
         }
@@ -467,6 +464,7 @@ impl SettingsView {
         self.danmaku_rule_editor.discard_stale(&settings.danmaku.rules);
         let height_changed = self.settings.window.toolbar_height != settings.window.toolbar_height;
         self.settings = settings.clone();
+        self.sync_rule_lists(window, cx);
         if height_changed {
             self.sync_toolbar_height(window, cx);
         }
@@ -483,7 +481,8 @@ impl SettingsView {
             self.settings = cx.global::<CurrentSettings>().0.clone();
             self.sync_toolbar_height(window, cx);
             self.settings_error = None;
-            self.danmaku_rule_editor = RuleEditor::new(window, cx);
+            self.danmaku_rule_editor = RuleEditor::default();
+            self.sync_rule_lists(window, cx);
             let settings = &self.settings;
             self.data_settings.sync(&settings.webdav.prefs, window, cx);
             self.maintenance = MaintenanceSettings::new(settings, window, cx);

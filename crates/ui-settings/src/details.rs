@@ -233,22 +233,9 @@ impl SettingsView {
                     .map(|row| crate::watching::render_row(row, cx)),
                 cx,
             ),
-            SettingsDetail::DanmakuRules => div()
-                .flex()
-                .flex_col()
-                .gap(SECTION_GAP)
-                .child(section(
-                    "B 站屏蔽规则",
-                    None,
-                    [self.cloud_rule_controls(width, palette, cx)],
-                    cx,
-                ))
-                .child(section(
-                    "本地屏蔽规则",
-                    None,
-                    [self.danmaku_rule_controls(width, palette, cx)],
-                    cx,
-                )),
+            SettingsDetail::DanmakuRules => {
+                section("弹幕屏蔽规则", None, [self.rule_controls(width, palette, cx)], cx)
+            }
             SettingsDetail::Sponsor => self.sponsor_details(palette, cx),
             SettingsDetail::Shortcuts(group) => self.shortcut_group(group, palette, cx),
             SettingsDetail::Interaction => self.interaction_settings(palette, cx),

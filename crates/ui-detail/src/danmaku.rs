@@ -257,10 +257,11 @@ impl DanmakuState {
     }
 
     pub(super) fn new(prefs: Prefs, cx: &mut Context<DetailView>) -> Self {
+        let cloud = cx.try_global::<RuleSync>().and_then(|sync| sync.rules.clone());
         Self {
             filter: Filter {
-                local: Matcher::local(&prefs.rules),
-                cloud: cx.try_global::<RuleSync>().and_then(|sync| sync.rules.clone()),
+                local: Matcher::local(&prefs.rules, cloud.as_deref()),
+                cloud,
             },
             prefs,
             quick: None,
@@ -360,7 +361,7 @@ impl DanmakuState {
             || self.prefs.cloud_level != prefs.cloud_level
             || self.prefs.blocked != prefs.blocked;
         if rules_changed {
-            self.filter.local = Matcher::local(&prefs.rules);
+            self.filter.local = Matcher::local(&prefs.rules, self.filter.cloud.as_deref());
         }
         self.prefs = prefs;
         self.prefs_error = error;
@@ -473,6 +474,7 @@ impl DetailView {
             (Some(old), Some(new)) if old.data.rules == new.data.rules => return,
             _ => {}
         }
+        self.danmaku.filter.local = Matcher::local(&self.danmaku.prefs.rules, rules.as_deref());
         self.danmaku.filter.cloud = rules.clone();
         self.danmaku.rebuild_cues();
         self.danmaku.clear_overlay(cx);
