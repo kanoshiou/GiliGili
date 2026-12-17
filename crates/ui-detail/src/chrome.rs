@@ -574,6 +574,9 @@ impl DetailView {
     }
 
     fn control_panel_closed(&mut self, panel: Option<ControlPanel>) {
+        if panel == Some(ControlPanel::DanmakuStyle) {
+            self.discard_color_editor();
+        }
         if panel == Some(ControlPanel::Segments) {
             self.close_segment_panel();
         }
@@ -768,6 +771,13 @@ impl DetailView {
             .label(shortcut, cx.platform_info().os)
     }
 
+    fn danmaku_popover(popover: Popover, width: Pixels) -> Popover {
+        popover
+            .w(DANMAKU_POPOVER_WIDTH.min(width))
+            .p(DANMAKU_POPOVER_PADDING)
+            .rounded(px(8.))
+    }
+
     pub(super) fn control_popover(
         &self,
         id: &'static str,
@@ -781,6 +791,9 @@ impl DetailView {
         let track_focus = keyboard || panel == ControlPanel::DanmakuStyle;
         let popover = self
             .control_popup(id, panel, trigger, cx)
+            .when(panel == ControlPanel::DanmakuStyle, |popover| {
+                Self::danmaku_popover(popover, px(width))
+            })
             .when(
                 panel == ControlPanel::Tools && self.control_menu.active() == Some(ControlPanel::Info),
                 |popover| popover.offset(INFO_POPOVER_OFFSET),
@@ -789,7 +802,11 @@ impl DetailView {
         let content = content.map(|content| {
             div()
                 .id("control-popover-scroll")
-                .w(px(width))
+                .when_else(
+                    panel == ControlPanel::DanmakuStyle,
+                    |scroll| scroll.w_full(),
+                    |scroll| scroll.w(px(width)),
+                )
                 .max_w_full()
                 .when(!keyboard, |content| {
                     content.max_h(px(self.content_height * 0.55)).overflow_y_scroll()
@@ -849,12 +866,9 @@ impl DetailView {
             .when_some(content, |popover, (boundary, content)| {
                 let max_height =
                     boundary.size.height - 2. * DANMAKU_POPOVER_PADDING - DANMAKU_POPOVER_GAP;
-                popover
+                Self::danmaku_popover(popover, boundary.size.width)
                     .boundary(boundary)
                     .offset(px(0.))
-                    .w(DANMAKU_POPOVER_WIDTH.min(boundary.size.width))
-                    .p(DANMAKU_POPOVER_PADDING)
-                    .rounded(px(8.))
                     .child(
                         div()
                             .id("danmaku-settings-scroll")

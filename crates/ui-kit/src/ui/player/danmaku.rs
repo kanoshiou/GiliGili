@@ -1311,7 +1311,7 @@ fn cue_size(cue: &Cue, style: Style) -> f32 {
     (style.font_size * (size as f32 / 25.)).clamp(1., 256.)
 }
 
-fn vip_color(fraction: f32) -> Hsla {
+pub fn vip_color(fraction: f32) -> Hsla {
     let [pink, violet, blue] = color::VIP.map(rgb);
     let (start, end, fraction) = if fraction < 0.5 {
         (pink, violet, fraction * 2.)
