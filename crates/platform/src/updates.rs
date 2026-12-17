@@ -20,10 +20,16 @@ impl UpdateTarget {
     }
 
     pub fn package_kind(&self) -> PackageKind {
-        #[cfg(target_os = "macos")]
-        return PackageKind::Dmg;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        return PackageKind::DmgArm64;
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        return PackageKind::DmgX64;
         #[cfg(target_os = "linux")]
-        return PackageKind::AppImage;
+        return if cfg!(target_arch = "aarch64") {
+            PackageKind::AppImageArm64
+        } else {
+            PackageKind::AppImageX64
+        };
         #[cfg(windows)]
         return PackageKind::WindowsInstaller;
     }

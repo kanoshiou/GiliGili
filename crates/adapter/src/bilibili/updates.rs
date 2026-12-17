@@ -405,38 +405,47 @@ mod tests {
     #[test]
     fn mirror_url_preserves_the_release_tag_and_asset_name() {
         let tag = "v1.2.3+build.4";
-        let name = PackageKind::Dmg.asset_name();
-        let release = ReleaseResponse {
-            tag_name: tag.into(),
-            assets: vec![Asset {
-                name: name.into(),
-                state: "uploaded".into(),
-                size: 5,
-                digest: Some(format!("sha256:{:x}", Sha256::digest(b"hello"))),
-                browser_download_url: format!(
-                    "https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
-                ),
-            }],
+        let packages = [
+            (PackageKind::DmgArm64, "giligili-macos-arm64.dmg"),
+            (PackageKind::DmgX64, "giligili-macos-x64.dmg"),
+            (PackageKind::AppImageArm64, "giligili-linux-arm64.AppImage"),
+            (PackageKind::AppImageX64, "giligili-linux-x64.AppImage"),
+        ];
+        for (kind, expected) in packages {
+            let release = ReleaseResponse {
+                tag_name: tag.into(),
+                assets: packages
+                    .map(|(_, name)| Asset {
+                        name: name.into(),
+                        state: "uploaded".into(),
+                        size: 5,
+                        digest: Some(format!("sha256:{:x}", Sha256::digest(b"hello"))),
+                        browser_download_url: format!(
+                            "https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
+                        ),
+                    })
+                    .into(),
+            }
+            .into_release(Some(kind))
+            .unwrap();
+            let package = release.package.unwrap();
+            let [
+                Source::GitHub(_),
+                Source::Cloudflare(cloudflare),
+                Source::Orange(orange),
+            ] = package_sources(&package.url).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                orange.as_str(),
+                format!("https://orange.giligili.wenmou.top:8443/releases/v1.2.3+build.4/{expected}")
+            );
+            assert_eq!(
+                cloudflare.as_str(),
+                format!("https://download.giligili.wenmou.top/releases/v1.2.3+build.4/{expected}")
+            );
         }
-        .into_release(Some(PackageKind::Dmg))
-        .unwrap();
-        let package = release.package.unwrap();
-        let [
-            Source::GitHub(_),
-            Source::Cloudflare(cloudflare),
-            Source::Orange(orange),
-        ] = package_sources(&package.url).unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(
-            orange.as_str(),
-            "https://orange.giligili.wenmou.top:8443/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
-        );
-        assert_eq!(
-            cloudflare.as_str(),
-            "https://download.giligili.wenmou.top/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
-        );
     }
 
     fn staged_download<R: Read>(
