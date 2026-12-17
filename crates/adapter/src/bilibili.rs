@@ -28,7 +28,6 @@ pub mod streams;
 pub mod subtitles;
 pub mod timeline;
 mod updates;
-pub use updates::download_component;
 pub mod video;
 mod watch_sync;
 
@@ -111,6 +110,12 @@ impl PublicEndpoint {
             Self::VideoDetail => "/x/web-interface/view",
             Self::Popular => "/x/web-interface/popular",
         }
+    }
+}
+
+impl app_core::Remote for Api {
+    fn set_network(&self, prefs: &NetworkPrefs) {
+        self.transport.set_network(prefs);
     }
 }
 

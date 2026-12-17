@@ -84,6 +84,7 @@ pub trait Remote:
     + Send
     + Sync
 {
+    fn set_network(&self, prefs: &NetworkPrefs);
 }
 
 pub trait Repositories: Send + Sync {
@@ -259,6 +260,10 @@ impl Application {
 
     pub fn casting(&self) -> &dyn cast::Casting {
         self.remote.as_ref()
+    }
+
+    pub fn set_network(&self, prefs: &NetworkPrefs) {
+        self.remote.set_network(prefs);
     }
 
     pub fn updates(&self) -> &dyn updates::Updates {

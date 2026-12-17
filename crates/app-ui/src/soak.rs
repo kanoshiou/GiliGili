@@ -344,7 +344,7 @@ pub fn run(
     report: impl Fn(Sample) + 'static,
 ) {
     let backend = Clips(backend, MediaInput::Files(clips));
-    let backend = move |_: &app_core::NetworkPrefs| backend;
+    let backend = move |_: app_core::Application| backend;
     crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             let mut session = Session {
@@ -371,7 +371,7 @@ pub fn run_perf(
 ) {
     let play = url.is_some();
     let backend = Clips(backend, MediaInput::Http(url.unwrap_or_default()));
-    let backend = move |_: &app_core::NetworkPrefs| backend;
+    let backend = move |_: app_core::Application| backend;
     crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             if let Err(error) = measure(main, play, cx).await {
@@ -455,7 +455,7 @@ pub fn run_danmaku(
     link: VideoLink,
     interval: std::ops::Range<f64>,
 ) {
-    let backend = move |_: &app_core::NetworkPrefs| backend;
+    let backend = move |_: app_core::Application| backend;
     crate::run_with(local, backend, connect, false, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             if drawn(cx).await.is_err() {

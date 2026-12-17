@@ -619,6 +619,7 @@ impl MainView {
         let tray_changed = current.window.tray != next.window.tray;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let system_media_changed = current.media.system_media != next.media.system_media;
+        let network_changed = current.network != next.network;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
         #[cfg(windows)]
@@ -641,6 +642,9 @@ impl MainView {
         }
         if system_media_changed {
             media_session::set_preferences(next.media.system_media, cx);
+        }
+        if network_changed {
+            application(cx).set_network(&next.network);
         }
         if cache_limit_changed {
             crate::application(cx)
@@ -2604,7 +2608,7 @@ impl Render for MainView {
 
 pub fn run<B: Backend + 'static>(
     local: impl LocalData<Settings> + 'static,
-    playback_backend: impl FnOnce(&app_core::NetworkPrefs) -> B + 'static,
+    playback_backend: impl FnOnce(Application) -> B + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
     run_with(local, playback_backend, connect, false, |_, _| {});
@@ -2612,7 +2616,7 @@ pub fn run<B: Backend + 'static>(
 
 fn run_with<B: Backend + 'static>(
     local: impl LocalData<Settings> + 'static,
-    playback_backend: impl FnOnce(&app_core::NetworkPrefs) -> B + 'static,
+    playback_backend: impl FnOnce(Application) -> B + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
     background: bool,
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
@@ -2710,7 +2714,8 @@ fn run_with<B: Backend + 'static>(
             settings.media.system_media.enabled = false;
         }
         cx.set_global(history);
-        Services::install(api, local.clone(), Arc::new(playback_backend(&settings.network)), cx);
+        let backend = playback_backend(api.clone());
+        Services::install(api, local.clone(), Arc::new(backend), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);
         media_session::init(settings.media.system_media, cx);
         let incognito = Incognito::from_settings(&settings);

@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::{fs::File, io::Read};
 
 use semver::Version;
 use url::Url;
@@ -54,6 +54,7 @@ pub enum DownloadOutcome {
 }
 
 pub trait Updates {
+    fn download_component(&self, name: &str) -> Result<Box<dyn Read>, String>;
     fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String>;
     fn download_update(
         &self,
@@ -91,6 +92,10 @@ mod tests {
     }
 
     impl Updates for ReleaseSource {
+        fn download_component(&self, _: &str) -> Result<Box<dyn Read>, String> {
+            unreachable!()
+        }
+
         fn latest_release(&self, _: Option<PackageKind>) -> Result<Option<Release>, String> {
             self.requested.set(true);
             Ok(Some(Release {

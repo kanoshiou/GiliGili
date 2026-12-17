@@ -1,8 +1,8 @@
-use app_core::{network::ProxyMode, NetworkPrefs, backup::Format};
+use app_core::{network::ProxyMode, backup::Format};
 use gpui_kit::{Context, Div, Stateful, div, prelude::*};
 
 use crate::{
-    Card, DataSettings, RESTART, SettingsDetail, SettingsView,
+    Card, DataSettings, SettingsDetail, SettingsView,
     maintenance::{CLEAR_WATCHED, MaintenanceSettings},
     ui::settings::{RowLayout, SECTION_GAP, SettingRow, hint, section},
 };
@@ -93,7 +93,7 @@ impl NetworkPage {
 
     fn summary(self, view: &SettingsView, cx: &Context<SettingsView>) -> String {
         match self {
-            Self::Proxy => connection_summary(&view.settings.network),
+            Self::Proxy => proxy_summary(&view.settings.network.proxy).into(),
             Self::Cache => format!(
                 "已用 {}",
                 crate::maintenance::cache_used(crate::application(cx).catalog().cache_stats())
@@ -109,15 +109,11 @@ fn contains(labels: &[&str], query: &str) -> bool {
     labels.iter().any(|label| label.to_lowercase().contains(query))
 }
 
-fn connection_summary(network: &NetworkPrefs) -> String {
-    let mode = match network.proxy {
+fn proxy_summary(mode: &ProxyMode) -> &'static str {
+    match mode {
         ProxyMode::System => "跟随系统",
         ProxyMode::Manual(_) => "手动代理",
         ProxyMode::Direct => "直连",
-    };
-    match network.retry_count {
-        0 => format!("{mode} · 不重试"),
-        count => format!("{mode} · 重试 {count} 次"),
     }
 }
 
@@ -223,12 +219,7 @@ impl SettingsView {
             body = body.child(hint(message.to_owned(), cx));
         }
         match page {
-            NetworkPage::Proxy => body.child(section(
-                "网络请求",
-                Some(hint(RESTART, cx).into_any_element()),
-                [self.network_controls(cx)],
-                cx,
-            )),
+            NetworkPage::Proxy => body.child(section("网络请求", None, [self.network_controls(cx)], cx)),
             NetworkPage::Cache => {
                 let (usage, actions) = self.request_cache_usage(cx);
                 let (status, controls) = self.request_cache_limit(cx);
@@ -363,12 +354,11 @@ mod tests {
     }
 
     #[test]
-    fn proxy_summary_indicates_saved_behavior_without_showing_the_endpoint() {
-        let mut prefs = NetworkPrefs::default();
-        assert_eq!(connection_summary(&prefs), "跟随系统 · 重试 2 次");
-        prefs.proxy = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
-        prefs.retry_count = 0;
-        assert_eq!(connection_summary(&prefs), "手动代理 · 不重试");
+    fn proxy_summary_shows_only_the_mode() {
+        let manual = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
+        assert_eq!(proxy_summary(&ProxyMode::System), "跟随系统");
+        assert_eq!(proxy_summary(&manual), "手动代理");
+        assert_eq!(proxy_summary(&ProxyMode::Direct), "直连");
     }
 }
 

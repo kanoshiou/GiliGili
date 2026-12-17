@@ -14,10 +14,9 @@ fn main() {
 
     app_ui::run(
         storage::backup::LocalFiles,
-        |prefs| {
-            let prefs = prefs.clone();
+        |app| {
             media_mpv::MpvBackend::default()
-                .with_component_download(move |name| adapter::download_component(&prefs, name))
+                .with_component_download(move |name| app.updates().download_component(name))
         },
         |prefs| {
             let cache = Cache::open_or_memory(prefs.cache_max_bytes);

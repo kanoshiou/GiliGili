@@ -5,10 +5,10 @@ use std::{
 
 use app_core::network::{Priority, ReadContext};
 use async_channel::{Receiver, Sender};
-use reqwest::{Client, ResponseBuilderExt, blocking::Request, redirect::Policy};
+use reqwest::{Client, ResponseBuilderExt, blocking::Request};
 use tokio::task::{AbortHandle, JoinSet};
 
-use super::{Cooldowns, HttpError, REQUEST_TIMEOUT, retry_error, retry_status};
+use super::{Cooldowns, HttpError, REQUEST_TIMEOUT, Retry, retry_error, retry_status};
 
 type Reply = Result<http::Response<Arc<[u8]>>, HttpError>;
 
@@ -34,8 +34,8 @@ pub(super) enum Generation {
 
 pub(super) struct Query {
     pub request: Request,
-    pub redirect: bool,
-    pub retries: u8,
+    pub client: Arc<Client>,
+    pub retry: Retry,
     pub limit: u64,
     pub generation: Generation,
     pub allow_not_found: bool,
@@ -44,8 +44,8 @@ pub(super) struct Query {
 impl Query {
     fn matches(&self, other: &Self) -> bool {
         self.generation == other.generation
-            && self.redirect == other.redirect
-            && self.retries == other.retries
+            && Arc::ptr_eq(&self.client, &other.client)
+            && self.retry == other.retry
             && self.allow_not_found == other.allow_not_found
             && self.request.url() == other.request.url()
             && self.request.timeout() == other.request.timeout()
@@ -88,25 +88,7 @@ impl Job {
 }
 
 impl Reads {
-    pub(super) fn new(
-        http2: bool,
-        cooldowns: Arc<Mutex<Cooldowns>>,
-        retry_delay: Duration,
-    ) -> Result<Self, String> {
-        let build = |redirect| {
-            super::api_builder(redirect, http2)
-                .build()
-                .map_err(|_| "无法初始化网络客户端。".to_owned())
-        };
-        Self::start(build(Policy::none())?, build(Policy::limited(10))?, cooldowns, retry_delay)
-    }
-
-    fn start(
-        direct: Client,
-        redirect: Client,
-        cooldowns: Arc<Mutex<Cooldowns>>,
-        retry_delay: Duration,
-    ) -> Result<Self, String> {
+    pub(super) fn new(cooldowns: Arc<Mutex<Cooldowns>>) -> Result<Self, String> {
         let (send, recv) = async_channel::bounded(128);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -115,7 +97,7 @@ impl Reads {
         std::thread::Builder::new()
             .name("http-reads".into())
             .spawn(move || {
-                runtime.block_on(Queue::new(direct, redirect, cooldowns, retry_delay).run(recv));
+                runtime.block_on(Queue::new(cooldowns).run(recv));
             })
             .map_err(|_| "无法启动请求调度。")?;
         Ok(Self(send))
@@ -135,10 +117,7 @@ impl Reads {
 }
 
 struct Queue {
-    direct: Client,
-    redirect: Client,
     cooldowns: Arc<Mutex<Cooldowns>>,
-    retry_delay: Duration,
     jobs: Vec<Job>,
     running: JoinSet<Attempt>,
     next_retry: Instant,
@@ -153,17 +132,9 @@ const RETRY_SPACING: Duration = Duration::from_millis(100);
 const CANCEL_INTERVAL: Duration = Duration::from_millis(40);
 
 impl Queue {
-    fn new(
-        direct: Client,
-        redirect: Client,
-        cooldowns: Arc<Mutex<Cooldowns>>,
-        retry_delay: Duration,
-    ) -> Self {
+    fn new(cooldowns: Arc<Mutex<Cooldowns>>) -> Self {
         Self {
-            direct,
-            redirect,
             cooldowns,
-            retry_delay,
             jobs: Vec::new(),
             running: JoinSet::new(),
             next_retry: Instant::now(),
@@ -212,7 +183,7 @@ impl Queue {
             }
             Attempt::Done(result) => self.jobs.remove(index).finish(result),
             Attempt::Retry(delay) => {
-                let backoff = self.retry_delay * (1 << (job.attempts - 1).min(3));
+                let backoff = job.query.retry.delay * (1 << (job.attempts - 1).min(3));
                 job.ready = Instant::now() + delay.max(backoff);
             }
         }
@@ -283,13 +254,9 @@ impl Queue {
             if job.attempts > 0 {
                 self.next_retry = Instant::now() + RETRY_SPACING;
             }
-            let client = if job.query.redirect {
-                &self.redirect
-            } else {
-                &self.direct
-            };
             let query = &job.query;
-            let request = client
+            let request = query
+                .client
                 .get(query.request.url().clone())
                 .headers(query.request.headers().clone())
                 .timeout(query.request.timeout().copied().unwrap_or(REQUEST_TIMEOUT));
@@ -297,7 +264,7 @@ impl Queue {
                 request,
                 query.request.url().clone(),
                 query.limit,
-                job.attempts < query.retries,
+                job.attempts < query.retry.count,
                 query.allow_not_found,
                 self.cooldowns.clone(),
             )));
@@ -371,18 +338,19 @@ mod tests {
     };
 
     fn queue() -> Queue {
-        let client = Client::builder().no_proxy().build().unwrap();
-        Queue::new(client.clone(), client, Arc::default(), Duration::ZERO)
+        Queue::new(Arc::default())
     }
 
     fn submission(url: &str, priority: Priority) -> (Submission, mpsc::Receiver<Reply>) {
         let (reply, receive) = mpsc::channel();
         let mut context = ReadContext::default();
         context.priority = priority;
+        static CLIENT: std::sync::LazyLock<Arc<Client>> =
+            std::sync::LazyLock::new(|| Arc::new(Client::builder().no_proxy().build().unwrap()));
         let query = Query {
             request: Request::new(reqwest::Method::GET, url.parse().unwrap()),
-            redirect: false,
-            retries: 1,
+            client: CLIENT.clone(),
+            retry: Retry { count: 1, delay: Duration::ZERO },
             limit: 16,
             generation: Generation::Api(0),
             allow_not_found: false,
@@ -424,9 +392,12 @@ mod tests {
             .insert(reqwest::header::COOKIE, "user=1".parse().unwrap());
         queue.submit(other);
         let mut other = submission(url, Priority::Interactive).0;
-        other.query.redirect = true;
+        other.query.client = Arc::new(Client::builder().no_proxy().build().unwrap());
         queue.submit(other);
-        assert_eq!(queue.jobs.len(), 5);
+        let mut other = submission(url, Priority::Interactive).0;
+        other.query.retry.delay = Duration::from_millis(100);
+        queue.submit(other);
+        assert_eq!(queue.jobs.len(), 6);
     }
 
     #[test]
@@ -481,8 +452,7 @@ mod tests {
     fn leaving_the_last_page_interrupts_an_unfinished_http_body() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/pending", listener.local_addr().unwrap());
-        let client = Client::builder().no_proxy().build().unwrap();
-        let reads = Reads::start(client.clone(), client, Arc::default(), Duration::ZERO).unwrap();
+        let reads = Reads::new(Arc::default()).unwrap();
         let scope = ReadScope::default();
         let (mut item, receive) = submission(&url, Priority::Interactive);
         item.reader.context = scope.context(Priority::Interactive);

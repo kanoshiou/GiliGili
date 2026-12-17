@@ -142,19 +142,81 @@ pub(super) struct Transport {
     pub(super) replay: bool,
     clients: Arc<Clients>,
     revision: Arc<AtomicU64>,
+    config: Arc<Mutex<Arc<Config>>>,
+    cooldowns: Arc<Mutex<Cooldowns>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Retry {
+    count: u8,
+    delay: Duration,
+}
+
+struct Config {
     proxy: ProxyMode,
     http2: bool,
-    retry_count: u8,
-    retry_delay: Duration,
-    cooldowns: Arc<Mutex<Cooldowns>>,
+    retry: Retry,
+}
+
+impl From<&NetworkPrefs> for Config {
+    fn from(prefs: &NetworkPrefs) -> Self {
+        Self {
+            proxy: prefs.proxy.clone(),
+            http2: prefs.http2,
+            retry: Retry {
+                count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
+                delay: Duration::from_millis(prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS)),
+            },
+        }
+    }
 }
 
 #[derive(Default)]
 struct Clients {
+    http1: Pool,
+    http2: Pool,
+    reads: OnceLock<Result<reads::Reads, String>>,
+}
+
+#[derive(Default)]
+struct Pool {
     direct: OnceLock<Result<Client, String>>,
     redirect: OnceLock<Result<Client, String>>,
-    grpc: OnceLock<Result<Client, String>>,
-    reads: OnceLock<Result<reads::Reads, String>>,
+    read_direct: OnceLock<Result<Arc<reqwest::Client>, String>>,
+    read_redirect: OnceLock<Result<Arc<reqwest::Client>, String>>,
+}
+
+impl Clients {
+    fn pool(&self, http2: bool) -> &Pool {
+        if http2 { &self.http2 } else { &self.http1 }
+    }
+
+    fn blocking(&self, http2: bool, follow: bool) -> Result<&Client, HttpError> {
+        let pool = self.pool(http2);
+        let slot = if follow { &pool.redirect } else { &pool.direct };
+        initialized(slot, || {
+            ClientBuilder::from(api_builder(follow, http2))
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(|_| "无法初始化网络客户端。".to_owned())
+        })
+    }
+
+    fn reader(&self, http2: bool, follow: bool) -> Result<Arc<reqwest::Client>, HttpError> {
+        let pool = self.pool(http2);
+        let slot = if follow {
+            &pool.read_redirect
+        } else {
+            &pool.read_direct
+        };
+        initialized(slot, || {
+            api_builder(follow, http2)
+                .build()
+                .map(Arc::new)
+                .map_err(|_| "无法初始化网络客户端。".to_owned())
+        })
+        .cloned()
+    }
 }
 
 fn initialized<T>(
@@ -280,42 +342,38 @@ fn check_response_status(
 
 impl Transport {
     pub(super) fn new(prefs: &NetworkPrefs) -> Self {
-        let retry_delay =
-            Duration::from_millis(prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS));
         Self {
             clients: Arc::default(),
-            proxy: prefs.proxy.clone(),
+            config: Arc::new(Mutex::new(Arc::new(Config::from(prefs)))),
             revision: Arc::default(),
             #[cfg(feature = "memory-soak")]
             replay: false,
-            http2: prefs.http2,
-            retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
-            retry_delay,
             cooldowns: Arc::default(),
         }
     }
 
-    fn build(redirect: Policy, http2: bool) -> Result<Client, String> {
-        ClientBuilder::from(api_builder(redirect, http2))
-            .timeout(REQUEST_TIMEOUT)
-            .build()
-            .map_err(|_| "无法初始化网络客户端。".to_owned())
-    }
-
-    fn direct(&self) -> Result<&Client, HttpError> {
-        initialized(&self.clients.direct, || Self::build(Policy::none(), self.http2))
-    }
-
     fn reads(&self) -> Result<&reads::Reads, HttpError> {
-        initialized(&self.clients.reads, || {
-            reads::Reads::new(self.http2, Arc::clone(&self.cooldowns), self.retry_delay)
-        })
+        initialized(&self.clients.reads, || reads::Reads::new(self.cooldowns.clone()))
+    }
+
+    fn config(&self) -> Arc<Config> {
+        self.config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn set_network(&self, prefs: &NetworkPrefs) {
+        let config = Arc::new(Config::from(prefs));
+        *self.config.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = config;
     }
 
     pub(super) fn update_requests(&self) -> Result<UpdateRequests, String> {
+        let config = self.config();
         Ok(UpdateRequests {
             transport: self.clone(),
-            client: ExternalClient::new(&self.proxy, self.http2, REQUEST_TIMEOUT)?,
+            client: ExternalClient::new(&config.proxy, config.http2, REQUEST_TIMEOUT)?,
+            config,
         })
     }
 
@@ -343,26 +401,38 @@ impl Transport {
     }
 
     pub(super) fn get(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::GET, url, Route::FollowRedirects)
+        self.request(Method::GET, url, Route::FollowRedirects, &self.config())
     }
 
     pub(super) fn post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Direct)
+        self.request(Method::POST, url, Route::Direct, &self.config())
     }
 
     pub(super) fn grpc_post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Grpc)
+        self.request(Method::POST, url, Route::Grpc, &self.config())
             .header(header::CONTENT_TYPE, "application/grpc")
     }
 
-    fn request<'a>(&'a self, method: Method, url: impl IntoUrl, route: Route<'a>) -> Request<'a> {
-        let retry = matches!(method, Method::GET | Method::HEAD);
-        let client = route.client(self, false);
+    fn request<'a>(
+        &'a self,
+        method: Method,
+        url: impl IntoUrl,
+        route: Route<'a>,
+        config: &Config,
+    ) -> Request<'a> {
+        let retry = if matches!(method, Method::GET | Method::HEAD) {
+            config.retry
+        } else {
+            Retry::default()
+        };
+        let http2 = config.http2 && !matches!(route, Route::Grpc);
+        let client = route.client(&self.clients, http2, false);
         Request {
             transport: self,
             builder: client.map(|client| client.request(method, url).timeout(REQUEST_TIMEOUT)),
             buffered: matches!(route, Route::FollowRedirects),
             route,
+            http2,
             retry,
             limit: BODY_LIMIT,
         }
@@ -373,16 +443,24 @@ impl Transport {
 pub(super) struct UpdateRequests {
     transport: Transport,
     client: ExternalClient,
+    config: Arc<Config>,
 }
 
 impl UpdateRequests {
     pub(super) fn get(&self, url: Url) -> Result<Request<'_>, String> {
         let client = self.client.for_url(&url)?;
-        Ok(self.transport.request(Method::GET, url, Route::Fixed(client)))
+        Ok(self
+            .transport
+            .request(Method::GET, url, Route::Fixed(client), &self.config))
     }
 }
 
-fn api_builder(redirect: Policy, http2: bool) -> reqwest::ClientBuilder {
+fn api_builder(follow: bool, http2: bool) -> reqwest::ClientBuilder {
+    let redirect = if follow {
+        Policy::limited(10)
+    } else {
+        Policy::none()
+    };
     crate::proxy::client_builder(redirect, http2)
         .no_proxy()
         .dns_resolver(Arc::new(dns::BilibiliDns::default()))
@@ -405,16 +483,15 @@ enum Route<'a> {
 }
 
 impl Route<'_> {
-    fn client<'a>(&'a self, transport: &'a Transport, follow: bool) -> Result<&'a Client, HttpError> {
+    fn client<'a>(
+        &'a self,
+        clients: &'a Clients,
+        http2: bool,
+        follow: bool,
+    ) -> Result<&'a Client, HttpError> {
         match self {
-            Self::FollowRedirects if follow => initialized(&transport.clients.redirect, || {
-                Transport::build(Policy::limited(10), transport.http2)
-            }),
-            Self::Grpc if transport.http2 => {
-                initialized(&transport.clients.grpc, || Transport::build(Policy::none(), false))
-            }
             Self::Fixed(client) => Ok(client.as_ref()),
-            _ => transport.direct(),
+            _ => clients.blocking(http2, follow && matches!(self, Self::FollowRedirects)),
         }
     }
 }
@@ -423,7 +500,8 @@ pub(super) struct Request<'a> {
     transport: &'a Transport,
     builder: Result<RequestBuilder, HttpError>,
     route: Route<'a>,
-    retry: bool,
+    http2: bool,
+    retry: Retry,
     buffered: bool,
     limit: u64,
 }
@@ -453,7 +531,7 @@ impl Request<'_> {
     }
 
     pub(super) fn no_retry(mut self) -> Self {
-        self.retry = false;
+        self.retry = Retry::default();
         self
     }
 
@@ -548,9 +626,12 @@ impl Request<'_> {
             ReadContext::current()
         };
         let query = reads::Query {
-            redirect: matches!(self.route, Route::FollowRedirects) && !carries_credentials(&request),
+            client: self.transport.clients.reader(
+                self.http2,
+                matches!(self.route, Route::FollowRedirects) && !carries_credentials(&request),
+            )?,
             request,
-            retries: if self.retry { self.transport.retry_count } else { 0 },
+            retry: self.retry,
             limit: self.limit,
             generation: asset.map_or_else(
                 || reads::Generation::Api(self.transport.revision()),
@@ -573,8 +654,10 @@ impl Request<'_> {
             return self.read(allow_not_found, None).map(|(response, _)| response);
         }
         let request = self.builder?.build()?;
-        let client = self.route.client(self.transport, !carries_credentials(&request))?;
-        let attempts = if self.retry { self.transport.retry_count } else { 0 };
+        let client =
+            self.route
+                .client(&self.transport.clients, self.http2, !carries_credentials(&request))?;
+        let attempts = self.retry.count;
         let check_status = |response: Response| {
             if allow_not_found && response.status() == StatusCode::NOT_FOUND {
                 Ok(response)
@@ -597,7 +680,7 @@ impl Request<'_> {
                 Err(error) if retry_error(request.url(), &error) => Duration::ZERO,
                 Err(error) => return Err(error.into()),
             };
-            thread::sleep(delay.max(self.transport.retry_delay * u32::from(attempt)));
+            thread::sleep(delay.max(self.retry.delay * u32::from(attempt)));
         }
         self.transport.check_cooldown(request.url())?;
         let write = request.method() == Method::POST;
@@ -727,6 +810,65 @@ mod tests {
     }
 
     #[test]
+    fn network_changes_apply_to_new_requests_only() {
+        use std::net::TcpListener;
+
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        let url = Url::parse(&format!("https://{}/", origin.local_addr().unwrap())).unwrap();
+        let timeout = Duration::from_millis(120);
+        let delay = Duration::from_millis(80);
+        let mut prefs = NetworkPrefs {
+            proxy: ProxyMode::Direct,
+            retry_count: 0,
+            ..Default::default()
+        };
+        let transport = Transport::new(&prefs);
+        let settings = transport.clone();
+        let pending = transport.get(url.clone());
+        let original = transport.clients.reader(true, true).unwrap();
+
+        prefs.retry_count = 1;
+        prefs.retry_delay_ms = delay.as_millis() as u64;
+        settings.set_network(&prefs);
+        assert!(Arc::ptr_eq(&original, &transport.clients.reader(true, true).unwrap()));
+        let updates = transport.update_requests().unwrap();
+        let queued = transport.get(url.clone());
+        let blocking = transport.get(url.clone()).independent();
+
+        prefs.http2 = false;
+        prefs.retry_count = 0;
+        settings.set_network(&prefs);
+        let current = transport.get(url.clone());
+        assert!(!current.http2);
+        assert!(pending.http2);
+        assert!(!transport.grpc_post(url.clone()).http2);
+        assert!(!Arc::ptr_eq(&original, &transport.clients.reader(false, true).unwrap()));
+
+        let check = |request: Request<'_>, attempts: u32| {
+            let start = Instant::now();
+            assert!(request.timeout(timeout).call().is_err());
+            if attempts > 1 {
+                assert!(start.elapsed() >= timeout * attempts + delay / 2);
+            }
+            for _ in 0..attempts {
+                origin.accept().unwrap();
+            }
+            assert_eq!(origin.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        };
+        check(pending, 1);
+        check(queued, 2);
+        check(blocking, 2);
+        check(current, 1);
+        check(updates.get(url.clone()).unwrap(), 2);
+        check(transport.update_requests().unwrap().get(url.clone()).unwrap(), 1);
+        prefs.http2 = true;
+        settings.set_network(&prefs);
+        assert!(transport.get(url).http2);
+        assert!(Arc::ptr_eq(&original, &transport.clients.reader(true, true).unwrap()));
+    }
+
+    #[test]
     fn only_external_requests_use_the_selected_proxy() {
         use std::{net::TcpListener, process::Command};
 
@@ -755,14 +897,15 @@ mod tests {
         manual.set_nonblocking(true).unwrap();
         let url = Url::parse(&format!("https://{}/", origin.local_addr().unwrap())).unwrap();
         let timeout = Duration::from_millis(250);
+        let transport = Transport::new(&NetworkPrefs::default());
+        let settings = transport.clone();
+        let original = transport.update_requests().unwrap();
         for mode in [
-            ProxyMode::System,
             ProxyMode::Direct,
             ProxyMode::Manual(manual.local_addr().unwrap().to_string().parse().unwrap()),
             ProxyMode::Manual(format!("socks5://{}", manual.local_addr().unwrap()).parse().unwrap()),
         ] {
-            let prefs = NetworkPrefs { proxy: mode.clone(), ..Default::default() };
-            let transport = Transport::new(&prefs);
+            settings.set_network(&NetworkPrefs { proxy: mode.clone(), ..Default::default() });
             let _ = transport.get(url.clone()).timeout(timeout).no_retry().call();
             assert!(origin.accept().is_ok(), "{mode:?}");
             let updates = transport.update_requests().unwrap();
@@ -770,6 +913,9 @@ mod tests {
             assert_eq!(origin.accept().is_ok(), matches!(mode, ProxyMode::Direct));
             assert_eq!(manual.accept().is_ok(), matches!(mode, ProxyMode::Manual(_)));
         }
+        let _ = original.get(url).unwrap().timeout(timeout).no_retry().call();
+        assert!(manual.accept().is_err());
+        assert!(origin.accept().is_err());
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub fn run(
     input: Input,
     report: impl Fn(Sample) -> bool + 'static,
 ) {
-    let backend = move |_: &app_core::NetworkPrefs| backend;
+    let backend = move |_: app_core::Application| backend;
     crate::run_with(local, backend, connect, true, move |window, cx| {
         cx.spawn_in(window, async move |main, cx| {
             if let Err(error) = measure(main, input, cx, report).await {

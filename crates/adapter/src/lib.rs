@@ -10,10 +10,6 @@ mod proxy;
 use app_core::{NetworkPrefs, Remote, cache::ResponseCache};
 use std::sync::Arc;
 
-pub use bilibili::download_component;
-
-impl Remote for bilibili::Api {}
-
 #[cfg(feature = "memory-soak")]
 pub use bilibili::soak::connect as memory_soak;
 
