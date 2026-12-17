@@ -28,6 +28,7 @@ pub mod streams;
 pub mod subtitles;
 pub mod timeline;
 mod updates;
+pub use updates::download_component;
 pub mod video;
 mod watch_sync;
 
@@ -165,17 +166,14 @@ impl Api {
         self.read_envelope(response.map_err(http_error)?)
     }
 
-    pub(crate) fn with_network(
-        prefs: &NetworkPrefs,
-        cache: Arc<dyn ResponseCache>,
-    ) -> Result<Self, String> {
-        Ok(Self {
-            transport: Transport::new(prefs)?,
+    pub(crate) fn with_network(prefs: &NetworkPrefs, cache: Arc<dyn ResponseCache>) -> Self {
+        Self {
+            transport: Transport::new(prefs),
             cache,
             recent_details: Arc::default(),
             wbi_keys: Arc::new(cache::CookieReads::new(signing::WBI_KEY_TTL)),
             blocklists: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
-        })
+        }
     }
 
     fn fetch_cover(&self, url: Option<Url>, size_limit: u64) -> Result<Arc<[u8]>, RequestError> {

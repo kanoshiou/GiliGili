@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn live_hot_selects_app_cookie_or_guest_credentials() {
-        let transport = super::super::network::Transport::new(&Default::default()).unwrap();
+        let transport = super::super::network::Transport::new(&Default::default());
         let build = |session: Option<&Session>, buvid: Option<&Buvid>| {
             hot_request(&transport, NonZeroU32::MIN, session, buvid)
                 .unwrap()

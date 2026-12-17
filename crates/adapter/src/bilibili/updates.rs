@@ -28,6 +28,20 @@ const PROBE_SIZE: u64 = 256 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+pub fn download_component(prefs: &app_core::NetworkPrefs, name: &str) -> Result<Box<dyn Read>, String> {
+    let requests = super::network::Transport::new(prefs).update_requests()?;
+    let url = Url::parse(&format!(
+        "https://github.com/{REPOSITORY}/releases/download/v{}/{name}",
+        env!("CARGO_PKG_VERSION")
+    ))
+    .map_err(|_| "组件下载地址无效。")?;
+    let response = Source::GitHub(url).request(&requests, None, Duration::from_secs(120))?;
+    if response.status() != StatusCode::OK {
+        return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+    }
+    Ok(Box::new(response))
+}
+
 #[derive(Deserialize)]
 struct ReleaseResponse {
     tag_name: String,

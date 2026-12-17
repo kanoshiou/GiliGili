@@ -12,23 +12,15 @@ const FALLBACK_AFTER: Duration = Duration::from_secs(2);
 const RELOAD_AFTER: Duration = Duration::from_secs(5);
 static NATIVE_LOOKUPS: Semaphore = Semaphore::const_new(4);
 
-pub(super) struct BilibiliDns {
-    hickory: Option<Arc<HickoryDns>>,
-}
-
-impl BilibiliDns {
-    pub(super) fn new(use_hickory: bool) -> Self {
-        Self { hickory: use_hickory.then(Arc::default) }
-    }
-}
+#[derive(Default)]
+pub(super) struct BilibiliDns(Arc<HickoryDns>);
 
 impl Resolve for BilibiliDns {
     fn resolve(&self, name: Name) -> Resolving {
-        let hickory = self.hickory.clone();
+        let hickory = self.0.clone();
         Box::pin(async move {
             let host = name.as_str();
             if uses_hickory(host)
-                && let Some(hickory) = hickory
                 && let Some(addrs) = hickory.resolve(host).await
             {
                 return Ok(addrs);

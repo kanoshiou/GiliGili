@@ -128,7 +128,7 @@ impl Drop for ReadScope {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct NetworkPrefs {
-    pub proxy: Option<ProxyUrl>,
+    pub proxy: ProxyMode,
     pub http2: bool,
     pub retry_count: u8,
     pub retry_delay_ms: u64,
@@ -145,11 +145,42 @@ impl NetworkPrefs {
 impl Default for NetworkPrefs {
     fn default() -> Self {
         Self {
-            proxy: None,
+            proxy: ProxyMode::System,
             http2: true,
             retry_count: 2,
             retry_delay_ms: 500,
             cache_max_bytes: Self::DEFAULT_CACHE_BYTES,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "Option<String>", into = "Option<String>")]
+pub enum ProxyMode {
+    #[default]
+    System,
+    Direct,
+    Manual(ProxyUrl),
+}
+
+impl TryFrom<Option<String>> for ProxyMode {
+    type Error = &'static str;
+
+    fn try_from(value: Option<String>) -> Result<Self, Self::Error> {
+        match value.as_deref() {
+            None => Ok(Self::System),
+            Some("direct") => Ok(Self::Direct),
+            Some(endpoint) => endpoint.parse().map(Self::Manual),
+        }
+    }
+}
+
+impl From<ProxyMode> for Option<String> {
+    fn from(mode: ProxyMode) -> Self {
+        match mode {
+            ProxyMode::System => None,
+            ProxyMode::Direct => Some("direct".into()),
+            ProxyMode::Manual(url) => Some(url.to_string()),
         }
     }
 }
@@ -176,9 +207,12 @@ impl FromStr for ProxyUrl {
     type Err = &'static str;
 
     fn from_str(input: &str) -> Result<Self, Self::Err> {
-        const ERROR: &str = "请输入 HTTP 代理地址及端口，例如 http://127.0.0.1:7890。";
+        const ERROR: &str = "请输入有效的 HTTP 或 SOCKS5 代理地址和端口。";
         let input = input.trim();
-        let address = input.strip_prefix("http://").unwrap_or(input);
+        let (scheme, address) = input.split_once("://").unwrap_or(("http", input));
+        if !matches!(scheme, "http" | "socks5" | "socks5h") {
+            return Err(ERROR);
+        }
         let authority = address.strip_suffix('/').unwrap_or(address);
         let (host, port) = authority.rsplit_once(':').ok_or(ERROR)?;
         if host.is_empty()
@@ -191,7 +225,7 @@ impl FromStr for ProxyUrl {
         if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
             return Err(ERROR);
         }
-        let url = Url::parse(&format!("http://{authority}")).map_err(|_| ERROR)?;
+        let url = Url::parse(&format!("{scheme}://{authority}")).map_err(|_| ERROR)?;
         if url.host().is_none() {
             return Err(ERROR);
         }
@@ -216,54 +250,6 @@ impl ProxyUrl {
     }
 }
 
-pub struct ProxyEnvironment {
-    endpoint: Url,
-    bypass: String,
-}
-
-impl ProxyEnvironment {
-    pub fn resolve(mut read: impl FnMut(&str) -> Option<String>) -> Option<Self> {
-        let endpoint = [
-            "ALL_PROXY",
-            "all_proxy",
-            "HTTPS_PROXY",
-            "https_proxy",
-            "HTTP_PROXY",
-            "http_proxy",
-        ]
-        .into_iter()
-        .filter_map(&mut read)
-        .find_map(|value| {
-            let uri = value.parse::<http::Uri>().ok()?;
-            uri.authority()?;
-            Some(match uri.scheme_str() {
-                Some("http" | "https") => Url::parse(&value).ok(),
-                None => Url::parse(&format!("http://{value}")).ok(),
-                Some("socks" | "socks4" | "socks4a" | "socks5" | "socks5h") => None,
-                _ => return None,
-            })
-        })??;
-        let bypass = read("NO_PROXY")
-            .or_else(|| read("no_proxy"))
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        Some(Self { endpoint, bypass })
-    }
-
-    pub fn for_target(&self, target: &Url) -> Option<Url> {
-        let host = target.host_str()?.to_ascii_lowercase();
-        (!self.bypass.split(',').any(|pattern| match pattern {
-            "*" => true,
-            s if s.starts_with('*') => host.ends_with(&s[1..]),
-            s if s.starts_with('.') => host.ends_with(s),
-            s if s.ends_with('*') => host.starts_with(&s[..s.len() - 1]),
-            s if s.ends_with('.') => host.starts_with(s),
-            s => host == s,
-        }))
-        .then(|| self.endpoint.clone())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +265,8 @@ mod tests {
     #[test]
     fn proxy_display_preserves_explicit_ports_and_ipv6_brackets() -> Result<(), &'static str> {
         for (input, expected) in [
+            ("socks5://localhost:1080", "socks5://localhost:1080"),
+            ("socks5h://[::1]:1080", "socks5h://[::1]:1080"),
             ("PROXY.example:80", "http://proxy.example:80"),
             ("http://[2001:db8::1]:80/", "http://[2001:db8::1]:80"),
             ("http://[2001:db8::1]:3128/", "http://[2001:db8::1]:3128"),
@@ -290,23 +278,23 @@ mod tests {
     }
 
     #[test]
-    fn environment_proxy_uses_first_valid_value_and_honors_host_patterns() {
-        let proxy = ProxyEnvironment::resolve(|name| {
-            match name {
-                "ALL_PROXY" => Some("not a proxy address"),
-                "HTTPS_PROXY" => Some("https://proxy.example:8080"),
-                "HTTP_PROXY" => Some("fallback.example:8081"),
-                "NO_PROXY" => Some("localhost,.LOCAL,internal*"),
-                _ => None,
-            }
-            .map(str::to_owned)
-        })
-        .unwrap();
-        for host in ["localhost", "media.local", "internal.example"] {
-            let target = Url::parse(&format!("https://{host}/video")).unwrap();
-            assert_eq!(proxy.for_target(&target), None);
+    fn proxy_modes_preserve_existing_settings() {
+        for (json, mode) in [
+            ("{}", ProxyMode::System),
+            (r#"{"proxy":null}"#, ProxyMode::System),
+            (r#"{"proxy":"direct"}"#, ProxyMode::Direct),
+            (
+                r#"{"proxy":"http://127.0.0.1:7890"}"#,
+                ProxyMode::Manual("127.0.0.1:7890".parse().unwrap()),
+            ),
+        ] {
+            let prefs: NetworkPrefs = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.proxy, mode);
+            let saved = serde_json::to_string(&prefs).unwrap();
+            assert_eq!(serde_json::from_str::<NetworkPrefs>(&saved).unwrap().proxy, mode);
         }
-        let target = Url::parse("https://cdn.example/video").unwrap();
-        assert_eq!(proxy.for_target(&target).unwrap().as_str(), "https://proxy.example:8080/");
+        for invalid in ["socks5://host", "socks4://host:80", "http://user@host:80", "host:0"] {
+            assert!(invalid.parse::<ProxyUrl>().is_err());
+        }
     }
 }

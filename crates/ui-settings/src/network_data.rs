@@ -1,4 +1,4 @@
-use app_core::{NetworkPrefs, backup::Format};
+use app_core::{network::ProxyMode, NetworkPrefs, backup::Format};
 use gpui_kit::{Context, Div, Stateful, div, prelude::*};
 
 use crate::{
@@ -110,10 +110,10 @@ fn contains(labels: &[&str], query: &str) -> bool {
 }
 
 fn connection_summary(network: &NetworkPrefs) -> String {
-    let mode = if network.proxy.is_some() {
-        "已配置代理"
-    } else {
-        "默认连接"
+    let mode = match network.proxy {
+        ProxyMode::System => "跟随系统",
+        ProxyMode::Manual(_) => "手动代理",
+        ProxyMode::Direct => "直连",
     };
     match network.retry_count {
         0 => format!("{mode} · 不重试"),
@@ -365,10 +365,10 @@ mod tests {
     #[test]
     fn proxy_summary_indicates_saved_behavior_without_showing_the_endpoint() {
         let mut prefs = NetworkPrefs::default();
-        assert_eq!(connection_summary(&prefs), "默认连接 · 重试 2 次");
-        prefs.proxy = Some("127.0.0.1:7890".parse().unwrap());
+        assert_eq!(connection_summary(&prefs), "跟随系统 · 重试 2 次");
+        prefs.proxy = ProxyMode::Manual("127.0.0.1:7890".parse().unwrap());
         prefs.retry_count = 0;
-        assert_eq!(connection_summary(&prefs), "已配置代理 · 不重试");
+        assert_eq!(connection_summary(&prefs), "手动代理 · 不重试");
     }
 }
 

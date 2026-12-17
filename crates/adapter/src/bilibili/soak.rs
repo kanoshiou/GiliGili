@@ -11,7 +11,7 @@ pub fn connect(
     prefs: &NetworkPrefs,
     cache: Arc<dyn ResponseCache>,
 ) -> Result<impl Remote + use<>, String> {
-    let mut api = Api::with_network(prefs, cache)?;
+    let mut api = Api::with_network(prefs, cache);
     api.transport.replay = true;
     Ok(api)
 }

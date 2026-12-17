@@ -11,27 +11,6 @@ use media_core::source::{LocalMedia, Media};
 
 use super::*;
 
-#[cfg(target_os = "macos")]
-#[test]
-fn ffmpeg_network_is_limited_to_direct_vod() {
-    assert!(use_ffmpeg_network(true, false, |_| false));
-    assert!(!use_ffmpeg_network(true, true, |_| false));
-    assert!(!use_ffmpeg_network(false, false, |_| false));
-    for key in [
-        "http_proxy",
-        "HTTP_PROXY",
-        "https_proxy",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "all_proxy",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "CURL_CA_BUNDLE",
-    ] {
-        assert!(!use_ffmpeg_network(true, false, |name| name == key));
-    }
-}
-
 fn cached_player(paused: bool) -> Mpv {
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_option("pause", paused)?;

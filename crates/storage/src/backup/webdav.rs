@@ -1,12 +1,8 @@
 use std::time::Duration;
 
-use app_core::{
-    backup::{BackupTransfer, WebDavPrefs},
-    network::ProxyEnvironment,
-};
+use app_core::backup::{BackupTransfer, WebDavPrefs};
 use http::{Method, StatusCode, header};
 use reqwest::{
-    Proxy,
     blocking::{Client, Response},
     redirect::Policy,
 };
@@ -69,17 +65,15 @@ fn request(
     content_type: Option<&str>,
     body: &[u8],
 ) -> Result<Response, String> {
-    let mut client = Client::builder()
+    let client = Client::builder()
         .tls_backend_native()
         .http1_only()
         .no_proxy()
         .redirect(Policy::none())
         .referer(false)
-        .retry(reqwest::retry::never());
-    if let Some(proxy) = ProxyEnvironment::resolve(|name| std::env::var(name).ok()) {
-        client = client.proxy(Proxy::custom(move |url| proxy.for_target(url)));
-    }
-    let client = client.build().map_err(|_| "无法连接 WebDAV 服务器。")?;
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|_| "无法连接 WebDAV 服务器。")?;
     let depth = method.as_str() == "PROPFIND";
     let mut request = client.request(method, url.clone()).timeout(Duration::from_secs(15));
     if depth {

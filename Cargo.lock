@@ -4998,7 +4998,6 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal 0.3.2",
  "rcgen",
- "reqwest 0.13.5",
  "ring",
  "rustls",
  "sha2 0.10.9",

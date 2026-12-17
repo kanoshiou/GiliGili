@@ -184,16 +184,21 @@ fn redirect_keeps_headers_and_five_second_rewind_hits_cache() {
     check_rewind("http", None);
 }
 
-#[cfg(target_os = "macos")]
+fn with_environment_proxy() {
+    let requests = serve(Vec::new(), None, |port, _| {
+        let proxy = format!("http://127.0.0.1:{port}");
+        isolated(
+            &["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"]
+                .map(|key| (key, proxy.as_str())),
+        );
+    });
+    assert!(requests.is_empty(), "{requests:?}");
+}
+
 #[test]
-fn http_proxy_exclusions_still_allow_loopback() {
+fn http_playback_ignores_environment_proxies() {
     if std::env::var_os(CHILD).is_none() {
-        let requests = serve(Vec::new(), None, |port, _| {
-            let proxy = format!("http://127.0.0.1:{port}");
-            isolated(&[("HTTP_PROXY", &proxy), ("NO_PROXY", "127.0.0.1")]);
-        });
-        assert!(requests.is_empty());
-        return;
+        return with_environment_proxy();
     }
     check_rewind("http", None);
 }
@@ -201,7 +206,7 @@ fn http_proxy_exclusions_still_allow_loopback() {
 #[test]
 fn https_redirect_and_rewind_with_a_local_ca() {
     if std::env::var_os(CHILD).is_none() {
-        return isolated(&[]);
+        return with_environment_proxy();
     }
     let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
@@ -259,51 +264,4 @@ fn check_rewind(scheme: &str, tls: Option<Arc<rustls::ServerConfig>>) {
             );
         }
     }
-}
-
-#[test]
-fn rejected_proxy_never_falls_back_to_origin() {
-    if std::env::var_os(CHILD).is_none() {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let outgoing = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let refused = format!("http://{}", outgoing.local_addr().unwrap());
-        isolated(&[("HTTP_PROXY", &refused)]);
-        for (key, method) in [
-            ("HTTP_PROXY", "GET http://"),
-            ("http_proxy", "GET http://"),
-            #[cfg(target_os = "macos")]
-            ("HTTPS_PROXY", "CONNECT "),
-        ] {
-            let requests = serve(Vec::new(), None, |port, _| {
-                let proxy = format!("http://127.0.0.1:{port}");
-                if cfg!(unix) && key == "http_proxy" {
-                    isolated(&[("HTTP_PROXY", &refused), (key, &proxy)]);
-                } else {
-                    isolated(&[(key, &proxy)]);
-                }
-            });
-            assert!(requests.iter().any(|req| req.starts_with(method)), "{key}: {requests:?}");
-        }
-        return;
-    }
-    let origin = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let scheme = if std::env::var_os("HTTPS_PROXY").is_some() {
-        "https"
-    } else {
-        "http"
-    };
-    play(
-        format!("{scheme}://{}/audio.wav", origin.local_addr().unwrap()),
-        |_, updates| {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            loop {
-                let update = complete(updates.next(), deadline).expect("closed without a proxy error");
-                if matches!(update.status.map(|s| s.phase), Some(Phase::Failed(_))) {
-                    break;
-                }
-            }
-        },
-    );
-    origin.set_nonblocking(true).unwrap();
-    assert_eq!(origin.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }

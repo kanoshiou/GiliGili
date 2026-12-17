@@ -111,7 +111,10 @@ fn steam_installation() -> bool {
     })
 }
 
-pub(in crate::playback) fn components(action: ComponentAction) -> Result<Components, String> {
+pub(in crate::playback) fn components(
+    action: ComponentAction,
+    download: Option<&crate::playback::ComponentDownload>,
+) -> Result<Components, String> {
     let root = directory()?;
     let path = root.join(PACKAGE);
     let cache = root.join("sessions");
@@ -126,16 +129,7 @@ pub(in crate::playback) fn components(action: ComponentAction) -> Result<Compone
         }
         ComponentAction::Install => {
             let key = KEY.ok_or("此构建未配置签名组件")?;
-            let url = format!(
-                "https://github.com/mengdehong/GiliGili/releases/download/v{}/{PACKAGE}",
-                env!("CARGO_PKG_VERSION")
-            );
-            let response = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(120))
-                .build()
-                .and_then(|client| client.get(url).send())
-                .and_then(reqwest::blocking::Response::error_for_status)
-                .map_err(|_| "下载失败，请检查网络或稍后重试")?;
+            let response = download.ok_or("组件下载不可用。")?(PACKAGE)?;
             install(&root, response, key)?;
         }
         ComponentAction::Uninstall => {
@@ -325,7 +319,7 @@ mod tests {
     #[test]
     #[ignore = "requires signed RIFE package and Vulkan"]
     fn signed_worker_generates_original_size_at_all_flow_scales() {
-        assert!(components(ComponentAction::Inspect).unwrap().installed);
+        assert!(components(ComponentAction::Inspect, None).unwrap().installed);
         let package = std::env::var("GILIGILI_RIFE_PACKAGE").unwrap();
         let key = KEY.unwrap();
         let root = tempfile::tempdir().unwrap();

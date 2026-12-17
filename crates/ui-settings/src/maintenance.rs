@@ -1,6 +1,6 @@
 use ui_core::services::{DataWork, ReclaimCaches, WatchedCleared};
 
-use app_core::NetworkPrefs;
+use app_core::{NetworkPrefs, network::ProxyMode};
 use gpui_kit::{
     Context, Div, Entity, Subscription, Window,
     base::input::{InputEvent, InputState},
@@ -22,16 +22,32 @@ use crate::ui::settings::{RowLayout, SettingRow, form_status, hint, inset_input}
 
 use super::{
     choices,
-    controls::{commit_input, editable_stepper, divided_rows, numeric_input, step_control},
+    controls::{commit_input, editable_stepper, divided_rows, numeric_input, segmented, step_control},
     settings_input,
 };
 
 const MIB: u64 = 1024 * 1024;
 const PROXY: &str = "代理地址与端口";
-const PROXY_HELP: &str = "留空时使用环境代理，未配置环境代理时直连。";
 const RETRIES: &str = "重试次数";
 const RETRY_DELAY: &str = "重试间隔";
 pub(super) const CLEAR_WATCHED: &str = "清除本地已看区间";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProxyChoice {
+    System,
+    Manual,
+    Direct,
+}
+
+impl ProxyChoice {
+    fn current(mode: &ProxyMode) -> Self {
+        match mode {
+            ProxyMode::System => Self::System,
+            ProxyMode::Manual(_) => Self::Manual,
+            ProxyMode::Direct => Self::Direct,
+        }
+    }
+}
 
 pub(super) fn cache_used(stats: app_core::cache::CacheStats) -> String {
     ui::format_bytes(stats.image_bytes + stats.network_bytes)
@@ -47,6 +63,7 @@ fn cache_usage(stats: app_core::cache::CacheStats) -> String {
 pub(crate) struct MaintenanceSettings {
     pub(crate) cache_path: CachePathEditor,
     proxy: Entity<InputState>,
+    editing_proxy: bool,
     retry_delay: Entity<InputState>,
     delay_error: Option<String>,
     cache_limit: Entity<InputState>,
@@ -59,14 +76,24 @@ pub(crate) struct MaintenanceSettings {
 
 impl MaintenanceSettings {
     pub(super) fn proxy_matches(query: &str) -> bool {
-        [PROXY, PROXY_HELP, "留空直连", "默认连接", RETRIES, RETRY_DELAY]
-            .iter()
-            .any(|label| label.contains(query))
+        [
+            PROXY,
+            "代理模式",
+            "直连",
+            "跟随系统",
+            "手动代理",
+            "socks5",
+            RETRIES,
+            RETRY_DELAY,
+        ]
+        .iter()
+        .any(|label| label.contains(query))
     }
 
     pub(crate) fn new(settings: &Settings, window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         let network = &settings.network;
-        let proxy = settings_input(&proxy_address(network), "主机:端口", false, window, cx);
+        let proxy =
+            settings_input(&proxy_address(network), "http:// 或 socks5://主机:端口", false, window, cx);
         let retry_delay = settings_input(&network.retry_delay_ms.to_string(), "0", false, window, cx);
         let delay_events = commit_input(
             &retry_delay,
@@ -93,6 +120,7 @@ impl MaintenanceSettings {
         Self {
             cache_path: CachePathEditor::new(window, cx),
             proxy,
+            editing_proxy: false,
             retry_delay,
             delay_error: None,
             cache_limit,
@@ -109,10 +137,39 @@ impl SettingsView {
     pub(super) fn network_controls(&self, cx: &Context<Self>) -> Div {
         let opts = &self.maintenance;
         let network = &self.settings.network;
-        let proxy = inset_input(&opts.proxy, cx)
-            .disabled(DataWork::busy(cx))
-            .accessibility_id("network-proxy")
-            .w_full();
+        let mode = if opts.editing_proxy {
+            ProxyChoice::Manual
+        } else {
+            ProxyChoice::current(&network.proxy)
+        };
+        let selector = segmented(
+            "network-proxy-mode",
+            [
+                (ProxyChoice::System, "跟随系统"),
+                (ProxyChoice::Manual, "手动代理"),
+                (ProxyChoice::Direct, "直连"),
+            ],
+            mode,
+            SettingsView::select_proxy,
+            cx,
+        );
+        let mut rows = vec![SettingRow::new("代理模式", selector).render(cx)];
+        if mode == ProxyChoice::Manual {
+            let proxy = inset_input(&opts.proxy, cx)
+                .disabled(DataWork::busy(cx))
+                .accessibility_id("network-proxy")
+                .w_full();
+            rows.push(
+                SettingRow::new(PROXY, proxy)
+                    .layout(RowLayout::Editor)
+                    .status(
+                        opts.network_error.as_ref().map(|e| {
+                            hint(e.clone(), cx).text_color(cx.theme().danger).into_any_element()
+                        }),
+                    )
+                    .render(cx),
+            );
+        }
         let retries = step_control(
             "network-retries",
             RETRIES,
@@ -124,18 +181,7 @@ impl SettingsView {
             },
             cx,
         );
-        let mut rows = vec![
-            SettingRow::new(PROXY, proxy)
-                .layout(RowLayout::Editor)
-                .help(PROXY_HELP)
-                .status(
-                    opts.network_error
-                        .as_ref()
-                        .map(|e| hint(e.clone(), cx).text_color(cx.theme().danger).into_any_element()),
-                )
-                .render(cx),
-            SettingRow::new(RETRIES, retries).help("设为 0 时不重试").render(cx),
-        ];
+        rows.push(SettingRow::new(RETRIES, retries).help("设为 0 时不重试").render(cx));
         if network.retry_count == 0 {
             return divided_rows(rows, cx);
         }
@@ -324,20 +370,44 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn save_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_proxy(&mut self, choice: ProxyChoice, window: &mut Window, cx: &mut Context<Self>) {
         if DataWork::busy(cx) {
             return;
         }
+        self.maintenance.network_error = None;
+        self.maintenance.editing_proxy = choice == ProxyChoice::Manual;
+        let mode = match choice {
+            ProxyChoice::System => ProxyMode::System,
+            ProxyChoice::Direct => ProxyMode::Direct,
+            ProxyChoice::Manual => {
+                if self.maintenance.proxy.read(cx).value().trim().is_empty() {
+                    cx.notify();
+                } else {
+                    self.save_proxy(window, cx);
+                }
+                return;
+            }
+        };
+        self.edit_settings(window, cx, |s| s.network.proxy = mode);
+    }
+
+    fn save_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if DataWork::busy(cx)
+            || (!self.maintenance.editing_proxy
+                && !matches!(self.settings.network.proxy, ProxyMode::Manual(_)))
+        {
+            return;
+        }
         let value = self.maintenance.proxy.read(cx).value();
-        let proxy = value.trim();
-        self.maintenance.network_error = (!proxy.is_empty())
-            .then(|| proxy.parse())
-            .transpose()
-            .map_err(|_| "请输入有效的 HTTP 代理主机和端口。".to_owned())
+        self.maintenance.network_error = value
+            .parse()
+            .map(ProxyMode::Manual)
+            .map_err(str::to_owned)
             .and_then(|proxy| {
                 if proxy != self.settings.network.proxy {
                     self.try_edit_settings(window, cx, |s| s.network.proxy = proxy)?;
                 }
+                self.maintenance.editing_proxy = false;
                 set_draft(&self.maintenance.proxy, proxy_address(&self.settings.network), window, cx);
                 Ok(())
             })
@@ -381,5 +451,8 @@ fn set_draft(
 }
 
 fn proxy_address(prefs: &NetworkPrefs) -> String {
-    prefs.proxy.as_ref().map(ToString::to_string).unwrap_or_default()
+    match &prefs.proxy {
+        ProxyMode::Manual(url) => url.to_string(),
+        _ => String::new(),
+    }
 }

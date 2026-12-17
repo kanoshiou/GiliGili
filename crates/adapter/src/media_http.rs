@@ -1,6 +1,4 @@
-use app_core::network::ProxyEnvironment;
 use http::{HeaderMap, StatusCode, header};
-use reqwest::Proxy;
 use url::Url;
 
 pub(crate) fn media_url(mut url: Url) -> Option<Url> {
@@ -23,9 +21,4 @@ pub(crate) fn is_identity(headers: &HeaderMap) -> bool {
         .get_all(header::CONTENT_ENCODING)
         .iter()
         .all(|encoding| encoding == "identity")
-}
-
-pub(crate) fn environment_proxy() -> Option<Proxy> {
-    let proxy = ProxyEnvironment::resolve(|name| std::env::var(name).ok())?;
-    Some(Proxy::custom(move |url| proxy.for_target(url)))
 }

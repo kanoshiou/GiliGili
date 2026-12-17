@@ -8,7 +8,7 @@ use async_channel::{Receiver, Sender};
 use reqwest::{Client, ResponseBuilderExt, blocking::Request, redirect::Policy};
 use tokio::task::{AbortHandle, JoinSet};
 
-use super::{Cooldowns, HttpError, REQUEST_TIMEOUT, dns, retry_error, retry_status};
+use super::{Cooldowns, HttpError, REQUEST_TIMEOUT, retry_error, retry_status};
 
 type Reply = Result<http::Response<Arc<[u8]>>, HttpError>;
 
@@ -89,20 +89,14 @@ impl Job {
 
 impl Reads {
     pub(super) fn new(
-        proxy: Option<reqwest::Proxy>,
         http2: bool,
-        use_hickory: bool,
         cooldowns: Arc<Mutex<Cooldowns>>,
         retry_delay: Duration,
     ) -> Result<Self, String> {
         let build = |redirect| {
-            let mut builder = super::client_builder(redirect, http2)
-                .no_proxy()
-                .dns_resolver(Arc::new(dns::BilibiliDns::new(use_hickory)));
-            if let Some(proxy) = &proxy {
-                builder = builder.proxy(proxy.clone());
-            }
-            builder.build().map_err(|_| "无法初始化网络客户端。".to_owned())
+            super::api_builder(redirect, http2)
+                .build()
+                .map_err(|_| "无法初始化网络客户端。".to_owned())
         };
         Self::start(build(Policy::none())?, build(Policy::limited(10))?, cooldowns, retry_delay)
     }

@@ -10,7 +10,7 @@ use url::Url;
 
 use crate::{
     bilibili::USER_AGENT,
-    media_http::{environment_proxy, is_identity, is_redirect, media_url, redirect_url},
+    media_http::{is_identity, is_redirect, media_url, redirect_url},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -22,7 +22,7 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub(crate) fn new() -> Self {
-        let mut builder = Client::builder()
+        let builder = Client::builder()
             .tls_backend_native()
             .http1_only()
             .https_only(true)
@@ -36,9 +36,6 @@ impl Transport {
             .timeout(TIMEOUT)
             .pool_idle_timeout(Duration::from_secs(15))
             .pool_max_idle_per_host(3);
-        if let Some(proxy) = environment_proxy() {
-            builder = builder.proxy(proxy);
-        }
         Self { client: builder.build() }
     }
 

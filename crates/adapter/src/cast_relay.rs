@@ -24,7 +24,7 @@ use url::Url;
 
 use crate::{
     bilibili::USER_AGENT,
-    media_http::{environment_proxy, is_identity, is_redirect, media_url, redirect_url},
+    media_http::{is_identity, is_redirect, media_url, redirect_url},
 };
 
 pub(crate) const CONTENT_FEATURES: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0";
@@ -41,7 +41,7 @@ pub(crate) struct Relay {
 }
 
 pub(crate) fn cdn_client() -> Result<Client, String> {
-    let mut builder = Client::builder()
+    let builder = Client::builder()
         .tls_backend_native()
         .http1_only()
         .https_only(true)
@@ -54,9 +54,6 @@ pub(crate) fn cdn_client() -> Result<Client, String> {
         .connect_timeout(CONNECT_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(15))
         .pool_max_idle_per_host(3);
-    if let Some(proxy) = environment_proxy() {
-        builder = builder.proxy(proxy);
-    }
     builder.build().map_err(|_| "无法初始化投屏媒体客户端。".into())
 }
 

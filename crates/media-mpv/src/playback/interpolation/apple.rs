@@ -201,7 +201,10 @@ fn supported() -> bool {
     *SUPPORTED.get_or_init(|| unsafe { gg_interpolation_supported() })
 }
 
-pub(in crate::playback) fn components(_: ComponentAction) -> Result<Components, String> {
+pub(in crate::playback) fn components(
+    _: ComponentAction,
+    _: Option<&crate::playback::ComponentDownload>,
+) -> Result<Components, String> {
     Ok(Components {
         native: supported() && crate::playback::load_library().is_ok() && registration().is_some(),
         ..Default::default()

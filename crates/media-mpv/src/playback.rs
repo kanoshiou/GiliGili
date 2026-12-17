@@ -61,8 +61,11 @@ const STATUS_PROPERTIES: &[(&str, Format)] = &[
     ("video-out-params/rotate", Format::Int64),
 ];
 
+type ComponentDownload = dyn Fn(&str) -> Result<Box<dyn io::Read>, String> + Send + Sync;
+
 #[derive(Default)]
 pub struct MpvBackend {
+    component_download: Option<Box<ComponentDownload>>,
     session: Arc<SessionSlot>,
     preview: Arc<SessionSlot>,
 }
@@ -249,6 +252,14 @@ impl SubtitlePlayback {
 }
 
 impl MpvBackend {
+    pub fn with_component_download(
+        mut self,
+        download: impl Fn(&str) -> Result<Box<dyn io::Read>, String> + Send + Sync + 'static,
+    ) -> Self {
+        self.component_download = Some(Box::new(download));
+        self
+    }
+
     fn start_in(
         slot: &Arc<SessionSlot>,
         preview: bool,
@@ -313,7 +324,7 @@ impl Backend for MpvBackend {
         &self,
         action: media_core::playback::interpolation::ComponentAction,
     ) -> Result<media_core::playback::interpolation::Components, String> {
-        interpolation::components(action)
+        interpolation::components(action, self.component_download.as_deref())
     }
 
     fn warm_up(&self) -> io::Result<()> {
@@ -392,25 +403,6 @@ impl Drop for MpvPlayer {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn use_ffmpeg_network(online: bool, live: bool, configured: impl Fn(&str) -> bool) -> bool {
-    online
-        && !live
-        && ![
-            "http_proxy",
-            "HTTP_PROXY",
-            "https_proxy",
-            "HTTPS_PROXY",
-            "all_proxy",
-            "ALL_PROXY",
-            "SSL_CERT_FILE",
-            "SSL_CERT_DIR",
-            "CURL_CA_BUNDLE",
-        ]
-        .into_iter()
-        .any(configured)
-}
-
 fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
     let reusable = config.reusable();
     let WorkerConfig {
@@ -476,20 +468,24 @@ fn run(slot: &SessionSlot, config: WorkerConfig) -> Result<(), String> {
         init.set_property("idle", "yes")?;
         init.set_property("keep-open", if live { "no" } else { "yes" })?;
         init.set_property("tls-verify", "yes")?;
-        #[cfg(target_os = "macos")]
-        if use_ffmpeg_network(online, live, |key| {
-            std::env::var_os(key).is_some_and(|value| !value.is_empty())
-        }) {
-            const CA_FILE: &str = "/etc/ssl/cert.pem";
-            if std::fs::File::open(CA_FILE)
-                .and_then(|file| file.metadata())
-                .is_ok_and(|file| file.is_file() && file.len() > 0)
+        if online {
+            init.set_option("stream-lavf-o", "http_proxy=")?;
+            init.set_option("demuxer-lavf-o", "http_proxy=")?;
+            match init.set_option("curl-enabled", "no") {
+                Ok(()) | Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
+                Err(error) => return Err(error),
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(file) = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
+                .into_iter()
+                .filter_map(|key| std::env::var(key).ok())
+                .find(|path| !path.is_empty())
             {
-                match init.set_option("curl-enabled", "no") {
-                    Ok(()) => init.set_option("tls-ca-file", CA_FILE)?,
-                    Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
-                    Err(error) => return Err(error),
-                }
+                init.set_option("tls-ca-file", file.as_str())?;
+            } else if std::env::var_os("SSL_CERT_DIR").is_none()
+                && std::path::Path::new("/etc/ssl/cert.pem").is_file()
+            {
+                init.set_option("tls-ca-file", "/etc/ssl/cert.pem")?;
             }
         }
         #[cfg(test)]

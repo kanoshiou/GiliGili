@@ -1,5 +1,3 @@
-#[cfg(target_os = "linux")]
-mod desktop_proxy;
 mod dns;
 mod reads;
 
@@ -19,7 +17,7 @@ use std::{
 };
 
 use reqwest::{
-    IntoUrl, Method, Proxy, StatusCode,
+    IntoUrl, Method, StatusCode,
     blocking::{Body, Client, ClientBuilder, RequestBuilder, Response, multipart::Form},
     header::{self, HeaderName, HeaderValue},
     redirect::Policy,
@@ -29,7 +27,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use url::Url;
 
-use super::USER_AGENT;
+use crate::proxy::ExternalClient;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -144,8 +142,7 @@ pub(super) struct Transport {
     pub(super) replay: bool,
     clients: Arc<Clients>,
     revision: Arc<AtomicU64>,
-    api_proxy: Option<Proxy>,
-    manual_proxy: Option<Proxy>,
+    proxy: ProxyMode,
     http2: bool,
     retry_count: u8,
     retry_delay: Duration,
@@ -282,63 +279,43 @@ fn check_response_status(
 }
 
 impl Transport {
-    pub(super) fn new(prefs: &NetworkPrefs) -> Result<Self, String> {
-        let manual_proxy = prefs
-            .proxy
-            .as_ref()
-            .map(|proxy| Proxy::all(proxy.as_url().clone()))
-            .transpose()
-            .map_err(|_| "无法设置 HTTP 代理。".to_owned())?;
-        let api_proxy = manual_proxy.clone().or_else(https_environment_proxy);
+    pub(super) fn new(prefs: &NetworkPrefs) -> Self {
         let retry_delay =
             Duration::from_millis(prefs.retry_delay_ms.min(NetworkPrefs::MAX_RETRY_DELAY_MS));
-        Ok(Self {
+        Self {
             clients: Arc::default(),
-            api_proxy,
+            proxy: prefs.proxy.clone(),
             revision: Arc::default(),
             #[cfg(feature = "memory-soak")]
             replay: false,
-            manual_proxy,
             http2: prefs.http2,
             retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
             retry_delay,
             cooldowns: Arc::default(),
-        })
+        }
     }
 
-    fn build(&self, redirect: Policy, http2: bool) -> Result<Client, String> {
-        let builder = client_builder(redirect, http2)
-            .no_proxy()
-            .dns_resolver(Arc::new(dns::BilibiliDns::new(self.manual_proxy.is_none())));
-        build_client(builder, self.api_proxy.clone())
+    fn build(redirect: Policy, http2: bool) -> Result<Client, String> {
+        ClientBuilder::from(api_builder(redirect, http2))
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|_| "无法初始化网络客户端。".to_owned())
     }
 
     fn direct(&self) -> Result<&Client, HttpError> {
-        initialized(&self.clients.direct, || self.build(Policy::none(), self.http2))
+        initialized(&self.clients.direct, || Self::build(Policy::none(), self.http2))
     }
 
     fn reads(&self) -> Result<&reads::Reads, HttpError> {
         initialized(&self.clients.reads, || {
-            reads::Reads::new(
-                self.api_proxy.clone(),
-                self.http2,
-                self.manual_proxy.is_none(),
-                Arc::clone(&self.cooldowns),
-                self.retry_delay,
-            )
+            reads::Reads::new(self.http2, Arc::clone(&self.cooldowns), self.retry_delay)
         })
     }
 
     pub(super) fn update_requests(&self) -> Result<UpdateRequests, String> {
-        let proxy = self.manual_proxy.clone().or_else(https_environment_proxy);
-        let builder = client_builder(Policy::none(), self.http2);
-        #[cfg(target_os = "linux")]
-        let (builder, use_desktop_proxy) = (builder.no_proxy(), proxy.is_none());
         Ok(UpdateRequests {
             transport: self.clone(),
-            client: build_client(builder, proxy)?,
-            #[cfg(target_os = "linux")]
-            use_desktop_proxy,
+            client: ExternalClient::new(&self.proxy, self.http2, REQUEST_TIMEOUT)?,
         })
     }
 
@@ -395,73 +372,20 @@ impl Transport {
 #[derive(Clone)]
 pub(super) struct UpdateRequests {
     transport: Transport,
-    client: Client,
-    #[cfg(target_os = "linux")]
-    use_desktop_proxy: bool,
+    client: ExternalClient,
 }
 
 impl UpdateRequests {
     pub(super) fn get(&self, url: Url) -> Result<Request<'_>, String> {
-        let client = Cow::Borrowed(&self.client);
-        #[cfg(target_os = "linux")]
-        let client = if self.use_desktop_proxy
-            && let Some(proxy) = desktop_proxy::lookup(&url)?
-        {
-            Cow::Owned(build_client(
-                client_builder(Policy::none(), self.transport.http2),
-                Some(proxy),
-            )?)
-        } else {
-            client
-        };
+        let client = self.client.for_url(&url)?;
         Ok(self.transport.request(Method::GET, url, Route::Fixed(client)))
     }
 }
 
-fn client_builder(redirect: Policy, http2: bool) -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder()
-        .tls_backend_native()
-        .user_agent(USER_AGENT)
-        .https_only(true)
-        .redirect(redirect)
-        .referer(false)
-        .retry(reqwest::retry::never());
-    if http2 { builder } else { builder.http1_only() }
-}
-
-fn build_client(builder: reqwest::ClientBuilder, proxy: Option<Proxy>) -> Result<Client, String> {
-    let builder = if let Some(proxy) = proxy {
-        builder.proxy(proxy)
-    } else {
-        builder
-    };
-    ClientBuilder::from(builder)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| "无法初始化网络客户端。".to_owned())
-}
-
-fn https_environment_proxy() -> Option<Proxy> {
-    if std::env::var_os("REQUEST_METHOD").is_some() {
-        return None;
-    }
-    [("HTTPS_PROXY", "https_proxy"), ("ALL_PROXY", "all_proxy")]
-        .into_iter()
-        .filter_map(|(upper, lower)| std::env::var(upper).or_else(|_| std::env::var(lower)).ok())
-        .find_map(|value| https_proxy(&value))
-}
-
-fn https_proxy(value: &str) -> Option<Proxy> {
-    let uri: http::Uri = value.parse().ok()?;
-    uri.authority()?;
-    match uri.scheme_str() {
-        None | Some("http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h") => {
-            Proxy::https(value)
-                .ok()
-                .map(|proxy| proxy.no_proxy(reqwest::NoProxy::from_env()))
-        }
-        _ => None,
-    }
+fn api_builder(redirect: Policy, http2: bool) -> reqwest::ClientBuilder {
+    crate::proxy::client_builder(redirect, http2)
+        .no_proxy()
+        .dns_resolver(Arc::new(dns::BilibiliDns::default()))
 }
 
 fn carries_credentials(request: &reqwest::blocking::Request) -> bool {
@@ -484,10 +408,10 @@ impl Route<'_> {
     fn client<'a>(&'a self, transport: &'a Transport, follow: bool) -> Result<&'a Client, HttpError> {
         match self {
             Self::FollowRedirects if follow => initialized(&transport.clients.redirect, || {
-                transport.build(Policy::limited(10), transport.http2)
+                Transport::build(Policy::limited(10), transport.http2)
             }),
             Self::Grpc if transport.http2 => {
-                initialized(&transport.clients.grpc, || transport.build(Policy::none(), false))
+                initialized(&transport.clients.grpc, || Transport::build(Policy::none(), false))
             }
             Self::Fixed(client) => Ok(client.as_ref()),
             _ => transport.direct(),
@@ -803,8 +727,54 @@ mod tests {
     }
 
     #[test]
+    fn only_external_requests_use_the_selected_proxy() {
+        use std::{net::TcpListener, process::Command};
+
+        const CHILD: &str = "GILIGILI_PROXY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .env("HTTPS_PROXY", format!("http://{}", proxy.local_addr().unwrap()))
+                .env_remove("REQUEST_METHOD")
+                .env_remove("NO_PROXY")
+                .env_remove("no_proxy")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+            proxy.set_nonblocking(true).unwrap();
+            assert!(proxy.accept().is_ok());
+            assert_eq!(proxy.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            return;
+        }
+
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let manual = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        manual.set_nonblocking(true).unwrap();
+        let url = Url::parse(&format!("https://{}/", origin.local_addr().unwrap())).unwrap();
+        let timeout = Duration::from_millis(250);
+        for mode in [
+            ProxyMode::System,
+            ProxyMode::Direct,
+            ProxyMode::Manual(manual.local_addr().unwrap().to_string().parse().unwrap()),
+            ProxyMode::Manual(format!("socks5://{}", manual.local_addr().unwrap()).parse().unwrap()),
+        ] {
+            let prefs = NetworkPrefs { proxy: mode.clone(), ..Default::default() };
+            let transport = Transport::new(&prefs);
+            let _ = transport.get(url.clone()).timeout(timeout).no_retry().call();
+            assert!(origin.accept().is_ok(), "{mode:?}");
+            let updates = transport.update_requests().unwrap();
+            let _ = updates.get(url.clone()).unwrap().timeout(timeout).no_retry().call();
+            assert_eq!(origin.accept().is_ok(), matches!(mode, ProxyMode::Direct));
+            assert_eq!(manual.accept().is_ok(), matches!(mode, ProxyMode::Manual(_)));
+        }
+    }
+
+    #[test]
     fn cooldown_covers_other_queries_to_the_same_endpoint() {
-        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        let transport = Transport::new(&NetworkPrefs::default());
         let first = Url::parse("https://api.bilibili.com/x/feed?number=1").unwrap();
         let second = Url::parse("https://api.bilibili.com/x/feed?number=2").unwrap();
         let other_path = Url::parse("https://api.bilibili.com/x/other").unwrap();
@@ -824,7 +794,7 @@ mod tests {
 
     #[test]
     fn cooldown_survives_a_poisoned_lock() {
-        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        let transport = Transport::new(&NetworkPrefs::default());
         let url = Url::parse("https://api.bilibili.com/x/feed").unwrap();
         cool_down(&transport.cooldowns, &url, CooldownReason::RateLimited, Duration::MAX);
 
@@ -846,7 +816,7 @@ mod tests {
     fn business_codes_set_their_own_cooldown_durations() {
         use CooldownReason::{RateLimited, RiskControl};
 
-        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        let transport = Transport::new(&NetworkPrefs::default());
         for (code, reason, seconds) in [
             (-352, RiskControl, 5),
             (-412, RiskControl, 5),
@@ -869,7 +839,7 @@ mod tests {
     fn response_cooldown_uses_status_and_retry_after_from_bilibili() {
         use CooldownReason::{RateLimited, RiskControl};
 
-        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        let transport = Transport::new(&NetworkPrefs::default());
         let host = "api.bilibili.com";
         for (index, (status, header, reason, seconds)) in [
             (412, None, RiskControl, 5),

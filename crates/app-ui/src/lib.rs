@@ -2602,17 +2602,17 @@ impl Render for MainView {
     }
 }
 
-pub fn run(
+pub fn run<B: Backend + 'static>(
     local: impl LocalData<Settings> + 'static,
-    playback_backend: impl Backend + 'static,
+    playback_backend: impl FnOnce(&app_core::NetworkPrefs) -> B + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
     run_with(local, playback_backend, connect, false, |_, _| {});
 }
 
-fn run_with(
+fn run_with<B: Backend + 'static>(
     local: impl LocalData<Settings> + 'static,
-    playback_backend: impl Backend + 'static,
+    playback_backend: impl FnOnce(&app_core::NetworkPrefs) -> B + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
     background: bool,
     started: impl FnOnce(&mut Window, &mut Context<MainView>) + 'static,
@@ -2710,7 +2710,7 @@ fn run_with(
             settings.media.system_media.enabled = false;
         }
         cx.set_global(history);
-        Services::install(api, local.clone(), Arc::new(playback_backend), cx);
+        Services::install(api, local.clone(), Arc::new(playback_backend(&settings.network)), cx);
         AccountChanges::on_publish(watch_sync::reconcile, cx);
         media_session::init(settings.media.system_media, cx);
         let incognito = Incognito::from_settings(&settings);
