@@ -12,12 +12,14 @@ GiliGili is a third-party Bilibili desktop client built with Rust and GPUI for m
 
 ## Features
 
-- Browse recommendations, trending videos, categories, and updates from creators you follow. Search for videos, anime, live streams, and creators.
-- Watch videos and live streams. Adjust video quality, playback speed, scrolling comments (danmaku), and subtitles. Use picture-in-picture or cast to a DLNA device.
-- Scan a QR code with the Bilibili app to sign in. Save multiple accounts and choose which one to use for recommendations, watch history, and other features.
-- Manage favorites, your Watch Later queue, watch history, and the anime series you follow. Download videos for offline viewing.
+- **Multiple accounts** — Separate account settings for social activity, recommendations and search, watch history, and playback. Recommendations and search also support guest mode.
+- **Recommendations** — Mobile, web, and desktop feeds with filters for title, category, duration, view count, and like ratio.
+- **Desktop controls** — Multiple windows, picture-in-picture, custom keyboard shortcuts, and trackpad gestures. Returning to a list restores its filters and scroll position.
+- **Video and live streaming** — Quality selection, on-screen comments (danmaku), and casting. On-demand videos also support subtitle import and export, navigation from AI summaries, and SponsorBlock.
+- **Offline playback** — Batch and audio-only downloads, local search, browsing by collection, and separate updates for danmaku and subtitles.
+- **Posts and messages** — Image and text posts with optional scheduling, threaded comments, direct messages, and interaction notifications.
 
-For more details, see the [full feature list](docs/FEATURES.md) (in Chinese).
+See the [full feature list](docs/FEATURES.md) (in Chinese). Some features depend on the video and your account permissions.
 
 ## Installation
 
@@ -36,7 +38,9 @@ open "/Applications/GiliGili.app"
 
 ### Windows (x64)
 
-Download and run `giligili-windows-x64.exe`. The current installer is unsigned, so Edge and other browsers may block the download. If you trust the download, select **Keep** to continue.
+Install GiliGili from the [Microsoft Store](https://apps.microsoft.com/detail/9nwjwfppwdzq).
+
+Alternatively, download and run `giligili-windows-x64.exe`. The current installer is unsigned, so Edge and other browsers may block the download. If you trust the download, select **Keep** to continue.
 
 ### Linux (x86-64)
 
