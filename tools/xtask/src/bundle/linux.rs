@@ -1,3 +1,5 @@
+mod dependencies;
+
 use super::{Bundle, execute, read, root, scripts};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -53,39 +55,13 @@ fn build_xkbcommon(dir: &Path, app: &Path) -> Result<PathBuf> {
     Ok(build)
 }
 
-fn playback_libraries(mpv: &Path) -> Result<Vec<PathBuf>> {
-    let dependencies = read(Command::new("ldd").env("LC_ALL", "C").arg(mpv))?;
-    let mut libraries = vec![mpv.to_owned()];
-    for line in dependencies.lines() {
-        let Some((name, path)) = line.trim().split_once(" => ") else {
-            continue;
-        };
-        ensure!(path != "not found", "Missing libmpv dependency {name}");
-        if matches!(
-            name,
-            "libasound.so.2"
-                | "libpipewire-0.3.so.0"
-                | "libjack.so.0"
-                | "libusb-1.0.so.0"
-                | "libfribidi.so.0"
-                | "libharfbuzz.so.0"
-                | "libgpg-error.so.0"
-                | "libcom_err.so.2"
-        ) {
-            let (path, _) = path.rsplit_once(" (").context("Invalid ldd output")?;
-            libraries.push(PathBuf::from(path));
-        }
-    }
-    Ok(libraries)
-}
-
 pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     let library = match std::env::var_os("MPV_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir).join("libmpv.so.2"),
         None => crate::mpv::cached_library()?,
     };
     ensure!(library.is_file(), "Missing {}", library.display());
-    let libraries = playback_libraries(&library)?;
+    let libraries = dependencies::playback_libraries(&library)?;
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let app = dir.join("GiliGili.AppDir");
@@ -125,6 +101,9 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     let licenses = app.join("usr/share/licenses/iconoir");
     fs::create_dir_all(&licenses)?;
     fs::copy(root().join("crates/ui-kit/assets/iconoir/LICENSE"), licenses.join("LICENSE"))?;
+    let ass = app.join("usr/share/licenses/libass");
+    fs::create_dir_all(&ass)?;
+    fs::copy(library.with_file_name("libass.LICENSE"), ass.join("LICENSE"))?;
     let desktop = dir.join("giligili.desktop");
     let template = fs::read_to_string(scripts("linux").join("giligili.desktop"))?;
     fs::write(
@@ -141,6 +120,9 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     let xkb = build_xkbcommon(dir, &app)?;
     let mut deploy = tool(linuxdeploy);
     deploy.env("LD_LIBRARY_PATH", xkb);
+    for name in dependencies::HOST {
+        deploy.arg("--exclude-library").arg(format!("{name}.so*"));
+    }
     for path in &libraries {
         deploy.arg("--library").arg(path);
     }
@@ -158,10 +140,7 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
             .arg(scripts("linux").join("AppRun")),
     )?;
     let lib = app.join("usr/lib");
-    for path in &libraries {
-        let bundled = lib.join(path.file_name().context("Missing library name")?);
-        ensure!(bundled.is_file(), "Missing {}", bundled.display());
-    }
+    dependencies::verify(&app, &dir.join("bin/patchelf"))?;
     unsafe { libmpv2_sys::verify(&lib.join("libmpv.so.2")) }.context("Cannot load bundled libmpv")?;
     execute(
         tool(appimagetool)

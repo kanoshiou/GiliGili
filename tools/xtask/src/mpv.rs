@@ -72,7 +72,7 @@ fn verify_output(library: &Path) -> Result<()> {
     if cfg!(target_os = "macos") {
         verify_mpv(library)?;
     } else if cfg!(target_os = "linux") {
-        ensure!(library.with_file_name("libpipewire-0.3.so.0").is_file(), "Missing PipeWire");
+        ensure!(library.with_file_name("libass.LICENSE").is_file(), "Missing libass license");
     }
     Ok(())
 }

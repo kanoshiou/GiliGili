@@ -126,7 +126,7 @@ jobs:
             build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
-            libasound2-dev libass-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
+            libasound2-dev libfribidi-dev libharfbuzz-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
             libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
 
       - name: Install AppImage build tools
@@ -153,7 +153,7 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in
-            Linux) packages=(libass gnutls libva vdpau alsa libpulse) ;;
+            Linux) packages=(fribidi harfbuzz freetype2 fontconfig gnutls libva vdpau alsa libpulse) ;;
             macOS) packages=(libass gnutls libcurl) ;;
             Windows) packages=(libass shaderc spirv-cross-c-shared) ;;
           esac

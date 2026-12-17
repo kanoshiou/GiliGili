@@ -28,7 +28,7 @@ case $(uname -s) in
         ffmpeg=(--enable-gnutls --enable-vaapi --enable-vdpau --enable-filter=scale_vaapi)
         mpv=(-Dgpl=true -Ddrm=enabled -Dx11=enabled -Dgl-x11=enabled -Degl=enabled
             -Dvdpau=enabled -Dvaapi=enabled
-            -Dvaapi-drm=enabled -Dvaapi-x11=enabled -Dalsa=enabled -Dpulse=enabled -Dpipewire=enabled)
+            -Dvaapi-drm=enabled -Dvaapi-x11=enabled -Dalsa=enabled -Dpulse=enabled -Dpipewire=disabled -Djack=disabled)
         library=lib/libmpv.so.2
         ;;
     MINGW*)
@@ -64,7 +64,7 @@ fi
 if [[ $OSTYPE == linux* ]]; then
     fetch libdrm https://dri.freedesktop.org/libdrm/libdrm-2.4.120.tar.xz 3bf55363f76c7250946441ab51d3a6cc0ae518055c0ff017324ab76cdefb327a
     fetch libdisplay-info https://deb.debian.org/debian/pool/main/libd/libdisplay-info/libdisplay-info_0.2.0.orig.tar.bz2 f6cf2ddbba3753ae38de5113d1fcb8fab977dfaf5fb07b38cd68d8482765e208
-    fetch pipewire https://codeload.github.com/PipeWire/pipewire/tar.gz/refs/tags/0.3.65 bb76f938136d0ce8c35bffa99e002dc2dbaeab5e14c6c34154e7f750013d1d6b
+    fetch libass https://codeload.github.com/libass/libass/tar.gz/refs/tags/0.17.4 c287d180d93dc9c9021872574b618ac49027e84cc90e1289318b1ee68bb42251
 fi
 
 export PKG_CONFIG_PATH="$PWD/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -124,12 +124,8 @@ sed -i.bak "/^Libs:/s/$/ -l$cxx/" deps/lib/pkgconfig/libplacebo.pc
 if [[ $OSTYPE == linux* ]]; then
     build libdrm --default-library=static -Dtests=false
     build libdisplay-info --default-library=static
-    "${meson[@]}" setup pipewire-build pipewire --prefix=/usr --buildtype=release -Ddebug=false \
-        -Dauto_features=disabled -Ddbus=disabled -Dexamples=disabled -Dtests=disabled '-Dsession-managers=[]'
-    "${meson[@]}" compile -C pipewire-build pipewire-0.3
-    cp -L pipewire-build/src/pipewire/libpipewire-0.3.so.0 ../build/
-    strip --strip-unneeded ../build/libpipewire-0.3.so.0
-    export PKG_CONFIG_PATH="$PWD/pipewire-build/meson-uninstalled:$PKG_CONFIG_PATH"
+    build libass --default-library=static -Dfontconfig=enabled -Dasm=enabled
+    cp libass/COPYING ../build/libass.LICENSE
 fi
 export LDFLAGS="${LDFLAGS:-} $link_flags"
 build mpv -Dlua=disabled -Dlibmpv=true -Dcplayer=false -Db_lundef=true -Dbuild-date=false -Diconv=enabled \
