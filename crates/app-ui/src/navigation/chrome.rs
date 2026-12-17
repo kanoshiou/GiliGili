@@ -4,7 +4,7 @@ use std::{
 };
 
 use app_core::{
-    accounts::{Identity, Purpose},
+    accounts::Purpose,
     space::account::ProfileSummary,
 };
 use gpui_kit::{
@@ -687,10 +687,10 @@ impl MainView {
     pub(crate) fn main_account<'a>(&self, cx: &'a App) -> (String, Option<&'a ProfileSummary>) {
         let accounts = self.account_view.read(cx);
         match accounts.snapshot() {
-            Ok(saved) => match saved.selected(Purpose::Main) {
-                Identity::Guest => ("游客".into(), None),
-                identity => (saved.label(identity), accounts.summary(identity)),
-            },
+            Ok(saved) => {
+                let identity = saved.selected(Purpose::Main);
+                (saved.label(identity), accounts.summary(identity))
+            }
             Err(_) => ("账号不可用".into(), None),
         }
     }

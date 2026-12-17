@@ -1434,7 +1434,7 @@ impl DynamicsView {
     fn check_visibility(&mut self, id: DynamicId, delay: Duration, cx: &mut Context<Self>) {
         let api = self.api.clone();
         if delay.is_zero() {
-            self.notice = Some("正在以游客身份检查动态…".into());
+            self.notice = Some("正在检查动态在游客模式下是否可见…".into());
         }
         self.visibility_check = Some(cx.spawn(async move |view, cx| {
             if !delay.is_zero() {
@@ -1449,8 +1449,8 @@ impl DynamicsView {
             let _ = view.update(cx, |view, cx| {
                 view.visibility_check.take();
                 view.notice = Some(match result {
-                    Ok(true) => "游客可以查看此动态。".into(),
-                    Ok(false) => "游客无法查看此动态。".into(),
+                    Ok(true) => "游客模式下可查看此动态。".into(),
+                    Ok(false) => "游客模式下无法查看此动态。".into(),
                     Err(error) => format!("无法确认动态可见性。{error}"),
                 });
                 cx.notify();

@@ -1182,7 +1182,10 @@ impl DetailView {
             Vec::new()
         };
         let lookup_part = !part_candidates.is_empty();
-        let watch_revision = watch_plan.as_ref().map(watch::Plan::revision);
+        let watch_revision = watch_plan
+            .as_ref()
+            .map(watch::Plan::revision)
+            .or_else(|| resume_online.then(|| AccountChanges::revision(cx, Purpose::History)));
         let resolve_context = lookup_part || watch_plan.as_ref().is_some_and(watch::Plan::can_merge);
         if let Some(mut tracking) = self.watch.take() {
             tracking.flush(cx);
@@ -1269,14 +1272,17 @@ impl DetailView {
                         Some(plan) => plan.resolve(&api, &executor).await,
                         None => None,
                     };
+                    let history = resume_online
+                        .then(|| api.playback_account_for(Purpose::History).ok())
+                        .flatten()
+                        .filter(|account| account.authenticated);
                     let last_part = if lookup_part {
-                        api.playback_account_for(Purpose::Main)
-                            .ok()
-                            .filter(|account| account.authenticated)
-                            .and_then(|account| account.cookie)
+                        history
+                            .as_ref()
+                            .and_then(|account| account.cookie.as_ref())
                             .and_then(|cookie| {
                                 api.subtitles()
-                                    .last_watched_part(&request_bvid, cid, &cookie)
+                                    .last_watched_part(&request_bvid, cid, cookie)
                                     .ok()
                                     .flatten()
                             })
@@ -1299,10 +1305,15 @@ impl DetailView {
                         account
                     };
                     let request = request_for(account, selected);
-                    let catalog = resolve_catalog(prefetched, &request, trace, || {
+                    let mut catalog = resolve_catalog(prefetched, &request, trace, || {
                         fetch_catalog(&request, &api, trace)
                     })
                     .await?;
+                    if resume_online
+                        && !history.is_some_and(|account| account.uid == catalog.account_uid)
+                    {
+                        catalog.resume_position = None;
+                    }
                     Ok((
                         ResolvedPlayback::Online(Box::new(catalog), profile),
                         request.bvid,
@@ -1335,7 +1346,7 @@ impl DetailView {
                                 .as_ref()
                                 .is_some_and(|decision| !decision.tracking.load_is_current(cx))
                         {
-                            if merge_resume {
+                            if merge_resume || resume_online {
                                 view.playback = Playback::Idle;
                                 view.refresh_position(cx);
                                 view.play_from(Start { position: None, ..start }, window, cx);

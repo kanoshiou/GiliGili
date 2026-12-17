@@ -146,7 +146,7 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
                 NoAction,
             )
             .disabled(true),
-            MenuItem::action("匿名推荐与搜索", ShellAction::RecommendAnonymous)
+            MenuItem::action(shell::GUEST_RECOMMENDATIONS, ShellAction::RecommendAnonymous)
                 .checked(state.account.guest == Some(true))
                 .disabled(state.account.guest.is_none()),
             MenuItem::action("管理账号", OpenSettings::Section(Section::Accounts)),

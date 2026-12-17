@@ -60,8 +60,8 @@ impl AuthGateEmptyState {
             ),
             Self::History if accounts.as_ref().is_ok_and(|accounts| !accounts.is_empty()) => (
                 IconName::ListVideo,
-                "观看记录当前为匿名",
-                "「观看记录」用途已设为匿名，切换账号即可同步平台历史。",
+                "观看记录正在使用游客模式",
+                "切换到已登录账号即可查看 B 站观看记录。",
             ),
             Self::History => (
                 IconName::ListVideo,

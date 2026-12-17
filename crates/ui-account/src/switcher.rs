@@ -102,7 +102,7 @@ fn account_menu(
             )
         });
         let rows = choices
-            .chain([(Identity::Guest, "switch-guest".into(), "匿名 / 游客模式")])
+            .chain([(Identity::Guest, "switch-guest".into(), super::GUEST_MODE)])
             .map(|(identity, id, name)| {
                 let selected = !is_split && identity == main;
                 let profile = accounts.summary(identity);

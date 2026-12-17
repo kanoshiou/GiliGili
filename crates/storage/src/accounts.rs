@@ -528,6 +528,33 @@ mod tests {
     }
 
     #[test]
+    fn guest_history_and_playback_survive_restart_without_using_main_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(AccountStore::FILENAME);
+        let store = AccountStore::open(&path).unwrap();
+        let first = qr_session(1);
+        store.login(LoginRequest::Add, &first).unwrap();
+        let main = Identity::Saved(first.account().mid);
+        store.select_identity(Some(Purpose::History), Identity::Guest).unwrap();
+        assert_eq!(store.selected(Purpose::Playback).unwrap(), main);
+        store.select_identity(Some(Purpose::Playback), Identity::Guest).unwrap();
+        drop(store);
+
+        let store = AccountStore::open(&path).unwrap();
+        assert_eq!(store.selected(Purpose::Main).unwrap(), main);
+        assert_eq!(store.selected(Purpose::Recommendations).unwrap(), main);
+        let history = AccountSelection::read(&store, Purpose::History, AccountScope::SavedOnly).unwrap();
+        assert_eq!(history.identity, Identity::Guest);
+        assert!(history.session.is_none());
+        let playback =
+            AccountSelection::read(&store, Purpose::Playback, AccountScope::IncludeGuest).unwrap();
+        assert_eq!(playback.identity, Identity::Guest);
+        let account = PlaybackAccount::from_session(playback.session, playback.buvid);
+        assert!(!account.authenticated);
+        assert!(account.cookie.is_none());
+    }
+
+    #[test]
     fn promoting_an_account_moves_only_following_purposes() {
         let directory = tempfile::tempdir().unwrap();
         let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();

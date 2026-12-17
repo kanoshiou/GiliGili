@@ -1041,7 +1041,7 @@ impl CommentsView {
             return;
         };
         let api = self.api.clone();
-        self.row_notice = Some((id, "正在用游客身份检查可见性…".into()));
+        self.row_notice = Some((id, "正在检查评论在游客模式下是否可见…".into()));
         let task = cx.spawn(async move |view, cx| {
             if automatic {
                 cx.background_executor().timer(Duration::from_secs(8)).await;
@@ -1055,9 +1055,9 @@ impl CommentsView {
                 view.row_notice = Some((
                     id,
                     match result {
-                        Ok(true) => format!("评论 {id} 对游客可见。"),
+                        Ok(true) => format!("游客模式下可见评论 {id}。"),
                         Ok(false) | Err(RequestError::Unavailable(_)) => {
-                            format!("游客暂时看不到评论 {id}。")
+                            format!("游客模式下暂时看不到评论 {id}。")
                         }
                         Err(error) => format!("无法检查评论 {id}。{error}"),
                     },

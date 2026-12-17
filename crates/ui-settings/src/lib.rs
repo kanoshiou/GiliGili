@@ -175,6 +175,7 @@ impl SettingsView {
                     "账号管理",
                     "分场景指定账号",
                     "添加账号",
+                    account_view::GUEST_MODE,
                     "匿名",
                 ]
                 .into_iter()
@@ -378,7 +379,7 @@ impl SettingsView {
             row(
                 Card::Comments,
                 "发布后防吞检测",
-                "发布后以游客身份检查内容是否可见。",
+                "发布后检查内容在游客模式下是否可见。",
                 self.settings_toggle(
                     "interaction-visibility-check",
                     "发布后防吞检测",

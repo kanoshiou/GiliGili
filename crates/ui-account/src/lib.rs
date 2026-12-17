@@ -49,7 +49,7 @@ use ui_kit::ui::{
 
 use login::LoginIntent;
 
-const ANONYMOUS: &str = "匿名";
+pub const GUEST_MODE: &str = "游客模式";
 const PROFILE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct SavedAccounts {
@@ -91,7 +91,7 @@ impl SavedAccounts {
     pub fn history_sync_hint(&self) -> Option<String> {
         let history = self.selected(Purpose::History);
         match history {
-            Identity::Guest => Some("未选择观看记录账号".into()),
+            Identity::Guest => Some("游客模式下暂停同步".into()),
             _ if history == self.selected(Purpose::Main) => None,
             Identity::Saved(_) => Some(format!("同步至 {}", self.label(history))),
         }
@@ -114,16 +114,15 @@ impl SavedAccounts {
             Purpose::Playback => "取流",
             _ => purpose.label(),
         };
-        if id == Identity::Guest && purpose != Purpose::Recommendations {
-            format!("{label}未指定")
-        } else {
-            format!("{label}使用 {}", self.label(id))
+        match id {
+            Identity::Guest => format!("{label}使用{GUEST_MODE}"),
+            Identity::Saved(_) => format!("{label}使用 {}", self.label(id)),
         }
     }
 
     pub fn label(&self, identity: Identity) -> String {
         match identity {
-            Identity::Guest => ANONYMOUS.into(),
+            Identity::Guest => GUEST_MODE.into(),
             Identity::Saved(uid) => self
                 .accounts
                 .iter()
@@ -735,9 +734,9 @@ impl AccountView {
                         .line_height(px(22.))
                         .child(format!("{}（UID {}）", account.name, account.mid))
                         .child(div().mt_2().child(if logout {
-                            "此操作会注销 B 站会话并删除本机信息。此账号的用途将切换为匿名。"
+                            "此操作会注销 B 站会话并删除本机信息。使用此账号的场景将切换到游客模式。"
                         } else {
-                            "此操作会删除本机登录信息。此账号的用途将切换为匿名。"
+                            "此操作会删除本机登录信息。使用此账号的场景将切换到游客模式。"
                         })),
                 )
                 .footer(
@@ -1046,21 +1045,17 @@ impl Render for AccountView {
                                 palette,
                             }
                         })
+                        .chain([AccountOption {
+                            identity: Identity::Guest,
+                            name: GUEST_MODE.into(),
+                            avatar_url: None,
+                            palette,
+                        }])
                         .collect::<Vec<_>>();
                     let purposes = snapshot
                         .assignments()
                         .filter(|(purpose, _)| *purpose != Purpose::Main)
                         .map(|(purpose, current)| {
-                            let mut options = options.clone();
-                            if purpose == Purpose::Recommendations {
-                                options.push(AccountOption {
-                                    identity: Identity::Guest,
-                                    name: ANONYMOUS.into(),
-                                    avatar_url: None,
-                                    palette,
-                                });
-                            }
-
                             div()
                                 .min_w_0()
                                 .flex_1()
@@ -1075,13 +1070,8 @@ impl Render for AccountView {
                                 ))
                                 .child(self.purpose_picker(
                                     purpose,
-                                    if current == Identity::Guest && purpose != Purpose::Recommendations
-                                    {
-                                        "未指定".into()
-                                    } else {
-                                        snapshot.label(current)
-                                    },
-                                    options,
+                                    snapshot.label(current),
+                                    options.clone(),
                                     current,
                                     cx,
                                 ))
@@ -1137,7 +1127,7 @@ mod tests {
         saved.assignments[Purpose::History.index()] = Identity::Saved(NonZeroU64::new(2).unwrap());
         assert_eq!(saved.history_sync_hint().as_deref(), Some("同步至 UID 2"));
         saved.assignments[Purpose::History.index()] = Identity::Guest;
-        assert_eq!(saved.history_sync_hint().as_deref(), Some("未选择观看记录账号"));
+        assert_eq!(saved.history_sync_hint().as_deref(), Some("游客模式下暂停同步"));
     }
 
     #[cfg(debug_assertions)]
@@ -1206,6 +1196,8 @@ mod tests {
             assignments: [Identity::Saved(NonZeroU64::MIN); Purpose::ALL.len()],
         };
         assert_eq!(saved.scenario_summary(), "全部跟随主账号");
+        saved.assignments[Purpose::Playback.index()] = Identity::Guest;
+        assert_eq!(saved.scenario_summary(), "取流使用游客模式");
         saved.assignments[Purpose::Playback.index()] = Identity::Saved(NonZeroU64::new(2).unwrap());
         assert_eq!(saved.scenario_summary(), "取流使用 UID 2");
         saved.assignments[Purpose::Recommendations.index()] = Identity::Guest;

@@ -16,6 +16,8 @@ use crate::{
 
 use super::Desktop;
 
+pub(super) const GUEST_RECOMMENDATIONS: &str = "使用游客模式推荐与搜索";
+
 #[derive(Clone, PartialEq, Eq, gpui_kit::Action)]
 #[action(no_json)]
 pub(crate) enum ShellAction {
@@ -242,7 +244,7 @@ pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction
     ]);
     if let Some(guest) = cx.global::<Shell>().accounts.guest {
         items.push(TrayItem::Separator);
-        items.push(item("匿名推荐与搜索", ShellAction::RecommendAnonymous, Some(guest)));
+        items.push(item(GUEST_RECOMMENDATIONS, ShellAction::RecommendAnonymous, Some(guest)));
     }
     items.extend([
         TrayItem::Separator,
