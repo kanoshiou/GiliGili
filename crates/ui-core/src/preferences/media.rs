@@ -152,20 +152,11 @@ pub struct PlaybackLayouts {
     pub live: PlaybackLayout,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EnhancementPrefs {
     pub anime: Option<EnhancementTier>,
     pub general: Option<EnhancementTier>,
-}
-
-impl Default for EnhancementPrefs {
-    fn default() -> Self {
-        Self {
-            anime: Some(EnhancementTier::Quality),
-            general: Some(EnhancementTier::Performance),
-        }
-    }
 }
 
 impl EnhancementPrefs {
@@ -603,19 +594,19 @@ mod tests {
         let mut prefs = MediaPrefs::default();
         let anime = Some(SeasonKind::Anime);
         let policy = prefs.enhancement;
-        assert_eq!(policy.resolve(anime, None), Mode::Anime4kM);
+        assert_eq!(policy.resolve(anime, None), Mode::Off);
         for kind in [None, Some(SeasonKind::Film), Some(SeasonKind::Course)] {
-            assert_eq!(policy.resolve(kind, None), Mode::Fsrcnnx);
+            assert_eq!(policy.resolve(kind, None), Mode::Off);
         }
         assert_eq!(policy.resolve(anime, Some(General(Quality))), Mode::ArtCnnC4F16);
         assert_eq!(policy.resolve(None, Some(Anime(Performance))), Mode::Anime4kS);
         assert_eq!(policy.resolve(anime, Some(Original)), Mode::Off);
         assert_eq!(prefs.enhancement, policy);
         prefs.enhancement.general = Some(Quality);
-        prefs.enhancement.anime = None;
+        prefs.enhancement.anime = Some(Quality);
         let saved = serde_json::to_value(&prefs).unwrap();
         let policy = serde_json::from_value::<MediaPrefs>(saved).unwrap().enhancement;
-        assert_eq!(policy.resolve(anime, None), Mode::Off);
+        assert_eq!(policy.resolve(anime, None), Mode::Anime4kM);
         assert_eq!(policy.resolve(None, None), Mode::ArtCnnC4F16);
         assert_eq!(
             prefs.output(true, policy.resolve(None, None)).super_resolution,
@@ -636,6 +627,7 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(prefs.enhancement.resolve(Some(Anime), None), mode);
+            assert_eq!(prefs.enhancement.resolve(None, None), Mode::Off);
             let saved = serde_json::to_value(&prefs).unwrap();
             assert!(saved.get("bangumi_super_resolution").is_none());
             assert_eq!(serde_json::from_value::<MediaPrefs>(saved).unwrap(), prefs);
