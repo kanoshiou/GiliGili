@@ -8,23 +8,35 @@ export XDG_RUNTIME_DIR
 pulseaudio --start --exit-idle-time=-1
 pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
 pactl set-default-sink "$PULSE_SINK"
-mkdir -p playback-results
+cleanup() {
+    if [[ -n ${weston_pid:-} ]]; then
+        kill "$weston_pid" 2>/dev/null || true
+    fi
+    pulseaudio --kill || true
+}
+trap cleanup EXIT
+
 unset WAYLAND_DISPLAY
+if [[ ${1:-} == check ]]; then
+    cargo test --locked --workspace
+    exit
+fi
+
+export PLAYBACK_RESULTS="$PWD/playback-results/${1:-x11}"
+mkdir -p "$PLAYBACK_RESULTS"
 case ${1:-x11} in
-    check) exec cargo test --locked --workspace ;;
     x11) ;;
     wayland)
         weston --backend=x11-backend.so --shell=kiosk-shell.so --socket=wayland-ci \
-            --width=1280 --height=1024 --idle-time=0 --renderer=pixman >playback-results/weston.log 2>&1 &
+            --width=1280 --height=1024 --idle-time=0 --renderer=pixman >"$PLAYBACK_RESULTS/weston.log" 2>&1 &
         weston_pid=$!
-        trap 'kill "$weston_pid" 2>/dev/null || true' EXIT
         export WAYLAND_DISPLAY=wayland-ci
         for ((i=0; i<100; i++)); do
             kill -0 "$weston_pid"
             [[ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]] && break
             sleep 0.1
         done
-        wayland-info >playback-results/wayland.log
+        wayland-info >"$PLAYBACK_RESULTS/wayland.log"
         ;;
     *) exit 2 ;;
 esac
@@ -34,5 +46,5 @@ esac
         unset DISPLAY
     fi
     cargo test --locked -p giligili --features playback-test --test playback -- --controls
-) 2>&1 | tee playback-results/controls.log
+) 2>&1 | tee "$PLAYBACK_RESULTS/controls.log"
 bash scripts/check-playback target/debug/giligili

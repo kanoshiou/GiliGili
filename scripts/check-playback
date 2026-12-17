@@ -1,6 +1,6 @@
 set -euo pipefail
 
-results=$PWD/playback-results
+results=${PLAYBACK_RESULTS:-$PWD/playback-results}
 mkdir -p "$results"
 tmp=$(mktemp -d)
 ffmpeg -nostdin -loglevel error -f lavfi -i 'color=red:s=480x270:r=15,drawbox=color=blue:t=fill:enable=gte(mod(t\,6)\,3)' \

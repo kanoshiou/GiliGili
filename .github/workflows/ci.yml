@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, ci/playback]
+    branches: [main]
+    paths-ignore: &docs
+      - '*.md'
+      - 'docs/**'
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
 
 permissions:
@@ -19,20 +23,9 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
-  libmpv:
-    uses: ./.github/workflows/linux-libmpv.yml
-    with:
-      runner: ubuntu-24.04
-
-  linux:
-    needs: libmpv
-    name: ${{ matrix.suite }}
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [check, x11, wayland]
+    timeout-minutes: 30
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -41,58 +34,79 @@ jobs:
 
       - &install-rust
         name: Install Rust toolchain
-        run: rustup toolchain install --profile minimal --no-self-update
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          echo "CARGO_BUILD_JOBS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
 
       - name: Check formatting
-        if: matrix.suite == 'check'
         run: cargo fmt --all -- --check
 
       - &cache-rust
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          key: ${{ github.job }}-${{ strategy.job-index }}
+          key: ${{ github.job }}
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - name: Install Linux dependencies
+      - &linux-deps
+        name: Install Linux dependencies
         run: |
-          packages=(pulseaudio pulseaudio-utils)
-          if [[ '${{ matrix.suite }}' != check ]]; then
-            packages+=(imagemagick)
-          fi
-          if [[ '${{ matrix.suite }}' == wayland ]]; then
-            packages+=(weston wayland-utils)
-          fi
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             libgbm-dev libssl-dev pkg-config libfontconfig-dev libglib2.0-dev \
             libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libxpresent-dev \
-            libxrandr-dev libxss-dev libegl1 libgl1-mesa-dri mesa-vulkan-drivers \
-            fonts-dejavu-core fonts-noto-cjk ffmpeg xauth xvfb "${packages[@]}"
-
-      - uses: ./.github/actions/use-linux-libmpv
+            libxrandr-dev libxss-dev
 
       - name: Clippy
-        if: matrix.suite == 'check'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Test
-        if: matrix.suite == 'check'
+  libmpv:
+    uses: ./.github/workflows/linux-libmpv.yml
+    with:
+      runner: ubuntu-24.04
+
+  linux:
+    needs: libmpv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *install-rust
+      - *cache-rust
+      - *linux-deps
+
+      - name: Install playback dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1-mesa-dri mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk \
+            ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb weston wayland-utils
+
+      - uses: ./.github/actions/use-linux-libmpv
+        id: runtime
+
+      - name: Test workspace
         run: xvfb-run -a bash scripts/linux/test-playback check
 
       - name: Build desktop client and playback tests
-        if: matrix.suite != 'check'
+        id: playback
+        if: "!cancelled() && steps.runtime.outcome == 'success'"
         run: &build-playback cargo test --locked -p giligili --features playback-test --test playback --no-run
 
-      - name: Check Linux playback controls, video and audio
-        if: matrix.suite != 'check'
+      - name: Check X11 playback
+        if: "!cancelled() && steps.playback.outcome == 'success'"
         timeout-minutes: 4
-        run: xvfb-run -a bash scripts/linux/test-playback ${{ matrix.suite }}
+        run: xvfb-run -a bash scripts/linux/test-playback x11
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: "failure() && matrix.suite != 'check'"
+      - name: Check Wayland playback
+        if: "!cancelled() && steps.playback.outcome == 'success'"
+        timeout-minutes: 4
+        run: xvfb-run -a bash scripts/linux/test-playback wayland
+
+      - &upload-results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: failure()
         with:
-          name: playback-${{ matrix.suite }}
+          name: playback-${{ github.job }}
           path: playback-results/
           if-no-files-found: ignore
           retention-days: 7
@@ -122,10 +136,4 @@ jobs:
         timeout-minutes: 4
         run: bash scripts/check-playback --macos
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: failure()
-        with:
-          name: playback-macos-arm64
-          path: playback-results/
-          if-no-files-found: ignore
-          retention-days: 7
+      - *upload-results
