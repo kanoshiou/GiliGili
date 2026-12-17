@@ -21,24 +21,18 @@ const SPACE_LOCATION: &str = "333.1387";
 
 const PROFILE_SCOPE: &str = "只能操作当前主账号的关注关系。";
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Deserialize)]
 #[serde(untagged)]
 enum WireLive {
-    /// 旧版：0/1 标志位。
     Flag(u8),
-    /// 新版：直播状态对象，如 {"live_status": 1, "jump_url": "..."}。
-    Details {
-        live_status: u8,
-        #[serde(default)]
-        jump_url: String,
-    },
+    Details { live_status: u8 },
 }
 
 impl WireLive {
     fn is_live(&self) -> bool {
         match self {
             Self::Flag(flag) => *flag == 1,
-            Self::Details { live_status, .. } => *live_status == 1,
+            Self::Details { live_status } => *live_status == 1,
         }
     }
 }
@@ -633,7 +627,7 @@ mod tests {
                     "mid": 3,
                     "attribute": 0,
                     "tag": [365951600],
-                    "live": { "live_status": 0, "jump_url": "" }
+                    "live": { "live_status": 0, "jump_url": null }
                 },
                 { "mid": 4, "attribute": 0, "tag": [365951600], "live": 1 }
             ]
