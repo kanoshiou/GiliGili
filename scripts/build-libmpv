@@ -15,7 +15,7 @@ link_flags="-Wl,--exclude-libs,ALL -Wl,--gc-sections"
 
 fetch() {
     local name=$1 url=$2 checksum=$3
-    curl --fail --location --retry 3 --silent --show-error "$url" -o "$name.tar"
+    curl --fail --location --retry 3 --retry-all-errors --silent --show-error "$url" -o "$name.tar"
     if [[ $OSTYPE == darwin* ]]; then
         printf '%s  %s.tar\n' "$checksum" "$name" | shasum -a 256 -c -
     else

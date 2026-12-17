@@ -5,12 +5,25 @@ build="$src-build"
 binary="$build/gili-rife"
 if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
 
+retry_git() {
+    local delay
+    for delay in 1 2 4; do
+        git "$@" && return 0
+        printf 'Retrying git %s in %ss\n' "$3" "$delay" >&2
+        sleep "$delay"
+    done
+    git "$@"
+}
+
 if [[ ! -f "$binary" ]]; then
     git init -q "$src"
-    git -C "$src" fetch --depth 1 https://github.com/nihui/rife-ncnn-vulkan.git a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
-    git -C "$src" checkout --detach FETCH_HEAD
-    git -C "$src" submodule update --init --depth 1 src/ncnn
-    git -C "$src/src/ncnn" submodule update --init --depth 1 glslang
+    git -C "$src" config remote.origin.url https://github.com/nihui/rife-ncnn-vulkan.git
+    git -C "$src" config remote.origin.promisor true
+    git -C "$src" sparse-checkout set --cone src models/rife-v4.6
+    retry_git -C "$src" fetch --depth 1 --filter=blob:none origin a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
+    retry_git -C "$src" checkout --detach FETCH_HEAD
+    retry_git -C "$src" submodule update --init --depth 1 src/ncnn
+    retry_git -C "$src/src/ncnn" submodule update --init --depth 1 glslang
     flags=()
     if [[ "$RUNNER_OS" == Windows ]]; then
         flags=(-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON "-DCMAKE_PREFIX_PATH=$MINGW_BIN/..")
