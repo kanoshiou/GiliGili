@@ -1,0 +1,247 @@
+name: Release publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    concurrency: release-${{ github.ref }}
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      build_run: ${{ steps.stage.outputs.build_run }}
+      store: ${{ steps.stage.outputs.store }}
+      aur: ${{ steps.stage.outputs.aur }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check workspace version
+        run: |
+          version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ -z "$version" || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            printf 'Tag %s does not match Cargo.toml workspace version %s\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+
+      - name: Build release tooling
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          cargo build --locked -p xtask --target-dir "$RUNNER_TEMP/giligili-xtask"
+
+      - name: Stage verified packages
+        id: stage
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          packages=$RUNNER_TEMP/giligili-release
+          "$RUNNER_TEMP/giligili-xtask/debug/xtask" stage "$GITHUB_REPOSITORY" "$DEFAULT_BRANCH" "$commit" "$packages" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified AUR recipes
+        if: ${{ steps.stage.outputs.aur == 'true' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: aur-recipes
+          path: ${{ runner.temp }}/giligili-release/aur
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Publish verified packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          packages=$RUNNER_TEMP/giligili-release
+          verify_tag() {
+            local tag_commit
+            tag_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF" --jq .sha)
+            if [[ "$tag_commit" != "$commit" ]]; then
+              printf 'Tag %s now points to %s instead of %s\n' "$GITHUB_REF_NAME" "$tag_commit" "$commit" >&2
+              exit 1
+            fi
+          }
+          verify_tag
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          notes=$'### 下载安装\n\n| 系统 | 架构 | 下载 |\n| :--- | :--- | :--- |'
+          components=
+          declare -A labels=()
+          download_row() {
+            local target=$1 platform=$2 arch=$3 installers='' file name format link
+            if [[ $target == windows-x64 ]]; then
+              installers='[Microsoft Store](https://apps.microsoft.com/detail/9nwjwfppwdzq)'
+            fi
+            for file in "$packages/release/giligili-$target".*; do
+              [[ -f "$file" ]] || continue
+              name=${file##*/}
+              format=${name#*.}
+              case "$format" in
+                dmg) format=DMG; link='下载安装包 (.dmg)' ;;
+                exe) format=EXE; link='独立安装包 (.exe)' ;;
+                flatpak) format=Flatpak; link=Flatpak ;;
+                pkg.tar.zst) link='二进制包' ;;
+                *) link=$format ;;
+              esac
+              labels[$name]="$platform · ${4:-$arch} · $format"
+              installers+="${installers:+ · }[$link]($base/$name)"
+            done
+            if [[ -n "$installers" ]]; then
+              if [[ $target == arch-x64 ]]; then
+                installers="[AUR](https://aur.archlinux.org/packages/giligili-bin) · $installers"
+              fi
+              notes+=$'\n'"| **$platform** | $arch | $installers |"
+            fi
+            name="rife-$target.ggf"
+            if [[ -f "$packages/release/$name" ]]; then
+              labels[$name]="$platform · $arch · RIFE 插帧组件"
+              components+="${components:+ · }[$platform $arch]($base/$name)"
+            fi
+          }
+          download_row macos-arm64 macOS 'Apple Silicon' 'Apple 芯片'
+          download_row macos-x64 macOS Intel 'Intel 芯片'
+          download_row windows-x64 Windows x64
+          download_row linux-x64 Linux x64
+          download_row arch-x64 'Arch Linux' x64
+
+          if [[ -n "$components" ]]; then
+            notes+=$'\n\n<details>\n<summary><b>可选组件 · RIFE 视频插帧</b></summary>\n\n'
+            notes+="$components"$'\n\n</details>'
+          fi
+
+          assets=()
+          for file in "$packages"/release/*; do
+            name=${file##*/}
+            assets+=("$file${labels[$name]:+#${labels[$name]}}")
+          done
+          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --generate-notes --notes "$notes" -- "${assets[@]}")
+          draft_id=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" -f per_page=100 \
+            | jq -er --arg url "$draft_url" --arg tag "$GITHUB_REF_NAME" '
+                [.[][] | select(.draft and .html_url == $url and .tag_name == $tag)]
+                | if length == 1 then .[0].id else error("Could not identify the uploaded release draft") end
+              ')
+          verify_tag
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+            -F draft=false --jq .html_url
+
+  mirror_r2:
+    name: Mirror GitHub Release to Cloudflare R2
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-r2
+    env:
+      RELEASE_ASSETS_DIR: giligili-r2-release
+
+    steps:
+      - name: Download published release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/$RELEASE_ASSETS_DIR"
+
+      - name: Upload release assets to R2
+        shell: bash
+        env:
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          : "${R2_BUCKET:?Set the R2_BUCKET environment variable.}"
+          : "${R2_ENDPOINT:?Set the R2_ENDPOINT environment variable.}"
+          : "${AWS_ACCESS_KEY_ID:?Set the R2_ACCESS_KEY_ID environment secret.}"
+          : "${AWS_SECRET_ACCESS_KEY:?Set the R2_SECRET_ACCESS_KEY environment secret.}"
+          aws s3 cp "$RUNNER_TEMP/$RELEASE_ASSETS_DIR/" "s3://$R2_BUCKET/releases/$GITHUB_REF_NAME/" \
+            --endpoint-url "$R2_ENDPOINT" --region auto --recursive --no-progress
+
+  submit_store:
+    name: Dispatch Microsoft Store submission
+    needs: publish
+    if: ${{ needs.publish.outputs.store == 'true' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Submit the verified build to Microsoft Store
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ needs.publish.outputs.build_run }}
+        run: |
+          if [[ ! $BUILD_RUN =~ ^([1-9][0-9]*):([1-9][0-9]*)$ ]]; then
+            printf 'Missing or invalid verified release build run and attempt.\n' >&2
+            exit 1
+          fi
+          gh workflow run microsoft-store.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            --raw-field operation=submit-store \
+            --raw-field "source_build_run_id=${BASH_REMATCH[1]}" \
+            --raw-field "source_build_run_attempt=${BASH_REMATCH[2]}"
+
+  publish_aur:
+    name: Publish AUR packages
+    needs: publish
+    if: ${{ needs.publish.outputs.aur == 'true' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 15
+    environment: aur
+    concurrency:
+      group: publish-aur
+      cancel-in-progress: false
+
+    steps:
+      - name: Install AUR publishing tools
+        run: pacman -Syu --noconfirm --needed git github-cli openssh rust
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Build AUR publisher
+        run: cargo build --locked -p xtask --target-dir "$RUNNER_TEMP/aur-publisher"
+
+      - name: Download verified AUR recipes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: aur-recipes
+          path: ${{ runner.temp }}/giligili-release
+
+      - name: Download published Arch binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/giligili-release" \
+            --pattern giligili-arch-x64.pkg.tar.zst
+
+      - name: Push AUR recipes
+        shell: bash
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          test -n "$AUR_SSH_PRIVATE_KEY"
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          unset AUR_SSH_PRIVATE_KEY
+          printf -v GIT_SSH_COMMAND 'ssh -F /dev/null -i %q -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' \
+            "$ssh_dir/key" "$PWD/scripts/aur/known_hosts"
+          export GIT_SSH_COMMAND
+          "$RUNNER_TEMP/aur-publisher/debug/xtask" aur publish "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release" "$GITHUB_REF_NAME"
