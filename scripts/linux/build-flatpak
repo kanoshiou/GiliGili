@@ -1,7 +1,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-manifest=scripts/linux/io.github.wenmou.giligili.yml
+manifest=scripts/linux/top.wenmou.giligili.yml
 id=$(basename "$manifest" .yml)
 work=$PWD/target/flatpak
 output=${1:-outputs/flatpak/giligili-linux-x64.flatpak}

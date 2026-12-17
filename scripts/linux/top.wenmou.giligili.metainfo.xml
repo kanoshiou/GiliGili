@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>top.wenmou.giligili</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>GiliGili</name>
+  <developer id="top.wenmou">
+    <name>wenmou</name>
+  </developer>
+  <summary>Watch Bilibili videos and live streams</summary>
+  <summary xml:lang="zh_CN">观看哔哩哔哩视频和直播</summary>
+  <description>
+    <p>GiliGili is an independent desktop client for Bilibili. Browse recommendations, search for videos, follow creators and play local video files with danmaku.</p>
+    <p xml:lang="zh_CN">GiliGili 是一款第三方哔哩哔哩桌面客户端，支持浏览推荐、搜索视频、查看关注动态、观看直播和播放本地视频。</p>
+  </description>
+  <launchable type="desktop-id">top.wenmou.giligili.desktop</launchable>
+  <url type="homepage">https://giligili.wenmou.top/</url>
+  <url type="bugtracker">https://github.com/mengdehong/GiliGili/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Browse Bilibili’s must-watch videos</caption>
+      <caption xml:lang="zh_CN">浏览入站必刷视频</caption>
+      <image type="source" width="3580" height="2306">https://giligili.wenmou.top/screenshots/home.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Watch a video with danmaku and browse related videos</caption>
+      <caption xml:lang="zh_CN">观看弹幕视频，浏览相关推荐</caption>
+      <image type="source" width="3580" height="2306">https://giligili.wenmou.top/screenshots/video-player.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Read comments alongside the video in theater mode</caption>
+      <caption xml:lang="zh_CN">在影院模式下边看视频边读评论</caption>
+      <image type="source" width="3580" height="2306">https://giligili.wenmou.top/screenshots/theater-mode.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Customize the wallpaper, colors and interface scale</caption>
+      <caption xml:lang="zh_CN">自定义背景壁纸、配色和界面缩放</caption>
+      <image type="source" width="3580" height="2306">https://giligili.wenmou.top/screenshots/settings.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-info">intense</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="0.1.19" date="2026-12-17">
+      <url type="details">https://github.com/mengdehong/GiliGili/releases/tag/v0.1.19</url>
+      <description>
+        <p>Fixed loading for some groups of followed creators.</p>
+        <p xml:lang="zh_CN">修复了部分关注分组无法加载的问题。</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -257,7 +257,7 @@ jobs:
             ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb fonts-noto-cjk
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --install-deps-from=flathub --install-deps-only --assumeyes \
-            target/flatpak/build scripts/linux/io.github.wenmou.giligili.yml
+            target/flatpak/build scripts/linux/top.wenmou.giligili.yml
 
       - name: Cache Flatpak Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -290,7 +290,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name="$PULSE_SINK" rate=48000
           pactl set-default-sink "$PULSE_SINK"
-          dbus-run-session -- xvfb-run -a bash scripts/check-playback --flatpak io.github.wenmou.giligili
+          dbus-run-session -- xvfb-run -a bash scripts/check-playback --flatpak top.wenmou.giligili
 
       - *upload-installer
 

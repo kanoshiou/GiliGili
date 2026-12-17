@@ -1,4 +1,4 @@
-app-id: io.github.wenmou.giligili
+app-id: top.wenmou.giligili
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
@@ -85,4 +85,4 @@ modules:
       - type: file
         path: giligili.desktop
       - type: file
-        path: io.github.wenmou.giligili.metainfo.xml
+        path: top.wenmou.giligili.metainfo.xml
