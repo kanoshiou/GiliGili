@@ -69,7 +69,7 @@ impl MaskBytes {
         }
         let mut bytes = bytes.as_slice();
         let mut frames: Vec<Frame> = Vec::new();
-        let mut previous_svg = &[][..];
+        let mut previous = None;
         let mut pixmap = Pixmap::new(WIDTH as u32, HEIGHT as u32)?;
         let options = usvg::Options {
             image_href_resolver: ImageHrefResolver {
@@ -87,30 +87,30 @@ impl MaskBytes {
             let position = u64::from_be_bytes(header[4..].try_into().ok()?);
             let (image, tail) = data.split_at_checked(length)?;
             let image = image.strip_prefix(SVG_PREFIX)?;
-            if position < start
-                || position >= end
-                || frames.last().is_some_and(|frame| frame.position > position)
-            {
+            if !(start..end).contains(&position) {
                 return None;
             }
-            let coverage = match frames.last() {
-                Some(frame) if previous_svg == image => frame.coverage.clone(),
-                _ => {
-                    encoded.clear();
-                    encoded.extend(image.iter().copied().filter(|byte| !byte.is_ascii_whitespace()));
-                    svg.clear();
-                    STANDARD.decode_vec(&encoded, &mut svg).ok()?;
-                    render_coverage(&svg, &options, &mut pixmap)?
+            bytes = tail;
+            if let Some((last, previous_svg)) = previous.replace((position, image)) {
+                if position < last {
+                    return None;
                 }
-            };
+                if previous_svg == image {
+                    continue;
+                }
+            }
+            encoded.clear();
+            encoded.extend(image.iter().copied().filter(|byte| !byte.is_ascii_whitespace()));
+            svg.clear();
+            STANDARD.decode_vec(&encoded, &mut svg).ok()?;
+            let coverage = render_coverage(&svg, &options, &mut pixmap)?;
             if frames.last().is_some_and(|frame| frame.position == position) {
                 frames.pop();
             }
             frames.push(Frame { position, coverage });
-            previous_svg = image;
-            bytes = tail;
         }
-        let end = next.unwrap_or(frames.last()?.position.saturating_add(self.frame_period_ms + 1));
+        let (last, _) = previous?;
+        let end = next.unwrap_or(last.saturating_add(self.frame_period_ms + 1));
         Some(Segment::new(frames, end))
     }
 }
@@ -144,26 +144,50 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn samples_protected_regions_at_the_current_playback_position() {
-        let block = |position: u64, background_x| {
+    fn block(records: &[(u64, u32)]) -> Vec<u8> {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        for &(position, background_x) in records {
             let svg = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect x="{background_x}" width="50" height="100"/></svg>"#
             );
             let image = [SVG_PREFIX, STANDARD.encode(svg).as_bytes()].concat();
-            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
             gzip.write_all(&(image.len() as u32).to_be_bytes()).unwrap();
             gzip.write_all(&position.to_be_bytes()).unwrap();
             gzip.write_all(&image).unwrap();
-            gzip.finish().unwrap()
+        }
+        gzip.finish().unwrap()
+    }
+
+    #[test]
+    fn repeated_masks_share_coverage_without_losing_timestamps() {
+        let decode = |records| {
+            MaskBytes {
+                data: block(records),
+                offsets: vec![0],
+                frame_period_ms: 40,
+            }
+            .segment(0, 0, None)
         };
-        let first = block(4, 0);
+        let segment = decode(&[(0, 0), (40, 0), (80, 0), (80, 50), (120, 50)]).unwrap();
+        let at = |ms| segment.at(Duration::from_millis(ms)).unwrap();
+        assert!(std::ptr::eq(at(0), at(79)));
+        assert!(!at(79).overlaps([0., 0., 0.25, 1.]));
+        assert!(at(80).overlaps([0., 0., 0.25, 1.]));
+        assert!(std::ptr::eq(at(80), at(160)));
+        assert!(segment.at(Duration::from_millis(161)).is_none());
+        assert!(decode(&[(0, 0), (80, 0), (40, 50)]).is_none());
+        assert!(decode(&[]).is_none());
+    }
+
+    #[test]
+    fn samples_protected_regions_at_the_current_playback_position() {
+        let first = block(&[(4, 0)]);
         let mut bytes = b"MASK\0\0\0\x01\x02\0\0\0\0\0\0\x02".to_vec();
         for value in [4, 48, 44, 48 + first.len() as u64] {
             bytes.extend_from_slice(&value.to_be_bytes());
         }
         bytes.extend(first);
-        bytes.extend(block(44, 50));
+        bytes.extend(block(&[(44, 50)]));
 
         let at = Duration::from_millis;
         let track = parse_track(bytes, NonZeroU32::new(25).unwrap()).unwrap();

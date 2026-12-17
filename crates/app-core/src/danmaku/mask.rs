@@ -29,7 +29,7 @@ impl Track {
 }
 
 pub struct Segment {
-    frames: Vec<Frame>,
+    frames: Box<[Frame]>,
     end: u64,
 }
 
@@ -40,7 +40,7 @@ pub struct Frame {
 
 impl Segment {
     pub fn new(frames: Vec<Frame>, end: u64) -> Self {
-        Self { frames, end }
+        Self { frames: frames.into_boxed_slice(), end }
     }
 
     pub fn at(&self, position: Duration) -> Option<&Coverage> {
@@ -53,7 +53,6 @@ impl Segment {
     }
 }
 
-#[derive(Clone)]
 pub struct Coverage([u128; Self::HEIGHT]);
 
 impl Coverage {
