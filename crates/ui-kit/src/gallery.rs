@@ -9,7 +9,7 @@ use gpui_kit::{Context, FocusHandle, Window, prelude::*};
 
 pub use cover::{CoverActivation, CoverPress, VideoCover};
 use export::{Save, SaveStatus};
-pub use lightbox::{Lightbox, OpenLightbox, PicturePresentation};
+pub use lightbox::{Lightbox, OpenLightbox};
 pub use video_card::{VideoCardAction, VideoCardMenu, VideoCardWrite, VideoCreator, WriteResult};
 pub use video_tile::VideoTile;
 
@@ -45,9 +45,9 @@ impl Gallery {
         }
     }
 
-    pub fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn close(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(inspection) = self.inspection.take() {
-            inspection.update(cx, |view, cx| view.close(None, cx));
+            inspection.update(cx, |view, cx| view.close(window.as_deref_mut(), cx));
         }
         self.panel.release(cx);
         if let (Some(window), Some(focus)) = (window, self.previous_focus.take()) {
@@ -60,7 +60,7 @@ impl Gallery {
             return;
         }
         self.saving = SaveStatus::Pending;
-        save.start(window, cx, |view, status| view.saving = status);
+        save.start(window, cx, |view, status, _| view.saving = status);
         cx.notify();
     }
 }
@@ -74,7 +74,7 @@ impl Render for Gallery {
                 .key_context("Modal InspectCover")
                 .on_action(cx.listener(|gallery, _: &CloseGallery, window, cx| {
                     if let Some(inspection) = gallery.inspection.take() {
-                        inspection.update(cx, |view, cx| view.close(None, cx));
+                        inspection.update(cx, |view, cx| view.close(Some(window), cx));
                     }
                     gallery.focus.focus(window, cx);
                     cx.notify();

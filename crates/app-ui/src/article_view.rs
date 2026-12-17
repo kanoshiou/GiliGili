@@ -37,7 +37,7 @@ use crate::{
         DynamicsView, Reader, Writer,
         compose::{ComposeMode, ComposerEvent, ComposerView, RepostTarget},
     },
-    gallery::{OpenLightbox, PicturePresentation},
+    gallery::{pictures},
     ui::{self, Palette},
 };
 
@@ -698,9 +698,11 @@ impl ArticleView {
         } else if let Some(index) = row.checked_sub(1) {
             match reading.article.blocks.get(index)? {
                 ArticleBlock::Text { kind, spans } => text_block(index, *kind, spans, self.palette),
-                ArticleBlock::Image(image) => {
-                    self.image(reading.image_blocks.binary_search(&index).ok()?, image, cx)
-                }
+                ArticleBlock::Image(image) => self.image(
+                    reading.image_blocks.binary_search(&index).ok()?,
+                    image,
+                    reading.photos.clone(),
+                ),
                 ArticleBlock::Rule => div()
                     .my_2()
                     .w_full()
@@ -724,7 +726,7 @@ impl ArticleView {
         )
     }
 
-    fn image(&self, index: usize, image: &ArticleImage, cx: &Context<Self>) -> AnyElement {
+    fn image(&self, index: usize, image: &ArticleImage, photos: Arc<[Picture]>) -> AnyElement {
         let available = column_width(self.width);
         let (width, height) = match image.size {
             Some((width, height)) => {
@@ -736,6 +738,7 @@ impl ArticleView {
         };
         div()
             .id(("article-image", index))
+            .relative()
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -745,16 +748,8 @@ impl ArticleView {
             .mx_auto()
             .overflow_hidden()
             .child(ui::display_cover(Some(&image.still), ObjectFit::Contain, px(8.)))
-            .on_click(cx.listener(move |view, _, window, cx| {
-                if let Read::Ready(reading) = &view.page {
-                    OpenLightbox {
-                        pictures: reading.photos.clone(),
-                        index,
-                        presentation: PicturePresentation::Overlay,
-                    }
-                    .open(window, cx);
-                }
-            }))
+            .children(pictures::actions(photos.clone(), index, width, height))
+            .on_click(move |_, window, cx| pictures::open(photos.clone(), index, window, cx))
             .into_any_element()
     }
 }

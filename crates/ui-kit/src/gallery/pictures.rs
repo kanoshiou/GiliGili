@@ -10,7 +10,7 @@ use image::{ImageDecoder, ImageFormat, codecs::gif::GifDecoder};
 use crate::ui::raster::{self, Fit as Crop, Decoded as Preview};
 
 use crate::{
-    gallery::{OpenLightbox, PicturePresentation},
+    gallery::{Lightbox, OpenLightbox, export::Save},
     ui::{
         BASE_REM_SIZE, Palette, cover_size,
         image_cache::{ImageCache, ImageKey, PageImage},
@@ -30,14 +30,70 @@ pub struct Thumbnail {
 }
 
 pub fn open(pictures: Arc<[Picture]>, index: usize, window: &mut Window, cx: &mut App) {
-    window.dispatch_action(
-        Box::new(OpenLightbox {
-            pictures,
-            index,
-            presentation: PicturePresentation::Overlay,
-        }),
-        cx,
-    );
+    window.dispatch_action(Box::new(OpenLightbox { pictures, index }), cx);
+}
+
+pub fn actions(
+    pictures: Arc<[Picture]>,
+    index: usize,
+    width: f32,
+    height: f32,
+) -> Option<gpui_kit::Div> {
+    use gpui_kit::{
+        assets::IconName,
+        component::{
+            Icon, Sizable,
+            button::{Button, ButtonVariants},
+        },
+    };
+    const GROUP: &str = "picture-actions";
+    if width < 82. || height < 56. {
+        return None;
+    }
+    let url = pictures.get(index)?.url.clone();
+    let compact = width < 120. || height < 88.;
+    let edge = if compact { 22. } else { 28. };
+    let inset = px(if compact { 4. } else { 8. });
+    let button = |id: &'static str, icon, label: &'static str| {
+        Button::new(id)
+            .ghost()
+            .small()
+            .size(px(edge))
+            .px_0()
+            .rounded_md()
+            .bg(rgba(0x101318b8))
+            .text_color(rgb(0xffffff))
+            .icon(Icon::new(icon).size(px(if compact { 14. } else { 16. })))
+            .tooltip(label)
+            .accessibility_label(label)
+    };
+    let open = OpenLightbox { pictures, index };
+    let fullscreen = open.clone();
+    Some(
+        div().absolute().inset_0().group(GROUP).child(
+            div().absolute().top(inset).right(inset).child(
+                crate::ui::page::RowActions::in_group(GROUP)
+                    .child(button("picture-download", IconName::Download, "下载原图").on_click(
+                        move |_, window, cx| {
+                            cx.stop_propagation();
+                            Save::download(url.clone(), window, cx);
+                        },
+                    ))
+                    .child(button("picture-window", IconName::ExternalLink, "在独立窗口打开").on_click(
+                        move |_, window, cx| {
+                            cx.stop_propagation();
+                            Lightbox::open_independent(open.clone(), window, cx);
+                        },
+                    ))
+                    .child(button("picture-fullscreen", IconName::Maximize, "全屏查看").on_click(
+                        move |_, window, cx| {
+                            cx.stop_propagation();
+                            Lightbox::open_fullscreen(fullscreen.clone(), window, cx);
+                        },
+                    )),
+            ),
+        ),
+    )
 }
 
 pub(crate) struct ThumbnailAsset;
@@ -303,6 +359,12 @@ impl RenderOnce for Thumbnail {
                     .border_color(rgba(0xffffff1a))
                     .group_hover("comment-picture", |style| style.bg(rgba(0xffffff16))),
             )
+            .children(actions(
+                self.pictures.clone(),
+                self.index,
+                rem(width).to_pixels(rem_size).into(),
+                rem(height).to_pixels(rem_size).into(),
+            ))
             .on_click(move |_, window, cx| {
                 open(self.pictures.clone(), self.index, window, cx);
             })

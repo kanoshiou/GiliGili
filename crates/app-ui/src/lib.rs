@@ -57,9 +57,7 @@ use content::HomeFeeds;
 use detail::{DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SeasonEvent};
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
 use favorites_view::FavoritesView;
-use gallery::{
-    CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenLightbox, PicturePresentation,
-};
+use gallery::{CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenLightbox};
 use incognito::Incognito;
 use library_view::LibraryView;
 use live_view::LiveView;
@@ -2527,22 +2525,7 @@ impl Render for MainView {
                         return;
                     }
                     view.close_gallery(Some(window), cx);
-                    match action.presentation {
-                        PicturePresentation::Overlay => {
-                            view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
-                        }
-                        PicturePresentation::Window => {
-                            let opening = Lightbox::open_native(action.clone(), window, cx);
-                            cx.spawn_in(window, async move |view, cx| {
-                                if let Err(error) = opening.await {
-                                    let _ = view.update_in(cx, |_, window, cx| {
-                                        window.push_notification(format!("无法打开看图器。{error}"), cx);
-                                    });
-                                }
-                            })
-                            .detach();
-                        }
-                    }
+                    view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
                     cx.notify();
                 }))
                 .on_action(cx.listener(|view, _: &CloseGallery, window, cx| {
