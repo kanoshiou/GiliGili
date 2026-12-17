@@ -815,8 +815,6 @@ impl TitleBarSpec {
                                 .items_center()
                                 .p(px(SEGMENT_INSET * scale))
                                 .gap(px(SEGMENT_INSET * scale))
-                                .rounded(px(8. * scale))
-                                .bg(palette.segmented_background())
                                 .children(tabs.into_iter().enumerate().map(|(index, tab)| {
                                     let hint = main.guide.tabs.get(&index);
                                     tab.segment(scale, palette).when_some(hint, |tab, key| {

@@ -666,13 +666,6 @@ impl Palette {
         rgb(self.ink).opacity(fill.a.sqrt() * if self.is_dark() { 0.045 } else { 0.09 })
     }
 
-    pub fn navigation_selection(self, fill: Rgba) -> Background {
-        let top = fill
-            .blend(rgb(self.accent).opacity(0.12))
-            .blend(rgb(0xffffff).opacity(0.09));
-        linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(fill, 1.))
-    }
-
     pub fn navigation_fill(self) -> Rgba {
         let opacity = self.panel.map_or(1., |panel| f32::from(panel.chrome_opacity) / 100.);
         rgb(self.chrome).opacity(opacity)

@@ -160,19 +160,9 @@ impl ToolbarTab {
             .text_color(rgb(palette.muted))
             .styles(|styles| {
                 styles.selected(|tab| {
-                    let tab = if let Some(fill) = palette.segment_fill() {
-                        tab.bg(palette.navigation_selection(fill))
-                    } else if palette.is_dark() {
-                        tab.bg(palette.navigation_selection(rgb(palette.pressed)))
-                    } else {
-                        gpui_kit::component::tab::light_segment_thumb(tab)
-                    };
-                    let ink = if palette.has_wallpaper() {
-                        palette.chrome_accent()
-                    } else {
-                        palette.ink
-                    };
-                    tab.text_color(rgb(ink)).font_weight(palette.title_weight())
+                    tab.bg(palette.selection_fill())
+                        .text_color(rgb(palette.chrome_accent()))
+                        .font_weight(palette.title_weight())
                 })
             })
             .hover(move |tab| {

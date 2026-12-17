@@ -768,8 +768,8 @@ fn nav_button(
         .rounded(px(radius))
         .when(selected, |button| {
             button
-                .bg(palette.navigation_selection(palette.selection_fill()))
-                .active(|button| button.bg(palette.selection_fill()))
+                .bg(palette.selection_fill())
+                .active(|button| button.bg(palette.pressed_fill()))
                 .text_color(rgb(palette.chrome_accent()))
                 .when(palette.has_wallpaper(), |button| button.font_weight(FontWeight::SEMIBOLD))
         })
