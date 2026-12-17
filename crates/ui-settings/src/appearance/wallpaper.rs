@@ -15,7 +15,7 @@ use gpui_kit::{
 use ui_core::preferences::{Wallpaper, WallpaperAdjustments};
 use ui_kit::ui::{
     Palette,
-    settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint},
+    settings::{CONTROL_HEIGHT, SettingRow, action_flow, hint, settings_switch},
     wallpaper::{PreparedWallpaper, WallpaperFrame, WallpaperTarget},
 };
 
@@ -25,6 +25,8 @@ pub(super) const LABEL: &str = "背景图片";
 pub(super) const BLUR: &str = "背景模糊";
 pub(super) const MASK: &str = "遮罩浓度";
 pub(super) const OPACITY: &str = "界面不透明度";
+pub(super) const CHROME_OPACITY: &str = "导航栏不透明度";
+pub(super) const CHROME_DIVIDER: &str = "导航栏分隔线";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Load {
@@ -46,7 +48,8 @@ pub(crate) struct WallpaperEditor {
     mask: Entity<SliderState>,
     opacity: Entity<SliderState>,
     opacity_preview: Option<u8>,
-    _subscriptions: [Subscription; 3],
+    chrome_opacity: Entity<SliderState>,
+    _subscriptions: [Subscription; 4],
     bounds: Option<Subscription>,
 }
 
@@ -69,9 +72,9 @@ impl WallpaperEditor {
         };
         let blur = slider(WallpaperAdjustments::BLUR, adjustments.blur);
         let mask = slider(WallpaperAdjustments::MASK, adjustments.mask);
-        let opacity =
-            slider(WallpaperAdjustments::INTERFACE_OPACITY, adjustments.interface_opacity(false));
-        let subscriptions = [&blur, &mask, &opacity].map(|slider| {
+        let opacity = slider(WallpaperAdjustments::OPACITY, adjustments.interface_opacity(false));
+        let chrome_opacity = slider(WallpaperAdjustments::OPACITY, adjustments.chrome_opacity);
+        let subscriptions = [&blur, &mask, &opacity, &chrome_opacity].map(|slider| {
             let opacity_changed = slider == &opacity;
             let blur_changed = slider == &blur;
             cx.subscribe_in(slider, window, move |view, _, event, window, cx| match event {
@@ -106,6 +109,7 @@ impl WallpaperEditor {
             mask,
             opacity,
             opacity_preview: None,
+            chrome_opacity,
             _subscriptions: subscriptions,
             bounds: None,
         };
@@ -133,6 +137,7 @@ impl WallpaperEditor {
         WallpaperAdjustments {
             blur: self.blur.read(cx).value().end().round() as u8,
             mask: self.mask.read(cx).value().end().round() as u8,
+            chrome_opacity: self.chrome_opacity.read(cx).value().end().round() as u8,
             interface_opacity: self.opacity_preview.or(self.saved.adjustments.interface_opacity),
             ..self.saved.adjustments
         }
@@ -386,7 +391,7 @@ impl WallpaperEditor {
         &self,
         palette: Palette,
         cx: &Context<SettingsView>,
-    ) -> Option<[Div; 3]> {
+    ) -> Option<[Div; 5]> {
         if !self.expanded || self.displayed.is_none() {
             return None;
         }
@@ -408,6 +413,12 @@ impl WallpaperEditor {
             SettingRow::new(label, control).render(cx)
         };
         let values = self.adjustments(cx);
+        let divider = settings_switch("chrome-divider", CHROME_DIVIDER, values.chrome_divider, cx)
+            .on_change(cx.listener(|view, &checked, window, cx| {
+                view.edit_settings(window, cx, |s| s.wallpaper.adjustments.chrome_divider = checked);
+                view.sync_wallpaper(window, cx);
+                window.refresh();
+            }));
         Some([
             row(BLUR, &self.blur, values.blur.to_string()),
             row(MASK, &self.mask, format!("{}%", values.mask)),
@@ -416,6 +427,8 @@ impl WallpaperEditor {
                 &self.opacity,
                 format!("{}%", values.interface_opacity(palette.is_dark())),
             ),
+            row(CHROME_OPACITY, &self.chrome_opacity, format!("{}%", values.chrome_opacity)),
+            SettingRow::new(CHROME_DIVIDER, divider).render(cx),
         ])
     }
 }
@@ -493,10 +506,14 @@ impl SettingsView {
                     .update(cx, |slider, cx| slider.set_value(f32::from(values.blur), window, cx));
                 editor.update_frame(window, cx);
             }
-            if values.mask != current.mask {
-                editor
-                    .mask
-                    .update(cx, |slider, cx| slider.set_value(f32::from(values.mask), window, cx));
+            for (slider, value) in [
+                (&editor.mask, values.mask),
+                (&editor.chrome_opacity, values.chrome_opacity),
+            ] {
+                let value = f32::from(value);
+                if slider.read(cx).value().end() != value {
+                    slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
+                }
             }
         }
     }

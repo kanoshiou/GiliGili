@@ -342,15 +342,19 @@ impl SearchView {
     ) -> Stateful<Div> {
         let palette = self.palette;
         let colors = match &item.kind {
-            SearchKind::Video(_) | SearchKind::Live(_) | SearchKind::Season(_) => palette.card_colors(),
+            SearchKind::Video(_) | SearchKind::Live(_) | SearchKind::Season(_) => {
+                Some(palette.card_colors())
+            }
             _ => None,
         };
-        let card = card.when_some(colors, |card, (fill, _)| card.rounded_md().bg(fill));
+        let card =
+            card.when_some(colors, |card, (fill, _)| card.rounded_md().bg(palette.card_material(fill)));
         let Some(focus) = focus else {
             return card;
         };
         let target = item.target.clone();
-        let hover = colors.map_or(palette.hover_fill(), |(_, hover)| hover);
+        let hover =
+            colors.map_or(palette.hover_fill().into(), |(_, hover)| palette.card_material(hover));
         card.role(Role::Link)
             .aria_label(format!("打开 {}", item.title))
             .track_focus(&focus)

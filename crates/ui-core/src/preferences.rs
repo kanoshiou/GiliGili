@@ -813,6 +813,8 @@ pub struct WallpaperAdjustments {
     pub mask: u8,
     #[serde(rename = "card_opacity", skip_serializing_if = "Option::is_none")]
     pub interface_opacity: Option<u8>,
+    pub chrome_opacity: u8,
+    pub chrome_divider: bool,
 }
 
 impl Default for WallpaperAdjustments {
@@ -824,6 +826,8 @@ impl Default for WallpaperAdjustments {
             blur: 24,
             mask: 65,
             interface_opacity: None,
+            chrome_opacity: 20,
+            chrome_divider: false,
         }
     }
 }
@@ -831,7 +835,7 @@ impl Default for WallpaperAdjustments {
 impl WallpaperAdjustments {
     pub const BLUR: std::ops::RangeInclusive<u8> = 0..=60;
     pub const MASK: std::ops::RangeInclusive<u8> = 0..=90;
-    pub const INTERFACE_OPACITY: std::ops::RangeInclusive<u8> = 0..=100;
+    pub const OPACITY: std::ops::RangeInclusive<u8> = 0..=100;
 
     pub fn colors(self, mode: ThemeMode) -> ThemeColors {
         match mode {
@@ -859,9 +863,8 @@ impl WallpaperAdjustments {
         Self {
             blur: self.blur.clamp(*Self::BLUR.start(), *Self::BLUR.end()),
             mask: self.mask.clamp(*Self::MASK.start(), *Self::MASK.end()),
-            interface_opacity: self
-                .interface_opacity
-                .map(|value| value.min(*Self::INTERFACE_OPACITY.end())),
+            interface_opacity: self.interface_opacity.map(|value| value.min(*Self::OPACITY.end())),
+            chrome_opacity: self.chrome_opacity.min(*Self::OPACITY.end()),
             ..self
         }
     }
@@ -1488,6 +1491,8 @@ mod tests {
     fn wallpaper_opacity_follows_appearance_until_customized() {
         use super::WallpaperAdjustments;
         let old: WallpaperAdjustments = serde_json::from_str(r#"{"blur":8,"mask":10}"#).unwrap();
+        assert_eq!(old.chrome_opacity, 20);
+        assert!(!old.chrome_divider);
         assert_eq!(old.interface_opacity(false), 30);
         assert_eq!(old.interface_opacity(true), 25);
         assert!(serde_json::to_value(old).unwrap().get("card_opacity").is_none());
@@ -1516,13 +1521,17 @@ mod tests {
                 dark_colors: None,
                 blur: 24,
                 mask: 65,
-                interface_opacity: None
+                interface_opacity: None,
+                chrome_opacity: 20,
+                chrome_divider: false,
             }
         );
         assert_eq!(wallpaper.adjustments.opacity(true), 0.8);
         wallpaper.adjustments = WallpaperAdjustments {
             follow_colors: true,
             blur: 200,
+            chrome_opacity: 150,
+            chrome_divider: true,
             mask: 0,
             interface_opacity: Some(0),
             ..Default::default()
@@ -1536,6 +1545,8 @@ mod tests {
             WallpaperAdjustments {
                 follow_colors: true,
                 blur: 60,
+                chrome_opacity: 100,
+                chrome_divider: true,
                 mask: 0,
                 interface_opacity: Some(0),
                 ..Default::default()

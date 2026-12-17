@@ -194,14 +194,16 @@ impl VideoRow {
                 .child(self.metadata)
         });
         let colors = if grid && !selected {
-            self.palette.card_colors()
+            Some(self.palette.card_colors())
         } else {
             None
         };
         let hover = if selected {
-            self.palette.selection_fill()
+            self.palette.selection_fill().into()
         } else {
-            colors.map_or(self.palette.hover_fill(), |(_, hover)| hover)
+            colors.map_or(self.palette.hover_fill().into(), |(_, hover)| {
+                self.palette.card_material(hover)
+            })
         };
         let row = interactive_row_with_hover(self.id, hover)
             .relative()
@@ -210,7 +212,10 @@ impl VideoRow {
             .p_2()
             .border_1()
             .border_color(transparent_black())
-            .when_some(colors, |row, (fill, _)| row.bg(fill))
+            .when_some(colors, |row, (fill, _)| {
+                row.bg(self.palette.card_material(fill))
+                    .border_color(self.palette.card_edge(fill))
+            })
             .when(selected, |row| {
                 row.bg(self.palette.selection_fill())
                     .border_color(rgb(self.palette.accent).opacity(0.35))

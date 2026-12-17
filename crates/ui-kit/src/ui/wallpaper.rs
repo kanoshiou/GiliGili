@@ -408,20 +408,82 @@ fn reduced_copy(
     )
 }
 
-pub fn card_background(palette: Palette) -> Option<Div> {
-    let (fill, hover) = palette.card_colors()?;
-    let inset = super::rem(-5.);
+pub fn navigation_grain(palette: Palette) -> Option<Div> {
+    const EDGE: u32 = 128;
+    static GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    let alpha = palette.navigation_fill().a;
+    if alpha == 0. {
+        return None;
+    }
+    let grain = GRAIN.get_or_init(|| {
+        let mut state = 0x9e3779b9u32;
+        raster::render_bgra(RgbaImage::from_fn(EDGE, EDGE, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let gray = (state >> 24) as u8;
+            image::Rgba([gray, gray, gray, 255])
+        }))
+    });
     Some(
-        div()
-            .absolute()
-            .top(inset)
-            .bottom(inset)
-            .left(inset)
-            .right(inset)
-            .rounded(super::rem(9.))
-            .bg(fill)
-            .hover(move |card| card.bg(hover)),
+        div().absolute().inset_0().opacity(0.024 * alpha.sqrt()).child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let edge = px(EDGE as f32 / window.scale_factor());
+                    let mut y = bounds.top();
+                    while y < bounds.bottom() {
+                        let mut x = bounds.left();
+                        while x < bounds.right() {
+                            let tile = Bounds::new(point(x, y), size(edge, edge));
+                            let _ = window.paint_image(
+                                bounds,
+                                tile,
+                                Default::default(),
+                                grain.clone(),
+                                0,
+                                false,
+                            );
+                            x += edge;
+                        }
+                        y += edge;
+                    }
+                },
+            )
+            .size_full(),
+        ),
     )
+}
+
+pub fn card_background(palette: Palette) -> Div {
+    let (fill, hover) = palette.card_colors();
+    let inset = super::rem(-5.);
+    let highlight = |alpha: f32| {
+        gpui_kit::BoxShadow::new(px(0.55), px(1.), rgb(0xffffff).opacity(0.1 * alpha.sqrt()).into())
+            .inset()
+    };
+    let shadow = gpui_kit::BoxShadow::new(
+        px(0.),
+        px(2.),
+        rgb(0).opacity(if palette.is_dark() { 0.09 } else { 0.13 }).into(),
+    )
+    .blur_radius(px(5.));
+    div()
+        .absolute()
+        .top(inset)
+        .bottom(inset)
+        .left(inset)
+        .right(inset)
+        .rounded(super::rem(9.))
+        .border_1()
+        .border_color(palette.card_edge(fill))
+        .bg(palette.card_material(fill))
+        .shadow(vec![highlight(fill.a)])
+        .hover(move |card| {
+            card.bg(palette.card_material(hover))
+                .border_color(palette.card_edge(hover))
+                .shadow(vec![highlight(hover.a), shadow])
+        })
 }
 
 pub fn layer(

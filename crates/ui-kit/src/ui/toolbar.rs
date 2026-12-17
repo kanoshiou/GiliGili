@@ -161,9 +161,9 @@ impl ToolbarTab {
             .styles(|styles| {
                 styles.selected(|tab| {
                     let tab = if let Some(fill) = palette.segment_fill() {
-                        tab.bg(fill)
+                        tab.bg(palette.navigation_selection(fill))
                     } else if palette.is_dark() {
-                        tab.bg(rgb(palette.pressed))
+                        tab.bg(palette.navigation_selection(rgb(palette.pressed)))
                     } else {
                         gpui_kit::component::tab::light_segment_thumb(tab)
                     };
@@ -175,7 +175,14 @@ impl ToolbarTab {
                     tab.text_color(rgb(ink)).font_weight(palette.title_weight())
                 })
             })
-            .hover(move |tab| tab.text_color(rgb(palette.ink)))
+            .hover(move |tab| {
+                if selected {
+                    tab
+                } else {
+                    tab.text_color(rgb(palette.ink)).bg(palette.hover_fill())
+                }
+            })
+            .active(move |tab| tab.bg(palette.pressed_fill()))
             .focus_visible(move |tab| {
                 tab.shadow(vec![BoxShadow {
                     color: ring,

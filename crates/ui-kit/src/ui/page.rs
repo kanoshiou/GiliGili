@@ -793,10 +793,10 @@ pub fn selection_count(count: usize) -> Div {
 const ROW: &str = "page-row";
 
 pub fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
-    interactive_row_with_hover(id, palette.hover_fill())
+    interactive_row_with_hover(id, palette.hover_fill().into())
 }
 
-fn interactive_row_with_hover(id: impl Into<ElementId>, hover: Rgba) -> Stateful<Div> {
+fn interactive_row_with_hover(id: impl Into<ElementId>, hover: gpui_kit::Background) -> Stateful<Div> {
     div().id(id).group(ROW).rounded_md().hover(move |row| row.bg(hover))
 }
 

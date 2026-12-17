@@ -214,7 +214,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     theme.input_surface = palette.has_wallpaper().then(|| palette.control_fill().into());
     let colors = &mut theme.colors;
     let background = rgb(palette.background).into();
-    let chrome = palette.chrome_fill().into();
+    let chrome = palette.navigation_fill().into();
     let ink = rgb(palette.ink).into();
     let muted = rgb(palette.muted).into();
     let border = if palette.has_wallpaper() {
@@ -245,7 +245,7 @@ fn apply_colors(theme: &mut Theme, palette: Palette) {
     colors.button = palette.control_fill().into();
     colors.border = border;
     colors.title_bar_border = if palette.has_wallpaper() {
-        palette.chrome_divider().into()
+        palette.navigation_divider().into()
     } else {
         border
     };

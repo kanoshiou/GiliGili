@@ -3,7 +3,10 @@ use std::{
     hash::{BuildHasher, RandomState},
 };
 
-use gpui_kit::{App, FontWeight, Rgba, Window, component::ThemeMode, rgb};
+use gpui_kit::{
+    App, Axis, Background, linear_color_stop, linear_gradient, FontWeight, Rgba, Window,
+    component::ThemeMode, rgb,
+};
 use material_colors::{
     color::Rgb,
     dislike::is_disliked,
@@ -46,6 +49,8 @@ impl StatusColor {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WallpaperPanel {
+    chrome_opacity: u8,
+    chrome_divider: bool,
     opacity: u8,
     mask: u8,
     ink: u32,
@@ -415,6 +420,7 @@ impl Palette {
         backdrop: Rgba,
     ) -> Self {
         let dark = self.is_dark();
+        let adjustments = adjustments.normalized();
         let opacity = adjustments.interface_opacity(dark);
         let surface = rgb(self.surface).opacity(f32::from(opacity) / 100.);
         let paper = luminance(u32::from(backdrop) >> 8);
@@ -432,7 +438,9 @@ impl Palette {
         };
         self.panel = Some(WallpaperPanel {
             opacity,
-            mask: adjustments.normalized().mask,
+            mask: adjustments.mask,
+            chrome_opacity: adjustments.chrome_opacity,
+            chrome_divider: adjustments.chrome_divider,
             ink: readable(self.ink, panel, 6.),
             muted: readable(self.muted, panel, 4.8),
         });
@@ -440,7 +448,7 @@ impl Palette {
         self.muted = readable(self.muted, paper, 4.8);
         self.meta = readable(self.meta, paper, 4.5);
         if let Some(mut colors) = self.colors {
-            let chrome = backdrop.blend(self.chrome_fill());
+            let chrome = backdrop.blend(self.navigation_fill());
             let selection = self.selection_fill();
             let selected = luminance(u32::from(backdrop.blend(selection)) >> 8);
             let selected_chrome = luminance(u32::from(chrome.blend(selection)) >> 8);
@@ -601,19 +609,73 @@ impl Palette {
         })
     }
 
-    pub fn card_colors(self) -> Option<(Rgba, Rgba)> {
-        let opacity = self.panel?.opacity;
+    pub fn card_colors(self) -> (Rgba, Rgba) {
+        let Some(WallpaperPanel { opacity, .. }) = self.panel else {
+            return (rgb(self.surface), rgb(self.hover));
+        };
         let hover = (opacity + if self.is_dark() { 20 } else { 25 }).min(100);
         let color = rgb(if self.follows_wallpaper() {
             self.surface
         } else {
             self.popover
         });
-        Some((color.opacity(self.interface_alpha()), color.opacity(f32::from(hover) / 100.)))
+        (color.opacity(self.interface_alpha()), color.opacity(f32::from(hover) / 100.))
     }
 
     pub fn reading_surface(self) -> Option<Rgba> {
         self.panel.map(|_| self.surface_fill())
+    }
+
+    pub fn navigation_divider(self) -> Rgba {
+        match self.panel {
+            Some(panel) if panel.chrome_divider => rgb(self.ink).opacity(0.12),
+            Some(_) => gpui_kit::transparent_black().into(),
+            None => self.panel_border(),
+        }
+    }
+
+    fn mica(self, fill: Rgba, angle: f32) -> Background {
+        let strength = 1. / fill.a.sqrt().max(0.5);
+        let (light, shade) = if self.is_dark() {
+            (0.085, 0.09)
+        } else {
+            (0.38, 0.045)
+        };
+        let highlight = fill.blend(rgb(0xffffff).opacity(light * strength));
+        let shadow = fill
+            .blend(rgb(self.accent).opacity(0.035 * strength))
+            .blend(rgb(0).opacity(shade * strength));
+        linear_gradient(angle, linear_color_stop(highlight, 0.), linear_color_stop(shadow, 1.))
+    }
+
+    pub fn navigation_material(self, axis: Axis) -> Background {
+        self.mica(
+            self.navigation_fill(),
+            match axis {
+                Axis::Horizontal => 90.,
+                Axis::Vertical => 180.,
+            },
+        )
+    }
+
+    pub fn card_material(self, fill: Rgba) -> Background {
+        self.mica(fill, 155.)
+    }
+
+    pub fn card_edge(self, fill: Rgba) -> Rgba {
+        rgb(self.ink).opacity(fill.a.sqrt() * if self.is_dark() { 0.045 } else { 0.09 })
+    }
+
+    pub fn navigation_selection(self, fill: Rgba) -> Background {
+        let top = fill
+            .blend(rgb(self.accent).opacity(0.12))
+            .blend(rgb(0xffffff).opacity(0.09));
+        linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(fill, 1.))
+    }
+
+    pub fn navigation_fill(self) -> Rgba {
+        let opacity = self.panel.map_or(1., |panel| f32::from(panel.chrome_opacity) / 100.);
+        rgb(self.chrome).opacity(opacity)
     }
 
     pub fn chrome_divider(self) -> Rgba {
@@ -877,7 +939,8 @@ mod tests {
                     );
                     check_text(
                         p.chrome_accent(),
-                        u32::from(rgb(backdrop).blend(p.chrome_fill()).blend(p.selection_fill())) >> 8,
+                        u32::from(rgb(backdrop).blend(p.navigation_fill()).blend(p.selection_fill()))
+                            >> 8,
                     );
                     assert_eq!(p.selection_fill().a, p.interface_alpha());
                     assert_eq!(p.primary_fill(), scheme.primary.as_u32());
@@ -944,14 +1007,14 @@ mod tests {
             (Palette::for_light(LightTheme::Glacier), 0.30, 0.55),
             (Palette::for_dark(DarkTheme::Default), 0.25, 0.45),
         ] {
-            assert!(base.card_colors().is_none());
+            assert_eq!(base.card_colors(), (rgb(base.surface), rgb(base.hover)));
             assert!(base.reading_surface().is_none());
             assert_eq!(base.control_fill(), rgb(base.surface));
             assert_eq!(base.field_fill(), rgb(base.background));
             assert_eq!(base.subtle_fill(), rgb(base.hover));
             assert_eq!(base.panel_border(), rgb(base.border));
             let glass = base.with_wallpaper(Default::default(), rgb(base.background));
-            let (fill, highlighted) = glass.card_colors().unwrap();
+            let (fill, highlighted) = glass.card_colors();
             assert_eq!((fill.a, highlighted.a), (rest, hover));
             for percent in [0, 42, 100] {
                 let custom = base.with_wallpaper(
@@ -961,11 +1024,12 @@ mod tests {
                     },
                     rgb(base.background),
                 );
-                let (fill, highlighted) = custom.card_colors().unwrap();
+                let (fill, highlighted) = custom.card_colors();
                 assert_eq!(fill.a, f32::from(percent) / 100.);
+                assert_eq!(custom.card_edge(fill).a == 0., percent == 0);
                 assert!(highlighted.a >= fill.a && highlighted.a <= 1.);
                 assert_eq!(custom.reading_surface().unwrap().a, fill.a);
-                assert_eq!(custom.chrome_fill().a, fill.a);
+                assert_eq!(custom.navigation_fill().a, 0.2);
                 assert_eq!(custom.control_fill().a, fill.a * 0.36);
                 assert_eq!(custom.panel_border().a, fill.a * 0.15);
                 assert_eq!(custom.subtle_fill().a, custom.hover_fill().a * fill.a);
@@ -978,35 +1042,32 @@ mod tests {
     }
 
     #[test]
-    fn matching_chrome_uses_only_the_wallpaper_mask() {
+    fn wallpaper_chrome_is_independent_of_theme_colors_and_surface_opacity() {
         let glacier = Palette::for_light(LightTheme::Glacier);
-        let matching = glacier.customized(ThemeColors {
-            chrome: Some([0xf4, 0xf9, 0xfd, 255]),
-            ..ThemeColors::default()
-        });
-        assert_eq!(matching.chrome_fill().a, 1.);
-        assert_eq!(matching.chrome_divider().a, 1.);
-        assert_eq!(
-            matching
-                .with_wallpaper(Default::default(), rgb(matching.background))
-                .chrome_divider()
-                .a,
-            0.
-        );
-        assert_eq!(
-            matching
-                .with_wallpaper(Default::default(), rgb(matching.background))
-                .chrome_fill()
-                .a,
-            0.
-        );
-        assert_eq!(
-            glacier
-                .with_wallpaper(Default::default(), rgb(glacier.background))
-                .chrome_fill()
-                .a,
-            0.30
-        );
+        let matching = Palette { chrome: glacier.background, ..glacier };
+        for base in [glacier, matching, Palette::DARK] {
+            assert_eq!(base.navigation_fill(), rgb(base.chrome));
+            assert_eq!(base.navigation_divider(), base.panel_border());
+            let backdrop = rgb(base.background);
+            let default = base.with_wallpaper(Default::default(), backdrop);
+            assert_eq!(default.navigation_fill().a, 0.2);
+            assert_eq!(default.navigation_divider().a, 0.);
+            for chrome_opacity in [0, 37, 100] {
+                for chrome_divider in [true, false] {
+                    let prefs = WallpaperAdjustments {
+                        interface_opacity: Some(0),
+                        chrome_opacity,
+                        chrome_divider,
+                        ..Default::default()
+                    };
+                    let palette = base.with_wallpaper(prefs, backdrop);
+                    assert_eq!(palette.navigation_fill().a, f32::from(chrome_opacity) / 100.);
+                    assert_eq!(palette.navigation_divider().a > 0., chrome_divider);
+                    assert_eq!(palette.chrome_fill().a, 0.);
+                    assert_eq!(palette.chrome_divider().a, 0.);
+                }
+            }
+        }
     }
 
     #[test]

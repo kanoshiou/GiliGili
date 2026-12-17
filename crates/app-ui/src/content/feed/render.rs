@@ -680,7 +680,7 @@ impl MainView {
         let element = div()
             .id(id)
             .relative()
-            .children(ui::wallpaper::card_background(palette))
+            .child(ui::wallpaper::card_background(palette))
             .w_full()
             .min_w_0()
             .child(

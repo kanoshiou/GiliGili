@@ -202,10 +202,11 @@ impl MainView {
         let inset = px(TITLEBAR_START_INSET);
         let titlebar = titlebar
             .h(px(self.toolbar_height()))
-            .bg(palette.chrome_fill())
+            .bg(palette.navigation_material(gpui_kit::Axis::Horizontal))
             .border_b_1()
-            .border_color(palette.chrome_divider())
-            .window_controls_divider(palette.panel_border());
+            .border_color(palette.navigation_divider())
+            .window_controls_divider(palette.panel_border())
+            .children(ui::wallpaper::navigation_grain(palette));
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             titlebar.pl(inset)
         } else {
@@ -860,9 +861,10 @@ impl TitleBarSpec {
             .h(px(main.toolbar_height()))
             .px(px(inset))
             .when(!titlebar, |row| {
-                row.bg(palette.chrome_fill())
+                row.bg(palette.navigation_material(gpui_kit::Axis::Horizontal))
+                    .children(ui::wallpaper::navigation_grain(palette))
                     .border_b_1()
-                    .border_color(palette.chrome_divider())
+                    .border_color(palette.navigation_divider())
             })
             .child(
                 div()

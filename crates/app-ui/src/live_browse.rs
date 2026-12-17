@@ -771,7 +771,7 @@ impl MainView {
                                     div()
                                         .id(("live-room-card", room.room.get()))
                                         .relative()
-                                        .children(ui::wallpaper::card_background(palette))
+                                        .child(ui::wallpaper::card_background(palette))
                                         .child(
                                             Self::live_room_card(
                                                 &page,

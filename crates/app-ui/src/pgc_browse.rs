@@ -1647,7 +1647,7 @@ impl MainView {
                         let tile = div()
                             .id(("pgc-card-menu", index))
                             .relative()
-                            .children(ui::wallpaper::card_background(palette))
+                            .child(ui::wallpaper::card_background(palette))
                             .child(
                                 Self::pgc_card(
                                     &page,

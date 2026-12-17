@@ -1238,15 +1238,17 @@ impl SpaceView {
                         VideoCardMenu::bind(content, video)
                     };
                     let colors = if tab == SpaceTab::Uploads || upload_video || recent {
-                        self.palette.card_colors()
+                        Some(self.palette.card_colors())
                     } else {
                         None
                     };
-                    let hover = colors.map_or(hover, |(_, hover)| hover);
+                    let hover =
+                        colors.map_or(hover.into(), |(_, hover)| self.palette.card_material(hover));
                     self.card()
                         .id(("space-item", index))
                         .when_some(colors, |card, (fill, _)| {
-                            card.bg(fill).border_color(gpui_kit::transparent_black())
+                            card.bg(self.palette.card_material(fill))
+                                .border_color(self.palette.card_edge(fill))
                         })
                         .min_w_0()
                         .overflow_hidden()

@@ -11,7 +11,7 @@ use gpui_kit::{
     Anchor, App, Axis, Context, CursorStyle, Div, ElementId, Empty, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
     assets::IconName,
-    base::{ResizeHandleState, Transition, TransitionState, motion::Presence},
+    base::{Transition, TransitionState, motion::Presence},
     canvas,
     component::{
         Disableable, Icon, Selectable,
@@ -37,7 +37,7 @@ use crate::{
     preferences::NavigationLayout,
     ui::{
         self, Palette,
-        split::{HandleEdge, rail_handle, resize_rail},
+        split::{HandleEdge, rail_handle},
     },
 };
 
@@ -386,7 +386,8 @@ impl MainView {
             .w(px(width.max(rail)))
             .ml(px((width - rail).min(0.)))
             .relative()
-            .bg(palette.chrome_fill())
+            .bg(palette.navigation_material(Axis::Vertical))
+            .children(ui::wallpaper::navigation_grain(palette))
             .child(
                 div()
                     .flex()
@@ -432,17 +433,12 @@ impl MainView {
                         .menu("隐藏侧边栏", Box::new(crate::ToggleSidebarVisibility))
                     }),
             );
-        let show_divider = palette.chrome_divider().a > 0.;
+        let divider = palette.navigation_divider();
+        let sidebar = sidebar.when(divider.a > 0., |sidebar| {
+            sidebar.child(div().absolute().right_0().top_0().bottom_0().w(px(1.)).bg(divider))
+        });
         if !resizable {
-            if !show_divider {
-                return sidebar;
-            }
-            return sidebar.children(resize_rail(
-                Axis::Horizontal,
-                Some(HandleEdge::Trailing),
-                palette,
-                ResizeHandleState::Idle,
-            ));
+            return sidebar;
         }
         sidebar
             .child(
@@ -451,7 +447,7 @@ impl MainView {
                     Axis::Horizontal,
                     HandleEdge::Trailing,
                     palette,
-                    show_divider,
+                    false,
                 )
                 .on_mouse_down(
                     MouseButton::Left,
@@ -512,8 +508,10 @@ impl MainView {
         div()
             .flex()
             .flex_none()
-            .bg(palette.chrome_fill())
-            .border_color(palette.chrome_divider())
+            .relative()
+            .bg(palette.navigation_material(Axis::Horizontal))
+            .children(ui::wallpaper::navigation_grain(palette))
+            .border_color(palette.navigation_divider())
             .w_full()
             .h(px(BOTTOM_HEIGHT * scale))
             .border_t_1()
@@ -770,7 +768,8 @@ fn nav_button(
         .rounded(px(radius))
         .when(selected, |button| {
             button
-                .bg(palette.selection_fill())
+                .bg(palette.navigation_selection(palette.selection_fill()))
+                .active(|button| button.bg(palette.selection_fill()))
                 .text_color(rgb(palette.chrome_accent()))
                 .when(palette.has_wallpaper(), |button| button.font_weight(FontWeight::SEMIBOLD))
         })
