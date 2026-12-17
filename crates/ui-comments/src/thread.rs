@@ -509,6 +509,7 @@ mod tests {
             author: Default::default(),
             message: "回复".into(),
             posted_at: 0,
+            ip_location: None,
             likes: 0,
             vote: Default::default(),
             reply_count: 0,

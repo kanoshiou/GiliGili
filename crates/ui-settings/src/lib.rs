@@ -245,6 +245,7 @@ impl SettingsView {
         );
         #[cfg(not(target_os = "macos"))]
         let titlebar_available = platform::desktop::system_titlebar_available(cx);
+        let [comment_sections, comment_info] = self.comment_choices(palette, cx);
         let options = [
             row(
                 Card::Privacy,
@@ -341,12 +342,8 @@ impl SettingsView {
                 )
                 .into_any_element(),
             ),
-            row(
-                Card::Comments,
-                content::DISPLAY,
-                "",
-                self.comment_sections(palette, cx).into_any_element(),
-            ),
+            row(Card::Comments, content::DISPLAY, "", comment_sections.into_any_element()),
+            row(Card::Comments, content::INFO, "", comment_info.into_any_element()),
             row(Card::Comments, content::FOLD, "", self.comment_folding(cx).into_any_element()),
             row(
                 Card::Comments,

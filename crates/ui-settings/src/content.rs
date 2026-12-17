@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub(super) const DISPLAY: &str = "显示评论区";
+pub(super) const INFO: &str = "评论信息";
 pub(super) const FOLD: &str = "评论折叠";
 const USERS: &str = "用户黑名单";
 
@@ -101,6 +102,7 @@ pub(super) fn matches(card: Card, title: &str, query: &str) -> bool {
     let labels: &[&str] = match (card, title) {
         (Card::Comments, "快速收藏") => &["默认收藏夹"],
         (Card::Comments, DISPLAY) => &["显示视频评论区", "显示番剧评论区"],
+        (Card::Comments, INFO) => &["ip 属地", "ip属地", "大会员", "用户等级", "up 主点赞", "up主点赞"],
         (Card::Comments, FOLD) => &["长评论折叠行数", "评论线程折叠深度", "回复", "楼中楼"],
         (Card::Filters, USERS) => &[
             "屏蔽与黑名单",
@@ -138,27 +140,36 @@ pub(super) fn matches(card: Card, title: &str, query: &str) -> bool {
 }
 
 impl SettingsView {
-    pub(super) fn comment_sections(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn comment_choices(&self, palette: Palette, cx: &Context<Self>) -> [Div; 2] {
+        let prefs = &self.settings.comments;
         let chip = |title: &'static str, label, enabled: bool, field: fn(&mut Settings) -> &mut bool| {
             toggle_chip(title, label, title, enabled, palette)
-                .w(rems(5.))
+                .w(rems(label.chars().count() as f32 + 3.))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.edit_settings(window, cx, |s| *field(s) = !enabled)
                 }))
         };
-        toggle_group()
-            .child(chip(
-                "显示视频评论区",
-                "视频",
-                self.settings.comments.show_video,
-                |s| &mut s.comments.show_video,
-            ))
-            .child(chip(
-                "显示番剧评论区",
-                "番剧",
-                self.settings.comments.show_bangumi,
-                |s| &mut s.comments.show_bangumi,
-            ))
+        let sections = toggle_group()
+            .child(chip("显示视频评论区", "视频", prefs.show_video, |s| {
+                &mut s.comments.show_video
+            }))
+            .child(chip("显示番剧评论区", "番剧", prefs.show_bangumi, |s| {
+                &mut s.comments.show_bangumi
+            }));
+        let info = toggle_group()
+            .child(chip("显示评论 IP 属地", "IP 属地", prefs.show_ip_location, |s| {
+                &mut s.comments.show_ip_location
+            }))
+            .child(chip("显示大会员", "大会员", prefs.show_vip, |s| {
+                &mut s.comments.show_vip
+            }))
+            .child(chip("显示用户等级", "用户等级", prefs.show_level, |s| {
+                &mut s.comments.show_level
+            }))
+            .child(chip("显示 UP 主点赞", "UP 主点赞", prefs.show_author_liked, |s| {
+                &mut s.comments.show_author_liked
+            }));
+        [sections, info]
     }
 
     pub(super) fn comment_folding(&self, cx: &Context<Self>) -> Div {

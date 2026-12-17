@@ -113,6 +113,17 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
         },
         message: message.into(),
         posted_at: number(&value["ctime"]).unwrap_or_default(),
+        ip_location: text(&value["reply_control"]["location"])
+            .map(str::trim)
+            .map(|label| {
+                label
+                    .strip_prefix("IP属地：")
+                    .or_else(|| label.strip_prefix("IP属地:"))
+                    .unwrap_or(label)
+                    .trim()
+            })
+            .filter(|location| !location.is_empty())
+            .map(str::to_owned),
         likes: number(&value["like"]).unwrap_or_default(),
         vote: match number(&value["action"]) {
             Some(1) => Vote::Like,
@@ -446,6 +457,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn maps_optional_ip_location_for_comments_and_replies() {
+        let page = page(
+            &json!({"replies": [
+                {"rpid": 1, "reply_control": {"location": "IP属地：山东"}},
+                {"rpid": 2, "root": 1, "reply_control": {"location": "IP属地: 湖北"}},
+                {"rpid": 3, "reply_control": {"location": "广东"}},
+                {"rpid": 4, "reply_control": {"location": "IP属地： "}},
+                {"rpid": 5}
+            ]}),
+            None,
+        );
+        let locations: Vec<_> = page.items.iter().map(|row| row.ip_location.as_deref()).collect();
+        assert_eq!(locations, [Some("山东"), Some("湖北"), Some("广东"), None, None]);
+    }
 
     #[test]
     fn emote_packages_keep_panel_order_and_scope_duplicates_to_each_package() {

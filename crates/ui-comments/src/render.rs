@@ -1129,10 +1129,13 @@ impl CommentsView {
                         .child("UP"),
                 )
             })
-            .when(row.author.vip, |bar| {
+            .when_some(row.author.level.filter(|_| self.prefs.show_level), |bar, level| {
+                bar.child(ui::caption(palette).text_xs().child(format!("LV{level}")))
+            })
+            .when(self.prefs.show_vip && row.author.vip, |bar| {
                 bar.child(ui::caption(palette).text_xs().child("大会员"))
             })
-            .when(row.author_liked, |bar| {
+            .when(self.prefs.show_author_liked && row.author_liked, |bar| {
                 bar.child(ui::badge(palette, "UP 主点赞", None, false))
             })
             .child(
@@ -1142,6 +1145,10 @@ impl CommentsView {
                     .font_features(ui::tabular_numbers())
                     .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
                     .child(format!("· {}", format::timestamp_label(row.posted_at))),
+            )
+            .when_some(
+                row.ip_location.as_deref().filter(|_| self.prefs.show_ip_location),
+                |bar, location| bar.child(ui::caption(palette).text_xs().child(format!("· {location}"))),
             );
 
         let content = if platform_fold {

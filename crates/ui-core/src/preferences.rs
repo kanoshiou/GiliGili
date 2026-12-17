@@ -582,6 +582,10 @@ impl Default for InteractionPrefs {
 pub struct CommentPrefs {
     pub show_video: bool,
     pub show_bangumi: bool,
+    pub show_ip_location: bool,
+    pub show_vip: bool,
+    pub show_level: bool,
+    pub show_author_liked: bool,
     pub fold_lines: u16,
     pub fold_depth: u16,
     pub record_sent: bool,
@@ -597,6 +601,10 @@ impl Default for CommentPrefs {
         Self {
             show_video: true,
             show_bangumi: true,
+            show_ip_location: true,
+            show_vip: true,
+            show_level: true,
+            show_author_liked: true,
             fold_lines: 6,
             fold_depth: 3,
             record_sent: true,
@@ -1021,6 +1029,20 @@ mod tests {
         AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, LightTheme, NavigationPrefs,
         Settings,
     };
+
+    #[test]
+    fn comment_info_defaults_on_for_existing_settings_and_saves_independent_choices() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"comments":{"show_video":false}}"#).unwrap();
+        let prefs = &mut settings.comments;
+        assert!(!prefs.show_video);
+        assert!(prefs.show_ip_location && prefs.show_vip && prefs.show_level && prefs.show_author_liked);
+        prefs.show_author_liked = false;
+        prefs.show_ip_location = false;
+        let saved = serde_json::to_value(&settings).unwrap();
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.comments, settings.comments);
+    }
 
     #[test]
     fn dynamics_filters_keep_legacy_settings_and_round_trip_card_choices() {
