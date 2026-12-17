@@ -200,6 +200,22 @@ zune-jpeg = { opt-level = 2 }
 gpui = { opt-level = 2 }
 taffy = { opt-level = 2 }
 
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
+lto = "off"
+
+[profile.ci.package]
+fast_image_resize = { opt-level = 0 }
+fdeflate = { opt-level = 0 }
+jpeg-decoder = { opt-level = 0 }
+material-colors = { opt-level = 0 }
+png = { opt-level = 0 }
+zune-jpeg = { opt-level = 0 }
+gpui = { opt-level = 0 }
+taffy = { opt-level = 0 }
+
 [profile.release.package.giligili]
 strip = "symbols"
 

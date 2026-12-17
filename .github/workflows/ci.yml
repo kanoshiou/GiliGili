@@ -17,11 +17,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
-
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -58,7 +53,7 @@ jobs:
             libxrandr-dev libxss-dev
 
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --profile ci --locked --workspace --all-targets -- -D warnings
 
   libmpv:
     uses: ./.github/workflows/linux-libmpv.yml
@@ -90,7 +85,7 @@ jobs:
       - name: Build desktop client and playback tests
         id: playback
         if: "!cancelled() && steps.runtime.outcome == 'success'"
-        run: &build-playback cargo test --locked -p giligili --features playback-test --test playback --no-run
+        run: &build-playback cargo test --profile ci --locked -p giligili --features playback-test --test playback --no-run
 
       - name: Check X11 playback
         if: "!cancelled() && steps.playback.outcome == 'success'"

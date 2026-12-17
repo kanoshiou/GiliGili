@@ -190,7 +190,7 @@ jobs:
         shell: bash
         run: |
           image="$PWD/dist/$ARTIFACT_NAME"
-          tests=$(cargo test --locked -p media-mpv --lib --no-run --message-format=json-render-diagnostics \
+          tests=$(cargo test --profile ci --locked -p media-mpv --lib --no-run --message-format=json-render-diagnostics \
             | jq -ers 'first(.[] | select(.reason == "compiler-artifact" and .executable) | .executable)')
           cd "$RUNNER_TEMP"
           "$image" --appimage-extract > /dev/null
@@ -600,8 +600,6 @@ jobs:
         suite: [core, desktop]
     env:
       CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_TERM_COLOR: always
     steps:
       - *checkout
@@ -634,11 +632,11 @@ jobs:
 
       - name: Test application and playback libraries
         if: matrix.suite == 'core'
-        run: cargo test --locked -p app-core -p media-core -p media-mpv --lib -- --test-threads=1
+        run: cargo test --profile ci --locked -p app-core -p media-core -p media-mpv --lib -- --test-threads=1
 
       - name: Build desktop client and playback tests
         if: matrix.suite == 'desktop'
-        run: cargo test --locked -p giligili --features playback-test --test playback --no-run
+        run: cargo test --profile ci --locked -p giligili --features playback-test --test playback --no-run
 
       - name: Check playback controls, video and audio
         if: matrix.suite == 'desktop'

@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 unset WAYLAND_DISPLAY
 if [[ ${1:-} == check ]]; then
-    cargo test --locked --workspace
+    cargo test --profile ci --locked --workspace
     exit
 fi
 
@@ -45,6 +45,6 @@ esac
     if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
         unset DISPLAY
     fi
-    cargo test --locked -p giligili --features playback-test --test playback -- --controls
+    cargo test --profile ci --locked -p giligili --features playback-test --test playback -- --controls
 ) 2>&1 | tee "$PLAYBACK_RESULTS/controls.log"
-bash scripts/check-playback target/debug/giligili
+bash scripts/check-playback target/ci/giligili
