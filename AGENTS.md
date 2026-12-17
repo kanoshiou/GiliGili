@@ -48,3 +48,6 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 * For **complex** visual or interaction changes, run the application where possible, and test the affected state transitions. Check relevant edge cases, such as long text, optional badges, empty states, and narrow windows.
 * Identify the bottleneck before optimizing. Compare measurements under the same conditions, and distinguish observations from assumptions.
 * For packaging or platform changes, test the affected artifacts on the target platform, and distinguish a successful build from runtime verification.
+* Verify observable behavior and invariants at the lowest layer that faithfully exercises them.
+* Cover representative states, transitions, and failure modes. Generalize regressions into reusable tests of the underlying mechanism.
+* Exercise integration boundaries in their real runtime environment when lower-level tests cannot establish correctness.
