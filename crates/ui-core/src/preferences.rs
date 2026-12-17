@@ -17,7 +17,7 @@ use crate::{
     navigation::{Destination, HomeTab, MineTab},
     shortcuts::ShortcutBindings,
 };
-use platform::desktop::WindowPrefs;
+use platform::desktop::{SidebarPrefs, WindowPrefs};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -962,6 +962,10 @@ impl Settings {
     }
 
     pub fn normalize(&mut self) {
+        let sidebar = &mut self.window.sidebar;
+        sidebar.width = sidebar.width.clamp(SidebarPrefs::MIN_WIDTH, SidebarPrefs::MAX_WIDTH);
+        let heights = WindowPrefs::TOOLBAR_RANGE;
+        self.window.toolbar_height = self.window.toolbar_height.clamp(*heights.start(), *heights.end());
         self.wallpaper.adjustments = self.wallpaper.adjustments.normalized();
         self.navigation.normalize();
         self.shortcuts.normalize();
@@ -1042,6 +1046,31 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         let restored: Settings = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.comments, settings.comments);
+    }
+
+    #[test]
+    fn window_preferences_preserve_hidden_sidebar_and_bound_toolbar_height() {
+        use platform::desktop::WindowControls;
+        let mut settings: Settings = serde_json::from_str(r#"{"window":{"tray":true}}"#).unwrap();
+        assert_eq!(settings.window.toolbar_height, 42);
+        assert_eq!(settings.window.controls, WindowControls::Auto);
+        settings.window.toolbar_height = 80;
+        settings.window.sidebar.hidden = true;
+        settings.window.sidebar.expanded = true;
+        assert_eq!(settings.window.sidebar.width, 110);
+        settings.window.sidebar.width = 132;
+        settings.window.controls = WindowControls::Hide;
+        let mut restored: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        restored.normalize();
+        assert_eq!(restored.window.sidebar, settings.window.sidebar);
+        assert_eq!(restored.window.controls, WindowControls::Hide);
+        assert_eq!(restored.window.toolbar_height, 56);
+        restored.window.sidebar.width = 240;
+        restored.window.toolbar_height = 0;
+        restored.normalize();
+        assert_eq!(restored.window.toolbar_height, 36);
+        assert_eq!(restored.window.sidebar.width, 144);
     }
 
     #[test]

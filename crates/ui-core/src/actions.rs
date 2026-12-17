@@ -20,7 +20,8 @@ actions!(
         OpenCommandPalette,
         ShortcutHelp,
         NewWindow,
-        ToggleSidebar
+        ToggleSidebar,
+        ToggleSidebarVisibility
     ]
 );
 

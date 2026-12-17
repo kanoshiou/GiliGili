@@ -85,19 +85,10 @@ pub(crate) fn open_browser_with_link(
     })
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn button_layout(cx: &App) -> gpui_kit::WindowButtonLayout {
-    cx.button_layout()
-        .filter(|layout| layout.left.iter().chain(&layout.right).flatten().count() == 3)
-        .unwrap_or_else(gpui_kit::WindowButtonLayout::linux_default)
-}
-
 pub(crate) fn titlebar(window: &Window, cx: &App) -> Option<TitleBar> {
     if window.is_fullscreen() || !Desktop::draws_custom_titlebar(window, cx) {
         return None;
     }
-    let bar = TitleBar::new();
-    #[cfg(target_os = "linux")]
-    let bar = bar.button_layout(button_layout(cx));
+    let bar = cx.global::<crate::CurrentSettings>().0.window.titlebar();
     Some(bar.on_close_window(|_, window, cx| Desktop::close_window(window, cx)))
 }

@@ -85,7 +85,7 @@ use ui_core::{
     actions::{
         Back, Dismiss, FocusSettingsSearch, Forward, MessageUser, NavigatePrimary, NewWindow,
         OpenCommandPalette, OpenContentLink, OpenSettings, OpenSpace, RefreshPage, Search, SearchText,
-        ShareMessage, ShortcutHelp, ShowOffline, ToggleSidebar,
+        ShareMessage, ShortcutHelp, ShowOffline, ToggleSidebar, ToggleSidebarVisibility,
     },
     browser, diagnostics, incognito, media_session, preferences, shortcuts, sponsor,
     content_links::{LinkPlayback, PlaybackLink, SeasonOpen},
@@ -244,6 +244,7 @@ struct MainView {
     timer: Entity<shutdown::Timer>,
     settings: Settings,
     sidebar: Sidebar,
+    toolbar_preview: Option<u8>,
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 6]>,
     _shared_settings: Subscription,
@@ -311,7 +312,12 @@ impl MainView {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let shared_settings = cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
             let settings = &cx.global::<CurrentSettings>().0;
+            let reposition = view.settings.window.toolbar_height != settings.window.toolbar_height
+                || view.settings.scale != settings.scale;
             view.settings = settings.clone();
+            if reposition {
+                view.position_window_buttons(window);
+            }
             if view.settings.wallpaper.path.is_some() {
                 view.settings_view(window, cx);
             }
@@ -499,6 +505,7 @@ impl MainView {
             blacklist,
             timer,
             sidebar: Sidebar::default(),
+            toolbar_preview: None,
             settings,
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
@@ -550,14 +557,24 @@ impl MainView {
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<InterfaceFonts>().resolve(&self.settings).to_owned();
         ui::theme::apply(&self.settings.theme, window, &family, cx);
+        self.position_window_buttons(window);
+    }
+
+    fn toolbar_height(&self) -> f32 {
+        let height = self.toolbar_preview.unwrap_or(self.settings.window.toolbar_height);
+        let minimum = f32::from(*platform::desktop::WindowPrefs::TOOLBAR_RANGE.start());
+        f32::from(height) * self.settings.scale().max(ui::toolbar::TOOLBAR_BUTTON / minimum)
+    }
+
+    fn position_window_buttons(&self, _window: &Window) {
         #[cfg(target_os = "macos")]
         {
             use gpui_kit::component::{TITLE_BAR_HEIGHT, TitleBar};
 
             if let Some(mut position) = TitleBar::title_bar_options().traffic_light_position {
-                let height = px(navigation::chrome::TOP_HEIGHT * self.settings.scale());
+                let height = px(self.toolbar_height());
                 position.y += (height - TITLE_BAR_HEIGHT) / 2.;
-                window.set_traffic_light_position(position);
+                _window.set_traffic_light_position(position);
             }
         }
     }
@@ -597,6 +614,7 @@ impl MainView {
         match local_data(cx).save_settings(&next) {
             Ok(()) => {
                 let window_style_changed = self.settings.theme != next.theme
+                    || self.settings.window.toolbar_height != next.window.toolbar_height
                     || self.settings.scale != next.scale
                     || self.settings.font_family != next.font_family;
                 Self::publish_settings(next.clone(), cx);
@@ -2165,12 +2183,14 @@ impl Render for MainView {
         self.cancel_unavailable_history_swipe(window, cx);
         let scale = self.settings.scale();
         let [viewport, mut height] =
-            navigation::chrome::workspace_size(window, scale, player_fullscreen);
+            navigation::chrome::workspace_size(window, self.toolbar_height(), player_fullscreen);
         let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
-        let sliding = sidebar.as_ref().is_some_and(|layout| layout.reserved != layout.width);
-        let sidebar_width = sidebar.as_ref().map(|layout| layout.reserved);
-        let width = viewport - sidebar_width.unwrap_or(0.);
-        let bottom_navigation = !player_fullscreen && !theater && sidebar.is_none();
+        let sidebar_width = sidebar.as_ref().map(|layout| layout.width);
+        let width = viewport - sidebar.as_ref().map_or(0., |layout| layout.target);
+        let offset = sidebar.as_ref().map_or(0., |layout| layout.content_offset());
+        let bottom_navigation = !player_fullscreen
+            && !theater
+            && self.settings.navigation.layout == preferences::NavigationLayout::Bottom;
         if bottom_navigation {
             height = (height - navigation::chrome::BOTTOM_HEIGHT * scale).max(1.);
         }
@@ -2462,7 +2482,12 @@ impl Render for MainView {
                         view.edit_settings(window, cx, |settings| settings.scale = scale);
                     }
                 }))
-                .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
+                .on_action(
+                    cx.listener(|view, _: &ToggleSidebar, window, cx| view.toggle_sidebar(window, cx)),
+                )
+                .on_action(cx.listener(|view, _: &ToggleSidebarVisibility, window, cx| {
+                    view.toggle_sidebar_visibility(window, cx)
+                }))
                 .on_action(cx.listener(|view, _: &RefreshPage, window, cx| {
                     view.refresh_page(window, cx);
                 }))
@@ -2570,35 +2595,27 @@ impl Render for MainView {
             .child(pointer_navigation)
             .children(titlebar)
             .children(toolbar)
-            .child(
+            .child(navigation::chrome::workspace_row(
+                sidebar_bar,
+                width,
+                offset,
                 div()
-                    .flex()
-                    .flex_1()
                     .min_h_0()
-                    .when(sliding, |row| row.overflow_hidden())
-                    .children(sidebar_bar)
-                    .child(
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .children(self.link_status.as_ref().map(|status| {
                         div()
-                            .flex_1()
-                            .when(sliding, |body| body.flex_none().w(px(width)))
-                            .min_w_0()
-                            .min_h_0()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .children(self.link_status.as_ref().map(|status| {
-                                div()
-                                    .px_4()
-                                    .py_2()
-                                    .text_sm()
-                                    .text_color(rgb(palette.muted))
-                                    .child(status.clone())
-                            }))
-                            .child(content)
-                            .children(self.audio_bar(palette, cx))
-                            .children(mini_player),
-                    ),
-            )
+                            .px_4()
+                            .py_2()
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child(status.clone())
+                    }))
+                    .child(content)
+                    .children(self.audio_bar(palette, cx))
+                    .children(mini_player),
+            ))
             .children(bar)
             .children(self.gallery.clone())
             .children(self.lightbox.clone());
@@ -2684,6 +2701,7 @@ fn run_with<B: Backend + 'static>(
             cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
         }
         gpui_kit::init(cx);
+        gpui_kit::component::set_locale("zh-CN");
         gpui_kit::component::tooltip::TooltipDefaults::new()
             .with_move_transition(false)
             .install(cx);

@@ -27,6 +27,40 @@ use crate::{
 
 pub(super) use ui_kit::ui::settings::{SELECT_WIDTH, choice, segmented_control};
 
+impl SettingsView {
+    pub(super) fn toolbar_height_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        use gpui_kit::component::slider::Slider;
+        use platform::desktop::WindowPrefs;
+        let height = self.toolbar_height.read(cx).value().end().round() as u8;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(rems(21.))
+            .max_w_full()
+            .child(
+                div().flex_1().min_w_0().px_1().child(
+                    Slider::new(&self.toolbar_height)
+                        .accessibility_label("顶部栏高度")
+                        .bg(rgb(palette.primary_fill())),
+                ),
+            )
+            .child(div().w(rems(3.)).text_sm().text_right().child(format!("{height} px")))
+            .child(
+                Button::new("reset-toolbar-height")
+                    .small()
+                    .ghost()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("恢复默认高度")
+                    .accessibility_label("恢复默认高度")
+                    .disabled(height == WindowPrefs::DEFAULT_TOOLBAR_HEIGHT)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.set_toolbar_height(WindowPrefs::DEFAULT_TOOLBAR_HEIGHT, window, cx)
+                    })),
+            )
+    }
+}
+
 pub(super) fn divided_rows(rows: impl IntoIterator<Item = impl IntoElement>, cx: &App) -> Div {
     div()
         .min_w_0()

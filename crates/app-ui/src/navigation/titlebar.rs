@@ -1,8 +1,8 @@
 use gpui_kit::{
-    Action, App, ClickEvent, Context, Div, FontWeight, Stateful, Window, WindowButton,
+    Action, App, ClickEvent, Context, Div, FontWeight, Stateful, Window,
     assets::IconName,
     base::{LayoutDirection, LogicalStyledExt, Tabs},
-    component::{Disableable, Icon, TITLE_BAR_HEIGHT, TitleBar, button::ButtonVariants, input::Input},
+    component::{Disableable, Icon, TitleBar, button::ButtonVariants, input::Input},
     div,
     prelude::*,
     px, rgb,
@@ -28,10 +28,12 @@ use ui_kit::ui::toolbar::{
     TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, hinted_icon_button, icon_button, toolbar_tabs_menu,
 };
 
-pub(crate) const TOP_HEIGHT: f32 = 48.;
 const TOOLBAR_INSET: f32 = 8.;
 const TOOLBAR_GAP: f32 = 4.;
-const HISTORY_BUTTONS_WIDTH: f32 = 2. * TOOLBAR_BUTTON + TOOLBAR_GAP;
+fn history_width(restore_sidebar: bool) -> f32 {
+    let count = if restore_sidebar { 3. } else { 2. };
+    count * (TOOLBAR_BUTTON + TOOLBAR_GAP) - TOOLBAR_GAP
+}
 const PAGE_ACTIONS: [TitleBarAction; 3] = [
     TitleBarAction::Search,
     TitleBarAction::Refresh,
@@ -73,7 +75,12 @@ fn toolbar_center_bounds(width: f32, left: f32, right: f32, scale: f32) -> (f32,
     (inset + left * scale, width - inset - right * scale)
 }
 
-fn composer_title_span(scale: f32, window: &Window, cx: &App) -> Option<(f32, f32)> {
+fn composer_title_span(
+    scale: f32,
+    restore_sidebar: bool,
+    window: &Window,
+    cx: &App,
+) -> Option<(f32, f32)> {
     if window.is_fullscreen() || !crate::desktop::Desktop::draws_custom_titlebar(window, cx) {
         return None;
     }
@@ -81,7 +88,7 @@ fn composer_title_span(scale: f32, window: &Window, cx: &App) -> Option<(f32, f3
     let viewport = f32::from(gpui_kit::component::window_content_size(window).width);
     let (left, right) = toolbar_center_bounds(
         viewport - start - end,
-        HISTORY_BUTTONS_WIDTH,
+        history_width(restore_sidebar),
         GLOBAL_ACTIONS_WIDTH,
         scale,
     );
@@ -93,34 +100,13 @@ fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
     if cfg!(target_os = "macos") {
         return (TITLEBAR_START_INSET, 0.);
     }
-    #[cfg(target_os = "linux")]
-    let layout = crate::desktop::button_layout(cx);
-    #[cfg(not(target_os = "linux"))]
-    let layout = gpui_kit::WindowButtonLayout {
-        left: [None; gpui_kit::MAX_BUTTONS_PER_SIDE],
-        right: [
-            Some(WindowButton::Minimize),
-            Some(WindowButton::Maximize),
-            Some(WindowButton::Close),
-        ],
-    };
-    let controls = window.window_controls();
-    let width = |buttons: [Option<WindowButton>; gpui_kit::MAX_BUTTONS_PER_SIDE]| {
-        let count = buttons
-            .into_iter()
-            .flatten()
-            .filter(|button| {
-                cfg!(target_os = "linux")
-                    || match button {
-                        WindowButton::Minimize => controls.minimize,
-                        WindowButton::Maximize => controls.maximize,
-                        WindowButton::Close => true,
-                    }
-            })
-            .count();
-        count as f32 * f32::from(TITLE_BAR_HEIGHT)
-    };
-    let insets = (TITLEBAR_START_INSET + width(layout.left), width(layout.right));
+    let (left, right) = cx
+        .global::<crate::CurrentSettings>()
+        .0
+        .window
+        .titlebar()
+        .control_widths(window, cx);
+    let insets = (TITLEBAR_START_INSET + left, right);
     if cfg!(target_os = "linux") || !LayoutDirection::global(cx).is_rtl() {
         insets
     } else {
@@ -215,7 +201,7 @@ impl MainView {
     ) -> TitleBar {
         let inset = px(TITLEBAR_START_INSET);
         let titlebar = titlebar
-            .h(px(TOP_HEIGHT * self.settings.scale()))
+            .h(px(self.toolbar_height()))
             .bg(palette.chrome_fill())
             .border_b_1()
             .border_color(palette.chrome_divider())
@@ -228,7 +214,13 @@ impl MainView {
     }
 
     pub(crate) fn composer_title_span(&self, window: &Window, cx: &App) -> Option<(f32, f32)> {
-        composer_title_span(self.settings.scale(), window, cx)
+        composer_title_span(self.settings.scale(), self.show_sidebar_restore(), window, cx)
+    }
+
+    fn show_sidebar_restore(&self) -> bool {
+        self.settings.navigation.layout == crate::preferences::NavigationLayout::Sidebar
+            && self.settings.window.sidebar.hidden
+            && self.theater_view.is_none()
     }
 
     fn title_bar_page(&self, cx: &Context<Self>) -> TitleBarSpec {
@@ -671,7 +663,8 @@ impl TitleBarSpec {
         };
         let width = viewport - start - end;
         let content_center = (viewport + sidebar.unwrap_or_default()) / 2. - start;
-        let left = HISTORY_BUTTONS_WIDTH;
+        let restore_sidebar = main.show_sidebar_restore();
+        let left = history_width(restore_sidebar);
         let action_width = actions.iter().map(ToolbarButton::width).sum::<f32>()
             + actions.len().saturating_sub(1) as f32 * TOOLBAR_GAP;
         let settings_page = matches!(center, TitleBarCenter::Settings { .. });
@@ -708,8 +701,8 @@ impl TitleBarSpec {
         let (center_left, center_right) = toolbar_center_bounds(width, left, right, scale);
         let mut title_placement = PlaybackTitlePlacement::Page;
         let center = match center {
-            TitleBarCenter::ComposerTitle(title) => composer_title_span(requested_scale, window, cx)
-                .map(|(start, width)| {
+            TitleBarCenter::ComposerTitle(title) => {
+                main.composer_title_span(window, cx).map(|(start, width)| {
                     div()
                         .absolute()
                         .top_0()
@@ -729,7 +722,8 @@ impl TitleBarSpec {
                                 .when(titlebar_controls, |label| label.occlude())
                                 .child(title),
                         )
-                }),
+                })
+            }
             TitleBarCenter::Article(title) => {
                 let span = theater::title_span(window_center, center_left, center_right)
                     .unwrap_or((center_left, (center_right - center_left).max(0.)));
@@ -863,7 +857,7 @@ impl TitleBarSpec {
             .items_center()
             .justify_between()
             .w_full()
-            .h(px(TOP_HEIGHT * requested_scale))
+            .h(px(main.toolbar_height()))
             .px(px(inset))
             .when(!titlebar, |row| {
                 row.bg(palette.chrome_fill())
@@ -876,6 +870,28 @@ impl TitleBarSpec {
                     .items_center()
                     .gap(px(gap))
                     .when(titlebar_controls, |history| history.occlude())
+                    .when(restore_sidebar, |row| {
+                        let label = "显示侧边栏";
+                        row.child(
+                            ToolbarButton::icon(
+                                icon_button(
+                                    "sidebar-visibility",
+                                    IconName::PanelLeft,
+                                    label,
+                                    TOOLBAR_BUTTON,
+                                )
+                                .tooltip_with_action(
+                                    label,
+                                    &crate::ToggleSidebarVisibility,
+                                    Some("Global"),
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, window, cx| view.toggle_sidebar_visibility(window, cx),
+                                )),
+                            )
+                            .render(scale),
+                        )
+                    })
                     .child(history_button("history-back", IconName::ChevronLeft, "后退", -1, &Back))
                     .child(history_button(
                         "history-forward",

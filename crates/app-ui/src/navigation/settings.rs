@@ -74,6 +74,11 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         match *event {
+            SettingsEvent::PreviewToolbarHeight(height) => {
+                self.toolbar_preview = height;
+                self.position_window_buttons(window);
+                cx.notify();
+            }
             SettingsEvent::SelectSection(section) => self.select_settings_section(section, window, cx),
             SettingsEvent::OpenShortcutSearch => {
                 self.select_settings_section(SettingsSection::Shortcuts, window, cx);

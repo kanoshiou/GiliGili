@@ -424,6 +424,46 @@ impl SettingsView {
                 .disabled(!titlebar_available)
                 .into_any_element(),
             ),
+            #[cfg(not(target_os = "macos"))]
+            if titlebar_available && settings.window.system_titlebar {
+                None
+            } else {
+                use platform::desktop::WindowControls;
+                let options = [
+                    #[cfg(target_os = "linux")]
+                    (WindowControls::Auto, "自动"),
+                    (WindowControls::Show, "显示"),
+                    (WindowControls::Hide, "隐藏"),
+                ];
+                let selected = options
+                    .iter()
+                    .copied()
+                    .find(|(mode, _)| *mode == settings.window.controls)
+                    .unwrap_or((WindowControls::Show, "显示"));
+                row(
+                    Card::WindowAndSystem,
+                    "窗口控制按钮",
+                    if cfg!(target_os = "linux") {
+                        "自动模式遵循桌面环境的按钮布局"
+                    } else {
+                        ""
+                    },
+                    choice(
+                        "window-controls",
+                        "窗口控制按钮",
+                        options,
+                        selected,
+                        |view, controls, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.window.controls = controls
+                            })
+                        },
+                        cx,
+                    )
+                    .dropdown(controls::SELECT_WIDTH)
+                    .into_any_element(),
+                )
+            },
             #[cfg(windows)]
             {
                 let setting = system_switches::Setting::DesktopShortcut;

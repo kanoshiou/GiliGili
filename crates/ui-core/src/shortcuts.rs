@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::{
     actions::{
         Back, Dismiss, FocusSettingsSearch, Forward, NavigatePrimary, NewWindow, OpenCommandPalette,
-        OpenSettings, RefreshPage, Search, ShortcutHelp, ToggleSidebar,
+        OpenSettings, RefreshPage, Search, ShortcutHelp, ToggleSidebar, ToggleSidebarVisibility,
     },
     navigation::PrimaryNavigationPosition,
     preferences::Settings,
@@ -81,6 +81,7 @@ pub enum Shortcut {
     HideApp,
     HideOtherApps,
     ToggleSidebar,
+    ToggleSidebarVisibility,
     Quit,
     #[serde(alias = "refresh_recommendations")]
     RefreshPage,
@@ -342,6 +343,11 @@ const APPLICATION: &[ApplicationShortcut] = &[
     ApplicationShortcut {
         spec: (Shortcut::ResetScale, "恢复界面缩放", &["secondary-0"]),
         action: || Box::new(AdjustInterfaceScale::Reset),
+        context: "Global",
+    },
+    ApplicationShortcut {
+        spec: (Shortcut::ToggleSidebarVisibility, "显示／隐藏左侧导航栏", &["secondary-b"]),
+        action: || Box::new(ToggleSidebarVisibility),
         context: "Global",
     },
     ApplicationShortcut {

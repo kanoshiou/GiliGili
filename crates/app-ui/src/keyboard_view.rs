@@ -198,7 +198,9 @@ impl MainView {
         match action {
             Shortcut::Back => self.history.route_at_offset(-1).is_some(),
             Shortcut::Forward => self.history.route_at_offset(1).is_some(),
-            Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
+            Shortcut::ToggleSidebar | Shortcut::ToggleSidebarVisibility => {
+                self.settings.navigation.layout == NavigationLayout::Sidebar
+            }
             Shortcut::RefreshPage => self.page_can_refresh(cx),
             _ => true,
         }

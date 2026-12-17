@@ -16,7 +16,7 @@ use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
 use crate::{
     APP_NAME, Back, CurrentSettings, Forward, NavigatePrimary, NewWindow, OpenCommandPalette,
-    RefreshPage, Search, ShortcutHelp, ToggleSidebar,
+    RefreshPage, Search, ShortcutHelp, ToggleSidebar, ToggleSidebarVisibility,
     media_session::{self, MenuAction, MenuItemState, MenuPlayback, Playback},
     navigation::{Destination, Library, PrimaryNavigationPosition},
     preferences::AppearanceMode,
@@ -214,7 +214,8 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
         ]),
         Menu::new("显示").items([
             MenuItem::action("刷新", RefreshPage),
-            MenuItem::action("显示／隐藏侧边栏", ToggleSidebar),
+            MenuItem::action("显示／隐藏侧边栏", ToggleSidebarVisibility),
+            MenuItem::action("展开／收起侧边栏", ToggleSidebar),
             appearance,
             sep(),
             MenuItem::action("实际大小", AdjustInterfaceScale::Reset),

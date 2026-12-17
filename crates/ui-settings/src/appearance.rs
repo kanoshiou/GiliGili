@@ -188,6 +188,13 @@ impl SettingsView {
         if matches(card, scale) {
             push(scale, SettingRow::new(scale, self.scale_controls(cx)).render(cx));
         }
+        let height = "顶部栏高度";
+        if matches(card, height) {
+            push(
+                height,
+                SettingRow::new(height, self.toolbar_height_control(palette, cx)).render(cx),
+            );
+        }
         let show_density = matches(card, DENSITY_LABEL);
         if show_density {
             push(

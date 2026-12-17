@@ -66,15 +66,48 @@ static MIME_ASSOCIATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[serde(default)]
 pub struct WindowPrefs {
     pub system_titlebar: bool,
+    pub toolbar_height: u8,
+    pub controls: WindowControls,
+    pub sidebar: SidebarPrefs,
     pub tray: bool,
     #[serde(rename = "minimize_on_close")]
     pub close: CloseBehavior,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowControls {
+    Auto,
+    Show,
+    Hide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SidebarPrefs {
+    pub hidden: bool,
+    pub expanded: bool,
+    pub width: u16,
+}
+
+impl SidebarPrefs {
+    pub const MIN_WIDTH: u16 = 104;
+    pub const MAX_WIDTH: u16 = 144;
+}
+
+impl Default for SidebarPrefs {
+    fn default() -> Self {
+        Self { hidden: false, expanded: false, width: 110 }
+    }
 }
 
 impl Default for WindowPrefs {
     fn default() -> Self {
         Self {
             system_titlebar: false,
+            toolbar_height: Self::DEFAULT_TOOLBAR_HEIGHT,
+            controls: WindowControls::Auto,
+            sidebar: SidebarPrefs::default(),
             tray: false,
             close: if cfg!(target_os = "macos") {
                 CloseBehavior::KeepRunning
@@ -98,6 +131,18 @@ pub fn system_titlebar_available(cx: &App) -> bool {
 }
 
 impl WindowPrefs {
+    pub const DEFAULT_TOOLBAR_HEIGHT: u8 = 42;
+    pub const TOOLBAR_RANGE: std::ops::RangeInclusive<u8> = 36..=56;
+
+    pub fn titlebar(self) -> TitleBar {
+        let bar = TitleBar::new().window_controls(self.controls != WindowControls::Hide);
+        #[cfg(target_os = "linux")]
+        if self.controls == WindowControls::Show {
+            return bar.button_layout(gpui_kit::WindowButtonLayout::linux_default());
+        }
+        bar
+    }
+
     fn uses_system_titlebar(self, cx: &App) -> bool {
         self.system_titlebar && system_titlebar_available(cx)
     }

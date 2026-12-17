@@ -11,12 +11,12 @@ use gpui_kit::{
     Anchor, App, Axis, Context, CursorStyle, Div, ElementId, Empty, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
     assets::IconName,
-    base::{MotionStatus, ResizeHandleState, Transition, transition_with_status},
+    base::{ResizeHandleState, Transition, TransitionState},
     canvas,
     component::{
         Disableable, Icon, Selectable,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -28,7 +28,7 @@ mod theater;
 mod titlebar;
 
 pub(crate) use theater::TheaterView;
-pub(crate) use titlebar::TOP_HEIGHT;
+use platform::desktop::SidebarPrefs;
 pub(crate) use ui_kit::ui::toolbar::{ToolbarButton, ToolbarTab};
 
 use super::{Destination, PrimaryNavigationPosition};
@@ -43,15 +43,12 @@ use crate::{
 
 pub(crate) use ui_kit::ui::page::PAGE_INSET as INSET;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
-const SIDEBAR: f32 = 144.;
-const MIN_SIDEBAR: f32 = 128.;
-const RAIL: f32 = 65.;
-const MIN_SIDEBAR_VIEWPORT: f32 = 10. * MIN_SIDEBAR;
-const MAX_SIDEBAR_SHARE: f32 = 1. / 15.;
-const SIDEBAR_BUTTON_SIZE: f32 = 45.;
+const SIDEBAR_TRANSITION: Duration = Duration::from_millis(160);
+const RAIL: f32 = 56.;
+const RAIL_BUTTON_SIZE: f32 = 40.;
+const SIDEBAR_BUTTON_SIZE: f32 = 36.;
 const SIDEBAR_ICON: f32 = 20.;
-const SIDEBAR_VERTICAL_INSET: f32 = 12.;
-const SIDEBAR_BUTTON_INSET: f32 = 10.;
+const SIDEBAR_BUTTON_INSET: f32 = 8.;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 
 #[derive(Default)]
@@ -110,17 +107,29 @@ impl PageFade {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SidebarMode {
-    Expanded,
-    Rail,
-}
-
 pub(crate) struct SidebarLayout {
     pub(crate) width: f32,
-    pub(crate) reserved: f32,
+    pub(crate) target: f32,
     label_reveal: f32,
     resizable: bool,
+}
+
+impl SidebarLayout {
+    pub(crate) fn content_offset(&self) -> f32 {
+        (self.target - self.width) / 2.
+    }
+}
+
+pub(crate) fn workspace_row(sidebar: Option<Div>, width: f32, offset: f32, body: Div) -> Div {
+    div().flex().flex_1().min_h_0().children(sidebar).child(
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(offset != 0., |clip| clip.overflow_hidden())
+            .child(body.flex_none().w(px(width)).ml(px(offset))),
+    )
 }
 
 struct SidebarDrag {
@@ -129,33 +138,14 @@ struct SidebarDrag {
     width: Option<f32>,
 }
 
+#[derive(Default)]
 pub(crate) struct Sidebar {
-    requested_mode: SidebarMode,
-    expanded_width: f32,
     drag: Option<SidebarDrag>,
+    motion: TransitionState<f32>,
     last_size: Option<(f32, f32)>,
 }
 
-impl Default for Sidebar {
-    fn default() -> Self {
-        Self {
-            requested_mode: SidebarMode::Rail,
-            expanded_width: SIDEBAR,
-            drag: None,
-            last_size: None,
-        }
-    }
-}
-
 impl Sidebar {
-    fn toggle(&mut self) {
-        self.drag = None;
-        self.requested_mode = match self.requested_mode {
-            SidebarMode::Expanded => SidebarMode::Rail,
-            SidebarMode::Rail => SidebarMode::Expanded,
-        };
-    }
-
     fn control_scale(scale: f32) -> f32 {
         if cfg!(target_os = "macos") {
             scale.max(1.)
@@ -170,68 +160,69 @@ impl Sidebar {
 
     fn expanded_width_range(viewport: f32, scale: f32) -> Option<RangeInclusive<f32>> {
         let scale = Self::control_scale(scale);
-        let minimum = MIN_SIDEBAR * scale;
-        let maximum = (viewport * MAX_SIDEBAR_SHARE).max(minimum);
-        (viewport >= MIN_SIDEBAR_VIEWPORT * scale).then_some(minimum..=maximum)
+        let minimum = f32::from(SidebarPrefs::MIN_WIDTH) * scale;
+        let maximum = (viewport * 0.2).min(f32::from(SidebarPrefs::MAX_WIDTH) * scale);
+        (maximum >= minimum).then_some(minimum..=maximum)
     }
 
-    fn layout(&mut self, viewport: f32, scale: f32, window: &mut Window, cx: &mut App) -> SidebarLayout {
+    fn layout(
+        &mut self,
+        prefs: SidebarPrefs,
+        viewport: f32,
+        scale: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> SidebarLayout {
         let rail = Self::rail_width(scale);
-        let Some(expanded) = Self::expanded_width_range(viewport, scale) else {
+        let range = Self::expanded_width_range(viewport, scale);
+        if prefs.hidden || range.is_none() {
             self.drag = None;
-            self.last_size = None;
-            return SidebarLayout {
-                width: rail,
-                reserved: rail,
-                label_reveal: 0.,
-                resizable: false,
-            };
-        };
-        let (minimum, maximum) = expanded.into_inner();
-        let target = if let Some(drag) = &self.drag {
-            drag.width.unwrap_or(drag.start_width).clamp(rail, maximum)
-        } else {
-            match self.requested_mode {
-                SidebarMode::Rail => rail,
-                SidebarMode::Expanded => (self.expanded_width * scale).clamp(minimum, maximum),
+        }
+        let target = if prefs.hidden {
+            0.
+        } else if let Some(range) = &range {
+            if let Some(drag) = &self.drag {
+                drag.width.unwrap_or(drag.start_width).clamp(rail, *range.end())
+            } else if prefs.expanded {
+                (f32::from(prefs.width) * Self::control_scale(scale)).clamp(*range.start(), *range.end())
+            } else {
+                rail
             }
+        } else {
+            rail
         };
         let size = (viewport, scale);
         let resized = self.last_size.replace(size) != Some(size);
         let duration = if resized || self.drag.is_some() {
             Duration::ZERO
         } else {
-            ui::motion::SIDEBAR
+            SIDEBAR_TRANSITION
         };
-        let sample = transition_with_status(
-            "navigation-sidebar-width",
-            target,
-            Transition::new(duration),
-            window,
-            cx,
-        );
-        let width = sample.value;
+        let width = self.motion.sample(target, Transition::new(duration), window, cx).value;
         SidebarLayout {
             width,
-            reserved: if sample.status == MotionStatus::Running {
-                rail
-            } else {
-                width
-            },
-            label_reveal: ((width - rail) / (minimum - rail)).clamp(0., 1.),
-            resizable: true,
+            target,
+            label_reveal: range
+                .as_ref()
+                .map_or(0., |range| ((width - rail) / (*range.start() - rail)).clamp(0., 1.)),
+            resizable: range.is_some() && !prefs.hidden && width >= rail,
         }
     }
 
-    fn finish_drag(&mut self, event: &MouseUpEvent, viewport: f32, scale: f32) -> bool {
+    fn finish_drag(
+        &mut self,
+        prefs: &mut SidebarPrefs,
+        event: &MouseUpEvent,
+        viewport: f32,
+        scale: f32,
+    ) -> bool {
         let Some(SidebarDrag { origin, width, .. }) = self.drag.take() else {
             return false;
         };
         let Some(width) = width else {
             if event.click_count == 2 && (event.position - origin).magnitude() <= SIDEBAR_DRAG_THRESHOLD
             {
-                self.requested_mode = SidebarMode::Rail;
-                self.expanded_width = SIDEBAR;
+                *prefs = SidebarPrefs { expanded: true, ..SidebarPrefs::default() };
             }
             return true;
         };
@@ -242,10 +233,10 @@ impl Sidebar {
         let (minimum, maximum) = expanded.into_inner();
         let width = width.clamp(rail, maximum);
         if width < (rail + minimum) / 2. {
-            self.requested_mode = SidebarMode::Rail;
+            prefs.expanded = false;
         } else {
-            self.requested_mode = SidebarMode::Expanded;
-            self.expanded_width = width.max(minimum) / scale;
+            prefs.expanded = true;
+            prefs.width = (width.max(minimum) / Self::control_scale(scale)).round() as u16;
         }
         true
     }
@@ -259,26 +250,37 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<SidebarLayout> {
-        if visible && self.settings.navigation.layout == NavigationLayout::Sidebar {
-            Some(self.sidebar.layout(viewport, self.settings.scale(), window, cx))
-        } else {
+        if !visible || self.settings.navigation.layout != NavigationLayout::Sidebar {
             self.sidebar.drag = None;
             self.sidebar.last_size = None;
-            None
+            return None;
         }
+        let layout = self.sidebar.layout(
+            self.settings.window.sidebar,
+            viewport,
+            self.settings.scale(),
+            window,
+            cx,
+        );
+        (layout.width > 0. || layout.target > 0.).then_some(layout)
     }
 
     pub(crate) fn finish_sidebar_drag(
         &mut self,
         event: &MouseUpEvent,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut prefs = self.settings.window.sidebar;
         if self.sidebar.finish_drag(
+            &mut prefs,
             event,
             f32::from(gpui_kit::component::window_content_size(window).width),
             self.settings.scale(),
         ) {
+            if prefs != self.settings.window.sidebar {
+                self.edit_settings(window, cx, |settings| settings.window.sidebar = prefs);
+            }
             cx.notify();
         }
     }
@@ -289,10 +291,24 @@ impl MainView {
         }
     }
 
-    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.navigation.layout == NavigationLayout::Sidebar {
-            self.sidebar.toggle();
-            cx.notify();
+            self.sidebar.drag = None;
+            self.edit_settings(window, cx, |settings| {
+                let prefs = &mut settings.window.sidebar;
+                prefs.expanded = !prefs.expanded;
+                prefs.hidden = false;
+            });
+        }
+    }
+
+    pub(crate) fn toggle_sidebar_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.navigation.layout == NavigationLayout::Sidebar {
+            self.sidebar.drag = None;
+            self.edit_settings(window, cx, |settings| {
+                let prefs = &mut settings.window.sidebar;
+                prefs.hidden = !prefs.hidden;
+            });
         }
     }
 
@@ -323,61 +339,68 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
-        let horizontal_inset = (Sidebar::rail_width(scale) - SIDEBAR_BUTTON_SIZE * scale) / 2.;
         let SidebarLayout { width, label_reveal, resizable, .. } = layout;
+        let rail = Sidebar::rail_width(scale);
+        let horizontal_inset = (rail - RAIL_BUTTON_SIZE * scale) / 2.;
+        let gap = (12. - 4. * label_reveal) * scale;
+        let vertical_inset = (16. - 4. * label_reveal) * scale;
+        let expanded = self.settings.window.sidebar.expanded;
         let main = self.settings.navigation.primary_destinations();
         let tools = self.settings.navigation.sidebar_tools();
-        let sidebar =
-            div()
-                .flex()
-                .flex_none()
-                .flex_col()
-                .min_h_0()
-                .w(px(width))
-                .relative()
-                .bg(palette.chrome_fill())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .py(px(SIDEBAR_VERTICAL_INSET * scale))
-                        .px(px(horizontal_inset))
-                        .child(div().id("sidebar-scroll").flex_1().min_h_0().overflow_y_scroll().child(
-                            div().flex().flex_col().gap(px(15. * scale)).children(main.map(
-                                |destination| {
-                                    self.navigation_item(
-                                        destination,
-                                        active,
-                                        Some(label_reveal),
-                                        palette,
-                                        cx,
-                                    )
-                                },
-                            )),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_col()
-                                .mt(px(10. * scale))
-                                .pt(px(10. * scale))
-                                .gap(px(10. * scale))
-                                .border_t_1()
-                                .border_color(palette.panel_border())
-                                .children(tools.map(|destination| {
-                                    self.navigation_item(
-                                        destination,
-                                        active,
-                                        Some(label_reveal),
-                                        palette,
-                                        cx,
-                                    )
-                                })),
-                        ),
-                );
+        let sidebar = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .min_h_0()
+            .w(px(width.max(rail)))
+            .ml(px((width - rail).min(0.)))
+            .relative()
+            .bg(palette.chrome_fill())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .py(px(vertical_inset))
+                    .px(px(horizontal_inset))
+                    .child(div().id("sidebar-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                        div().flex().flex_col().gap(px(gap)).children(main.map(|destination| {
+                            self.navigation_item(destination, active, Some(label_reveal), palette, cx)
+                        })),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .mt(px(10. * scale))
+                            .pt(px(10. * scale))
+                            .gap(px(gap))
+                            .border_t_1()
+                            .border_color(palette.panel_border())
+                            .children(tools.map(|destination| {
+                                self.navigation_item(
+                                    destination,
+                                    active,
+                                    Some(label_reveal),
+                                    palette,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .context_menu(move |menu, _, _| {
+                        menu.when(resizable, |menu| {
+                            let label = if expanded {
+                                "折叠侧边栏"
+                            } else {
+                                "展开侧边栏"
+                            };
+                            menu.menu(label, Box::new(crate::ToggleSidebar))
+                        })
+                        .menu("隐藏侧边栏", Box::new(crate::ToggleSidebarVisibility))
+                    }),
+            );
         let show_divider = palette.chrome_divider().a > 0.;
         if !resizable {
             if !show_divider {
@@ -610,7 +633,11 @@ impl MainView {
         div()
             .relative()
             .when(bottom, |item| item.flex_1().min_w_0().h_full())
-            .when(!bottom, |item| item.w_full().flex_none())
+            .when(!bottom, |item| {
+                item.w_full()
+                    .flex_none()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            })
             .child(button)
             .children(trailing.map(|key| {
                 div()
@@ -672,10 +699,12 @@ fn nav_button(
     palette: Palette,
 ) -> Button {
     let bottom = sidebar_label_reveal.is_none();
-    let height = if bottom {
-        BOTTOM_HEIGHT
-    } else {
-        SIDEBAR_BUTTON_SIZE
+    let (height, radius) = match sidebar_label_reveal {
+        None => (BOTTOM_HEIGHT, 0.),
+        Some(reveal) => (
+            RAIL_BUTTON_SIZE + (SIDEBAR_BUTTON_SIZE - RAIL_BUTTON_SIZE) * reveal,
+            6. - 2. * reveal,
+        ),
     };
     let content = div()
         .flex()
@@ -685,7 +714,7 @@ fn nav_button(
         .gap(px(if bottom { 2. } else { 8. } * scale))
         .when(bottom, |content| content.flex_col())
         .when(!bottom, |content| {
-            let inset = (SIDEBAR_BUTTON_SIZE - SIDEBAR_ICON) / 2. - SIDEBAR_BUTTON_INSET;
+            let inset = (RAIL_BUTTON_SIZE - SIDEBAR_ICON) / 2. - SIDEBAR_BUTTON_INSET;
             content.pl(px(inset * scale))
         })
         .child(icon)
@@ -707,7 +736,7 @@ fn nav_button(
         .w_full()
         .h(px(height * scale))
         .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
-        .rounded(px(if bottom { 0. } else { 4. }))
+        .rounded(px(radius))
         .when(selected, |button| {
             button
                 .bg(palette.selection_fill())
@@ -731,9 +760,9 @@ fn bottom_marker(scale: f32, palette: Palette) -> Div {
         .h(px(2. * scale))
 }
 
-pub(crate) fn workspace_size(window: &Window, scale: f32, player_fullscreen: bool) -> [f32; 2] {
+pub(crate) fn workspace_size(window: &Window, toolbar_height: f32, player_fullscreen: bool) -> [f32; 2] {
     let size = gpui_kit::component::window_content_size(window);
-    let toolbar = if player_fullscreen { 0. } else { TOP_HEIGHT * scale };
+    let toolbar = if player_fullscreen { 0. } else { toolbar_height };
     [f32::from(size.width), (f32::from(size.height) - toolbar).max(1.)]
 }
 
@@ -745,12 +774,12 @@ fn theater_controls_fit_inside_the_window_frame() {
 
     impl Render for Theater {
         fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let [width, height] = workspace_size(window, 1.25, false);
+            let [width, height] = workspace_size(window, 45., false);
             div()
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(div().h(px(TOP_HEIGHT * 1.25)).flex_none())
+                .child(div().h(px(45.)).flex_none())
                 .child(
                     div()
                         .flex_1()
@@ -806,58 +835,104 @@ fn rapid_navigation_keeps_one_fade_and_playback_cancels_it() {
 }
 
 #[test]
-fn sidebar_reverses_in_place_and_resizes_the_content_only_at_rest() {
+fn sidebar_respects_content_space_and_restores_width_after_snapping() {
+    assert!(Sidebar::expanded_width_range(500., 1.).is_none());
+    assert_eq!(Sidebar::expanded_width_range(600., 1.), Some(104. ..=120.));
+    assert_eq!(Sidebar::expanded_width_range(1600., 1.), Some(104. ..=144.));
+    let mut sidebar = Sidebar::default();
+    let mut prefs = SidebarPrefs { expanded: true, width: 130, hidden: false };
+    let mut finish = |width, click_count, prefs: &mut SidebarPrefs| {
+        sidebar.drag = Some(SidebarDrag { origin: Point::default(), start_width: 130., width });
+        sidebar.finish_drag(prefs, &MouseUpEvent { click_count, ..Default::default() }, 1440., 1.);
+    };
+    finish(Some(60.), 1, &mut prefs);
+    assert!(!prefs.expanded);
+    assert_eq!(prefs.width, 130);
+    finish(Some(90.), 1, &mut prefs);
+    assert!(prefs.expanded);
+    assert_eq!(prefs.width, 104);
+    finish(Some(220.), 1, &mut prefs);
+    assert_eq!(prefs.width, 144);
+    finish(None, 2, &mut prefs);
+    assert_eq!(prefs.width, SidebarPrefs::default().width);
+    assert!(prefs.expanded);
+}
+
+#[test]
+fn sidebar_motion_keeps_content_centered_and_commits_width_once() {
     use gpui_kit::{TestAppContext, TestDispatcher};
+    struct Panel {
+        sidebar: Sidebar,
+        prefs: SidebarPrefs,
+        viewport: f32,
+        width: f32,
+    }
 
-    struct Navigation(Sidebar, SidebarLayout);
-
-    impl Render for Navigation {
+    impl Render for Panel {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.1 = self.0.layout(1440., 1., window, cx);
-            div().w(px(self.1.width))
+            let layout = self.sidebar.layout(self.prefs, self.viewport, 1., window, cx);
+            self.width = layout.width;
+            let sidebar = div()
+                .flex_none()
+                .w(px(layout.width.max(RAIL)))
+                .ml(px((layout.width - RAIL).min(0.)));
+            div().flex().w(px(self.viewport)).h(px(200.)).child(workspace_row(
+                Some(sidebar),
+                self.viewport - layout.target,
+                layout.content_offset(),
+                div().debug_selector(|| "content".into()),
+            ))
         }
     }
 
     let mut app = TestAppContext::build(TestDispatcher::new(0), None);
     let executor = app.executor();
-    let (view, cx) = app.add_window_view(|_, _| {
-        Navigation(
-            Sidebar::default(),
-            SidebarLayout {
-                width: RAIL,
-                reserved: RAIL,
-                label_reveal: 0.,
-                resizable: true,
-            },
-        )
+    let (view, cx) = app.add_window_view(|_, _| Panel {
+        sidebar: Sidebar::default(),
+        prefs: SidebarPrefs::default(),
+        viewport: 800.,
+        width: 0.,
     });
-    let draw = |cx: &mut gpui_kit::VisualTestContext, elapsed| {
+    let sample = |cx: &mut gpui_kit::VisualTestContext, prefs, viewport, elapsed, target| {
         executor.advance_clock(elapsed);
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            let layout = &view.read(cx).1;
-            (layout.width, layout.reserved)
-        })
-    };
-    let toggle = |cx: &mut gpui_kit::VisualTestContext| {
-        view.update(cx, |view, cx| {
-            view.0.toggle();
+        view.update(cx, |panel, cx| {
+            panel.prefs = prefs;
+            panel.viewport = viewport;
             cx.notify();
         });
-        draw(cx, Duration::ZERO)
+        let width = cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.read(cx).width
+        });
+        let body = cx.debug_bounds("content").unwrap();
+        assert_eq!(body.size.width, px(viewport - target));
+        assert!((f32::from(body.center().x) - (viewport + width) / 2.).abs() <= 1.);
+        width
     };
-    assert_eq!(draw(cx, Duration::ZERO), (RAIL, RAIL));
-    assert_eq!(toggle(cx), (RAIL, RAIL));
-    let partial = draw(cx, ui::motion::SIDEBAR / 3);
-    assert!(partial.0 > RAIL && partial.0 < MIN_SIDEBAR);
-    assert_eq!(partial.1, RAIL);
-    assert_eq!(toggle(cx), partial);
-    let reversing = draw(cx, ui::motion::SIDEBAR / 6);
-    assert!(reversing.0 < partial.0 && reversing.0 > RAIL);
-    assert_eq!(toggle(cx), reversing);
-    assert_eq!(draw(cx, ui::motion::SIDEBAR), (MIN_SIDEBAR, MIN_SIDEBAR));
-    toggle(cx);
+    let mut prefs = SidebarPrefs::default();
+    let now = Duration::ZERO;
+    let duration = SIDEBAR_TRANSITION;
+    assert_eq!(sample(cx, prefs, 800., now, RAIL), RAIL);
+    prefs.expanded = true;
+    assert_eq!(sample(cx, prefs, 800., now, 110.), RAIL);
+    let midway = sample(cx, prefs, 800., duration / 2, 110.);
+    assert!(midway > RAIL && midway < 110.);
+    prefs.expanded = false;
+    assert_eq!(sample(cx, prefs, 800., now, RAIL), midway);
+    assert_eq!(sample(cx, prefs, 800., duration, RAIL), RAIL);
+    prefs.hidden = true;
+    assert_eq!(sample(cx, prefs, 800., now, 0.), RAIL);
+    assert!(sample(cx, prefs, 800., duration / 2, 0.) < RAIL);
+    assert_eq!(sample(cx, prefs, 800., duration, 0.), 0.);
+    prefs.hidden = false;
+    prefs.expanded = true;
+    assert_eq!(sample(cx, prefs, 800., now, 110.), 0.);
+    assert_eq!(sample(cx, prefs, 800., duration, 110.), 110.);
+    prefs.width = 144;
+    assert_eq!(sample(cx, prefs, 600., now, 120.), 120.);
+    assert_eq!(sample(cx, prefs, 500., now, RAIL), RAIL);
+    assert_eq!(sample(cx, prefs, 800., now, 144.), 144.);
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    assert_eq!(draw(cx, Duration::ZERO), (RAIL, RAIL));
-    assert_eq!(toggle(cx), (MIN_SIDEBAR, MIN_SIDEBAR));
+    prefs.expanded = false;
+    assert_eq!(sample(cx, prefs, 800., now, RAIL), RAIL);
 }

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui_base::{LayoutDirection, LogicalStyledExt as _};
 
 use crate::{
-    ActiveTheme, Icon, IconName, InteractiveElementExt as _, Sizable as _, StyledExt, h_flex,
+    ActiveTheme, Icon, IconName, InteractiveElementExt as _, StyledExt, h_flex,
     tooltip::Tooltip,
 };
 #[cfg(target_os = "linux")]
@@ -19,6 +19,7 @@ use gpui_base::TestSupportExt as _;
 use rust_i18n::t;
 use smallvec::SmallVec;
 
+const WINDOW_CONTROL_WIDTH: Pixels = px(36.);
 pub const TITLE_BAR_HEIGHT: Pixels = px(34.);
 #[cfg(target_os = "macos")]
 const TITLE_BAR_LEFT_PADDING: Pixels = px(80.);
@@ -92,6 +93,18 @@ impl TitleBar {
     pub fn button_layout(mut self, layout: WindowButtonLayout) -> Self {
         self.button_layout = Some(layout);
         self
+    }
+
+    pub fn control_widths(&self, window: &Window, cx: &App) -> (f32, f32) {
+        if !self.window_controls || !WindowControls::available(window) {
+            return (0., 0.);
+        }
+        let layout = self.button_layout.unwrap_or_else(|| window_button_layout(cx));
+        let width = |buttons| {
+            let buttons = WindowControls::resolve(buttons, self.button_layout.is_some(), window);
+            buttons.len() as f32 * f32::from(WINDOW_CONTROL_WIDTH)
+        };
+        (width(layout.left), width(layout.right))
     }
 
     pub fn window_controls_divider(mut self, color: impl Into<Hsla>) -> Self {
@@ -249,7 +262,7 @@ impl ControlIcon {
     #[inline]
     fn hover_fg(&self, cx: &App) -> Hsla {
         if self.is_close() {
-            cx.theme().danger_foreground
+            cx.theme().danger
         } else {
             cx.theme().secondary_foreground
         }
@@ -258,7 +271,7 @@ impl ControlIcon {
     #[inline]
     fn hover_bg(&self, cx: &App) -> Hsla {
         if self.is_close() {
-            cx.theme().danger
+            cx.theme().danger.opacity(0.15)
         } else {
             cx.theme().secondary_hover
         }
@@ -313,7 +326,8 @@ impl RenderOnce for WindowControl {
             .aria_label(label)
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .flex()
-            .w(TITLE_BAR_HEIGHT)
+            .w(WINDOW_CONTROL_WIDTH)
+            .group(icon.id())
             .h_full()
             .flex_shrink_0()
             .justify_center()
@@ -322,10 +336,6 @@ impl RenderOnce for WindowControl {
             .rounded_tl(self.corner_radii.top_left)
             .rounded_tr(self.corner_radii.top_right)
             .when(disabled, |this| this.opacity(0.4))
-            .when(!disabled, |this| {
-                this.hover(|style| style.bg(hover_bg).text_color(hover_fg))
-                    .active(|style| style.bg(active_bg).text_color(hover_fg))
-            })
             .when(is_windows, |this| {
                 this.window_control_area(icon.window_control_area())
             })
@@ -352,7 +362,22 @@ impl RenderOnce for WindowControl {
                     }
                 })
             })
-            .child(Icon::new(icon.icon()).small())
+            .child(
+                div()
+                    .id("control-face")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.))
+                    .max_h_full()
+                    .rounded(px(5.))
+                    .when(!disabled, |face| {
+                        let active_fg = if icon.is_close() { gpui::white() } else { hover_fg };
+                        face.group_hover(icon.id(), |style| style.bg(hover_bg).text_color(hover_fg))
+                            .group_active(icon.id(), |style| style.bg(active_bg).text_color(active_fg))
+                    })
+                    .child(Icon::new(icon.icon()).size(px(14.))),
+            )
     }
 }
 
@@ -395,10 +420,10 @@ struct WindowControls {
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
 }
 
-impl RenderOnce for WindowControls {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl WindowControls {
+    fn available(window: &Window) -> bool {
         if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
-            return div().id(self.id).test_support();
+            return false;
         }
 
         // Under server-side decorations the window manager already renders
@@ -410,18 +435,31 @@ impl RenderOnce for WindowControls {
         // requested. Skip ours unless this window is actually client-side
         // decorated, mirroring the `is_client_decorated` gating of the
         // title bar's window-menu overlay.
-        #[cfg(target_os = "linux")]
-        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
-            return div().id(self.id).test_support();
-        }
+        !cfg!(target_os = "linux")
+            || matches!(window.window_decorations(), Decorations::Client { .. })
+    }
 
+    fn resolve(
+        buttons: [Option<WindowButton>; gpui::MAX_BUTTONS_PER_SIDE],
+        explicit_layout: bool,
+        window: &Window,
+    ) -> SmallVec<[WindowButton; gpui::MAX_BUTTONS_PER_SIDE]> {
         // The window manager declares which controls it can honor; a tiling
         // compositor may support neither minimize nor maximize.
-        let buttons = if self.explicit_layout {
-            self.buttons.into_iter().flatten().collect()
+        if explicit_layout {
+            buttons.into_iter().flatten().collect()
         } else {
-            supported_buttons(self.buttons, window.window_controls())
-        };
+            supported_buttons(buttons, window.window_controls())
+        }
+    }
+}
+
+impl RenderOnce for WindowControls {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if !Self::available(window) {
+            return div().id(self.id).test_support();
+        }
+        let buttons = Self::resolve(self.buttons, self.explicit_layout, window);
         let count = buttons.len();
         let rtl = LayoutDirection::global(cx).is_rtl();
 

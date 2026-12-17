@@ -849,7 +849,10 @@ impl Lightbox {
                     .disabled(!ready || self.saving.pending())
                     .on_click(cx.listener(|view, _, window, cx| view.save(window, cx))),
             );
-        TitleBar::new()
+        cx.global::<ui_core::services::CurrentSettings>()
+            .0
+            .window
+            .titlebar()
             .h(NATIVE_BAR_HEIGHT)
             .pl(px(if cfg!(target_os = "macos") { 78. } else { 8. }))
             .border_b_0()
