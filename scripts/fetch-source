@@ -20,6 +20,10 @@ download() (
         printf 'Cached %s\n' "$name" >&2
         exit 0
     fi
+    if [[ ${GILIGILI_OFFLINE:-} == 1 ]]; then
+        printf 'Missing or corrupt offline source: %s (%s)\n' "$name" "$digest" >&2
+        exit 1
+    fi
     printf 'Downloading %s\n' "$name" >&2
     tmp=$(mktemp "$sources/.download.XXXXXXXX")
     trap 'rm -f -- "$tmp"' EXIT
@@ -32,12 +36,14 @@ download() (
 
 fetch() {
     download "$@"
+    if [[ ${fetch_only:-} == 1 ]]; then return; fi
     mkdir -p "$1"
     tar -xf "$sources/$3" --strip-components=1 -C "$1"
 }
 
 fetch_file() {
     download "$@"
+    if [[ ${fetch_only:-} == 1 ]]; then return; fi
     cp "$sources/$3" "$1"
 }
 

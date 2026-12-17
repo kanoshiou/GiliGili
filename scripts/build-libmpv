@@ -1,8 +1,12 @@
 set -euo pipefail
 
 scripts=$(cd "$(dirname "$0")" && pwd)
-mkdir build work
-cd work
+if [[ ${1:-} == --fetch-only ]]; then
+    fetch_only=1
+else
+    mkdir build work
+    cd work
+fi
 prefix=$PWD/deps
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(getconf _NPROCESSORS_ONLN || nproc)}
 revision=b0841e8c4d156b8403dc1876c4cbd9011eb583f3
@@ -47,9 +51,6 @@ if [[ $OSTYPE != darwin* ]]; then
     glad_wheel="glad2-$glad_version-py3-none-any.whl"
     fetch_file "$meson_wheel" "https://files.pythonhosted.org/packages/08/84/1ae2022a3562ac011c80c090e387a07e189d077b01fe58a266759b8fc2ff/$meson_wheel" 9774eb62bbf2cb8043aa3feb771c09b510d112c0c382221e29aea7453ecce753
     fetch_file "$glad_wheel" "https://files.pythonhosted.org/packages/5b/a1/17b55d9c36f05bfa9225f5f1d75c1abd4e0fa992110a5d5e6545df96ea4f/$glad_wheel" cfe84018233043554710aa747d0bf4be55015154f8bcd451765d1984bcc9d70b
-    python3 -m pip install --no-index --target "$PWD/python" --no-deps "$meson_wheel" "$glad_wheel"
-    export PYTHONPATH="$PWD/python"
-    meson=(python3 -m mesonbuild.mesonmain)
     ffmpeg+=(--enable-ffnvcodec --enable-nvdec)
     mpv+=(-Dcuda-hwaccel=enabled -Dcuda-interop=enabled)
 fi
@@ -69,11 +70,23 @@ fi
 
 export PKG_CONFIG_PATH="$PWD/deps/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 if [[ -n ${GILIGILI_MPV_SOURCE:-} ]]; then
+    if [[ ${GILIGILI_OFFLINE:-} == 1 || ${fetch_only:-} == 1 ]]; then
+        echo 'GILIGILI_MPV_SOURCE requires an online build' >&2
+        exit 1
+    fi
     git init -q mpv
     git -C mpv fetch --depth 1 "$GILIGILI_MPV_SOURCE" "$revision"
     git -C mpv checkout -q --detach "$revision"
 else
     fetch mpv "https://codeload.github.com/mpv-player/mpv/tar.gz/$revision" a4a79fa6ca728762ac407734b0f93dbcbba250c3bb3bf97b77a342042be802e4
+fi
+if [[ ${fetch_only:-} == 1 ]]; then
+    exit 0
+fi
+if [[ $OSTYPE != darwin* ]]; then
+    python3 -m pip install --no-index --target "$PWD/python" --no-deps "$meson_wheel" "$glad_wheel"
+    export PYTHONPATH="$PWD/python${PYTHONPATH:+:$PYTHONPATH}"
+    meson=(python3 -m mesonbuild.mesonmain)
 fi
 if [[ $OSTYPE == darwin* ]]; then
     git -C mpv apply "$scripts/macos/libmpv-videotoolbox.patch"

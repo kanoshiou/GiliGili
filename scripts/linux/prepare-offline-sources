@@ -1,0 +1,47 @@
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+target=x86_64-unknown-linux-gnu
+manifest=scripts/linux/top.wenmou.giligili.yml
+cache=$PWD/target/offline-cache
+mkdir -p "$cache"
+work=$(mktemp -d "$cache/stage.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export CARGO_HOME="$cache/cargo"
+GILIGILI_SOURCE_CACHE="$cache/playback/$(sha256sum scripts/build-libmpv | cut -d' ' -f1)"
+export GILIGILI_SOURCE_CACHE
+state="$cache/flatpak/$(sha256sum "$manifest" | cut -d' ' -f1)"
+
+cargo fetch --locked --target "$target"
+cargo metadata --frozen --format-version 1 --filter-platform "$target" |
+    jq -r '.packages[] | select(.source == "registry+https://github.com/rust-lang/crates.io-index") | "\(.name)-\(.version).crate"' |
+    sort -u > "$work/crates"
+
+mkdir -p "$work/cargo/registry/cache" "$work/cargo/git/db"
+cp -a --reflink=auto "$CARGO_HOME/registry/index" "$work/cargo/registry/"
+for registry in "$CARGO_HOME"/registry/cache/index.crates.io-*; do
+    dest="$work/cargo/registry/cache/${registry##*/}"
+    mkdir "$dest"
+    (cd "$registry" && xargs -r cp --reflink=auto -t "$dest" -- < "$work/crates")
+done
+for db in "$CARGO_HOME"/git/db/*; do
+    dest="$work/cargo/git/db/${db##*/}"
+    while read -r rev; do
+        grep -Fq "#$rev\"" Cargo.lock || continue
+        git init -q --bare --template= "$dest"
+        git --git-dir="$dest" fetch -q --depth=1 --no-tags --no-write-fetch-head \
+            --upload-pack='git -c pack.threads=1 upload-pack' "$db" "$rev:refs/commit/$rev"
+    done < <(git --git-dir="$db" for-each-ref --format='%(objectname)' refs/commit)
+done
+
+bash scripts/build-libmpv --fetch-only
+flatpak-builder --download-only --stop-at=giligili --state-dir="$state" "$work/build" "$manifest"
+cp -a --reflink=auto "$GILIGILI_SOURCE_CACHE" "$work/playback"
+mkdir "$work/state"
+cp -a --reflink=auto "$state/downloads" "$work/state/"
+
+tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -cf - cargo playback state/downloads | zstd -T2 -o "$work/sources.tar.zst"
+CARGO_HOME="$work/cargo" cargo fetch --frozen --target "$target"
+mv "$work/sources.tar.zst" "$cache/sources.tar.zst"
+sha256sum "$cache/sources.tar.zst"
