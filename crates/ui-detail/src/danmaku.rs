@@ -21,7 +21,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task, ViewElement, WeakEntity, Window,
 };
 use http::HeaderValue;
-use regex::Regex;
+use ui_core::danmaku::{CloudRules, Matcher, RuleSync};
 
 use ui_core::{
     preferences::danmaku::{BlockType, Numeric, Prefs, Rule},
@@ -119,30 +119,11 @@ struct PageData {
 }
 
 struct Filter {
-    keywords: Vec<String>,
-    patterns: Vec<Regex>,
-    users: HashSet<UserHash>,
+    local: Matcher,
+    cloud: Option<Arc<CloudRules>>,
 }
 
 impl Filter {
-    fn new(rules: &[Rule]) -> Self {
-        let mut filter = Self {
-            keywords: Vec::new(),
-            patterns: Vec::new(),
-            users: HashSet::new(),
-        };
-        for rule in rules {
-            match rule {
-                Rule::Keyword(text) => filter.keywords.push(text.clone()),
-                Rule::Regex(pattern) => filter.patterns.extend(Regex::new(pattern).ok()),
-                Rule::User(uid) => {
-                    filter.users.insert(UserHash::from_uid(*uid));
-                }
-            }
-        }
-        filter
-    }
-
     fn allows(&self, row: &Danmaku, state: &DanmakuState) -> bool {
         let block_type = match row.mode {
             Mode::Scroll | Mode::Reverse => BlockType::Scroll,
@@ -157,13 +138,15 @@ impl Filter {
         let content = row.display_text();
         if (cloud_level > 0 && row.weight < i32::from(cloud_level))
             || matches_type
-            || row.user_hash.is_some_and(|user| self.users.contains(&user))
             || state.quick().is_some_and(|quick| quick.exact.contains(content))
         {
             return false;
         }
-        !self.keywords.iter().any(|keyword| content.contains(keyword))
-            && !self.patterns.iter().any(|pattern| pattern.is_match(content))
+        !self.local.blocks(content, row.user_hash)
+            && !self
+                .cloud
+                .as_ref()
+                .is_some_and(|rules| rules.matcher.blocks(content, row.user_hash))
     }
 }
 
@@ -275,7 +258,10 @@ impl DanmakuState {
 
     pub(super) fn new(prefs: Prefs, cx: &mut Context<DetailView>) -> Self {
         Self {
-            filter: Filter::new(&prefs.rules),
+            filter: Filter {
+                local: Matcher::local(&prefs.rules),
+                cloud: cx.try_global::<RuleSync>().and_then(|sync| sync.rules.clone()),
+            },
             prefs,
             quick: None,
             defaults_feedback: None,
@@ -374,7 +360,7 @@ impl DanmakuState {
             || self.prefs.cloud_level != prefs.cloud_level
             || self.prefs.blocked != prefs.blocked;
         if rules_changed {
-            self.filter = Filter::new(&prefs.rules);
+            self.filter.local = Matcher::local(&prefs.rules);
         }
         self.prefs = prefs;
         self.prefs_error = error;
@@ -480,6 +466,19 @@ impl DetailView {
                 if status.phase == Phase::Playing && status.position >= 0.25)
     }
 
+    pub(super) fn cloud_rules_changed(&mut self, cx: &mut Context<Self>) {
+        let rules = &cx.global::<RuleSync>().rules;
+        match (&self.danmaku.filter.cloud, rules) {
+            (None, None) => return,
+            (Some(old), Some(new)) if old.data.rules == new.data.rules => return,
+            _ => {}
+        }
+        self.danmaku.filter.cloud = rules.clone();
+        self.danmaku.rebuild_cues();
+        self.danmaku.clear_overlay(cx);
+        cx.notify();
+    }
+
     pub fn sync_danmaku_preferences(&mut self, prefs: &Prefs, cx: &mut Context<Self>) {
         if self.danmaku.prefs != *prefs {
             self.set_danmaku_preferences(prefs.clone(), None, cx);
@@ -546,6 +545,7 @@ impl DetailView {
             }
             self.danmaku.video = Some(video.clone());
             if self.playback_kind().supports_online_danmaku() {
+                RuleSync::on_video(cx);
                 self.danmaku.refresh_account(&self.api);
             }
         }

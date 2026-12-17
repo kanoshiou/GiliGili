@@ -58,6 +58,7 @@ pub struct Prefs {
     pub hover_actions: bool,
     pub blocked: BTreeSet<BlockType>,
     pub cloud_level: u16,
+    pub sync_rules: bool,
     pub rules: Vec<Rule>,
 }
 
@@ -127,6 +128,7 @@ impl Default for Prefs {
             hover_actions: true,
             blocked: BTreeSet::new(),
             cloud_level: 0,
+            sync_rules: true,
             rules: Vec::new(),
         }
     }

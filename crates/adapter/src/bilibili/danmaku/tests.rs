@@ -358,3 +358,53 @@ fn anchors_relative_text_at_edges_on_resize() {
     assert_eq!(motion.sample(0., [400., 200.], [80., 25.]).0, [300., 155.]);
     assert_eq!(motion.sample(0., [2000., 500.], [80., 25.]).0, [1900., 450.]);
 }
+
+#[test]
+fn account_rules_preserve_keywords_patterns_and_hexadecimal_user_hashes() {
+    use app_core::danmaku::BlockRule;
+    let response: super::WireRules = serde_json::from_str(
+        r#"{"valid":86400,"rule":[
+        {"id":11,"mid":42,"type":0,"filter":"剧透"},
+        {"id":12,"mid":42,"type":1,"filter":"^广告"},
+        {"id":13,"mid":42,"type":2,"filter":"1234567"}
+    ]}"#,
+    )
+    .unwrap();
+    let rules = response.decode(NonZeroU64::new(42).unwrap()).unwrap();
+    assert!(rules.fresh());
+    let remove = super::RuleChange::Remove(rules.rules[2].id.unwrap());
+    assert_eq!(
+        super::rule_form(&remove),
+        ("/x/dm/filter/user/del", vec![("ids", "13".into())])
+    );
+    assert_eq!(rules.changed(&remove).unwrap().rules, rules.rules[..2]);
+    assert!(rules.changed(&super::RuleChange::AddKeyword("剧透".into())).is_err());
+    let add = super::RuleChange::AddRegex("abc".into());
+    assert_eq!(
+        super::rule_form(&add),
+        ("/x/dm/filter/user/add", vec![("type", "1".into()), ("filter", "abc".into())])
+    );
+    assert!(rules.changed(&add).unwrap().rules.last().unwrap().id.is_none());
+    assert_eq!(rules.valid_for, Duration::from_hours(24));
+    assert_eq!(
+        rules.rules.iter().map(|r| r.value.clone()).collect::<Vec<_>>(),
+        [
+            BlockRule::Keyword("剧透".into()),
+            BlockRule::Regex("^广告".into()),
+            BlockRule::User(UserHash::new(0x1234567)),
+        ]
+    );
+}
+
+#[test]
+fn only_valid_empty_account_rules_clear_the_previous_snapshot() {
+    let decode = |json| {
+        serde_json::from_str::<super::WireRules>(json)
+            .ok()
+            .and_then(|response| response.decode(NonZeroU64::new(42).unwrap()).ok())
+    };
+    assert!(decode(r#"{"valid":10,"rule":[]}"#).unwrap().rules.is_empty());
+    assert!(decode(r#"{"valid":10}"#).is_none());
+    assert!(decode(r#"{"valid":10,"rule":[{"id":14,"mid":7,"type":0,"filter":"abc"}]}"#).is_none());
+    assert!(decode(r#"{"valid":10,"rule":[{"id":13,"mid":42,"type":2,"filter":"xyz"}]}"#).is_none());
+}

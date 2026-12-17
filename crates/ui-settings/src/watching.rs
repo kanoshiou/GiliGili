@@ -78,7 +78,16 @@ pub(super) fn matches_setting(card: Card, title: &str, query: &str) -> bool {
         }
         Card::DanmakuFilters => {
             title == danmaku::RULES_TITLE
-                && any(&["弹幕屏蔽规则", "自定义规则", "正则", "关键词", "uid"])
+                && any(&[
+                    "弹幕屏蔽规则",
+                    "自定义屏蔽规则",
+                    "自定义规则",
+                    "弹幕屏蔽词",
+                    "同步主账号屏蔽规则",
+                    "正则",
+                    "关键词",
+                    "uid",
+                ])
         }
         Card::SubtitleStyle => title == "字体大小" && any(&["精细排版", "字幕字号"]),
         _ => false,

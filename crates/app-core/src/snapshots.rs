@@ -313,6 +313,15 @@ fn reader_scope(uid: Option<NonZeroU64>) -> SnapshotScope {
     uid.map_or(SnapshotScope::Public, SnapshotScope::Account)
 }
 
+pub fn danmaku_rules(uid: NonZeroU64) -> Snapshot<crate::danmaku::BlockRules> {
+    Snapshot::new(
+        SnapshotScope::Account(uid),
+        "danmaku-rules",
+        2,
+        SnapshotPolicy::new(DAY, DAY * 30),
+    )
+}
+
 pub fn weekly_issues(uid: Option<NonZeroU64>) -> Snapshot<Vec<WeeklyIssue>> {
     Snapshot::new(
         reader_scope(uid),

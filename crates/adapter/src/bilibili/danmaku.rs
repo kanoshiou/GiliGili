@@ -8,8 +8,9 @@ use std::{
 };
 
 use app_core::danmaku::{
-    Action, ActionResult, Danmaku, DanmakuService, Draft, Expression, Index, Layer, Mode, Picture,
-    Segment, SendColor, SentDanmaku, SendMode, SendSize, UserHash, mask::Track, segment_index,
+    AccountRule, RuleChange, Action, ActionResult, BlockRule, BlockRules, Danmaku, DanmakuService,
+    Draft, Expression, Index, Layer, Mode, Picture, Segment, SendColor, SentDanmaku, SendMode, SendSize,
+    UserHash, mask::Track, segment_index,
 };
 use prost::Message;
 use reqwest::{
@@ -48,7 +49,85 @@ const ACTION_SOURCE: [(&str, &str); 5] = [
     ("statistics", r#"{"appId":100,"platform":5,"abtest":"","version":""}"#),
 ];
 
+#[derive(Deserialize)]
+struct WireRules {
+    valid: NonZeroU64,
+    rule: Vec<WireRule>,
+}
+
+#[derive(Deserialize)]
+struct WireRule {
+    id: NonZeroU64,
+    mid: NonZeroU64,
+    #[serde(rename = "type")]
+    kind: u32,
+    filter: String,
+}
+
+impl WireRules {
+    fn decode(self, owner: NonZeroU64) -> Result<BlockRules, RequestError> {
+        let mut rules = Vec::with_capacity(self.rule.len());
+        let mut ids = std::collections::HashSet::with_capacity(self.rule.len());
+        for row in self.rule {
+            if row.mid != owner || !ids.insert(row.id) || row.filter.trim().is_empty() {
+                return Err(invalid_data());
+            }
+            let value = match row.kind {
+                0 => BlockRule::Keyword(row.filter),
+                1 => BlockRule::Regex(row.filter),
+                2 => BlockRule::User(UserHash::new(
+                    u32::from_str_radix(&row.filter, 16).map_err(|_| invalid_data())?,
+                )),
+                _ => return Err(invalid_data()),
+            };
+            rules.push(AccountRule { id: Some(row.id), value });
+        }
+        Ok(BlockRules {
+            owner,
+            rules,
+            synced_at: SystemTime::now(),
+            valid_for: Duration::from_secs(self.valid.get()),
+        })
+    }
+}
+
+fn rule_form(change: &RuleChange) -> (&'static str, Vec<(&'static str, String)>) {
+    match change {
+        RuleChange::Remove(id) => ("/x/dm/filter/user/del", vec![("ids", id.to_string())]),
+        RuleChange::AddKeyword(text) | RuleChange::AddRegex(text) => {
+            let kind = if matches!(change, RuleChange::AddRegex(_)) {
+                "1"
+            } else {
+                "0"
+            };
+            ("/x/dm/filter/user/add", vec![("type", kind.into()), ("filter", text.clone())])
+        }
+    }
+}
+
 impl DanmakuService for Api {
+    fn change_block_rule(
+        &self,
+        session: &Session,
+        buvid: Option<&Buvid>,
+        change: &RuleChange,
+    ) -> Result<(), RequestError> {
+        let (endpoint, fields) = rule_form(change);
+        self.web_post(
+            endpoint,
+            &session.cookie_header(buvid),
+            session.csrf().unwrap_or_default(),
+            fields,
+            [],
+        )
+    }
+
+    fn block_rules(&self, session: &Session, buvid: Option<&Buvid>) -> Result<BlockRules, RequestError> {
+        let data: WireRules =
+            self.get("/x/dm/filter/user", SITE, &[], Some(&session.cookie_header(buvid)))?;
+        data.decode(session.account().mid)
+    }
+
     fn danmaku_index(
         &self,
         bvid: &Bvid,

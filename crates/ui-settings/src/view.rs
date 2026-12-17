@@ -277,6 +277,7 @@ impl SettingsView {
                 view.cloud_privacy.update(cx, |_, cx| cx.notify());
                 cx.notify();
             }),
+            cx.observe_global_in::<ui_core::danmaku::RuleSync>(window, Self::cloud_rules_changed),
             cx.observe_global::<AppUpdate>(|_, cx| cx.notify()),
             cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
@@ -357,6 +358,7 @@ impl SettingsView {
         let previous = visit.detail.replace(detail);
         if previous != detail {
             if previous == Some(crate::SettingsDetail::DanmakuRules) {
+                self.close_cloud_rules();
                 self.cancel_danmaku_rule(cx);
             }
             visit.detail_scroll.set_offset(Default::default());

@@ -2755,6 +2755,7 @@ fn run_with<B: Backend + 'static>(
         sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
         watch_sync::init(cx);
+        ui_core::danmaku::RuleSync::init(cx);
         downloads::init(offline_root, cx);
         cx.set_global(comments::Integrations {
             login_button: |id, purpose, cx, resume| {

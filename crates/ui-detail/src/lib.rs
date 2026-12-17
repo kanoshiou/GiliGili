@@ -553,7 +553,7 @@ pub struct DetailView {
     palette: Palette,
     _slider_events: Subscription,
     _shutdown_events: Subscription,
-    _watched_events: [Subscription; 6],
+    _watched_events: [Subscription; 7],
     _sponsor: Subscription,
     _input_events: [Subscription; 6],
 }
@@ -718,6 +718,7 @@ impl DetailView {
         let sponsor = cx.observe(&ui_core::sponsor::connection(cx), Self::sponsor_changed);
         let cloud_history = watch_sync::global(cx).clone();
         let watched_events = [
+            cx.observe_global::<ui_core::danmaku::RuleSync>(Self::cloud_rules_changed),
             cx.observe_global::<ui_core::feed::PlatformBlocks>(|view, cx| {
                 view.episode_queue.cancel_related();
                 view.reset_related_videos();

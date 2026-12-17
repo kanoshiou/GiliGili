@@ -1,3 +1,5 @@
+mod cloud;
+
 use std::num::NonZeroU64;
 
 use gpui_kit::{
@@ -14,6 +16,7 @@ use gpui_kit::{
     rems, rgb,
 };
 use regex::Regex;
+use ui_core::danmaku::RuleSync;
 
 use crate::{
     CurrentSettings, Dismiss, SettingsView,
@@ -39,7 +42,7 @@ use super::{
 
 const RULE_KINDS: [RuleKind; 3] = [RuleKind::Keyword, RuleKind::Regex, RuleKind::User];
 const RULE_CHANGED: &str = "这条规则已更改，请重新选择。";
-pub(super) const RULES_TITLE: &str = "自定义屏蔽规则";
+pub(super) const RULES_TITLE: &str = "屏蔽规则";
 pub(super) const STYLE: &str = "弹幕样式";
 const SEGMENTED_RULE_WIDTH: f32 = 480.;
 
@@ -108,6 +111,7 @@ impl RuleEdit {
 }
 
 pub(crate) struct RuleEditor {
+    cloud: Option<cloud::RuleList>,
     add: RuleDraft,
     edit: Option<RuleEdit>,
     error: Option<String>,
@@ -116,6 +120,7 @@ pub(crate) struct RuleEditor {
 impl RuleEditor {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
         Self {
+            cloud: None,
             add: RuleDraft::new(
                 RuleKind::Keyword,
                 String::new(),
@@ -264,7 +269,14 @@ impl SettingsView {
             cx,
         );
         if rows.matches(filters, RULES_TITLE) {
-            let summary = hint(format!("{} 条", prefs.rules.len()), cx);
+            let local = prefs.rules.len();
+            let summary = hint(
+                match cx.global::<RuleSync>().rules.as_ref() {
+                    Some(rules) => format!("B 站 {} 条 · 本地 {local} 条", rules.data.rules.len()),
+                    None => format!("本地 {local} 条"),
+                },
+                cx,
+            );
             let entry = crate::SettingsDetail::DanmakuRules.entry(summary, cx);
             rows.push(filters, div().id("manage-danmaku-rules").child(entry));
         }
@@ -453,7 +465,7 @@ impl SettingsView {
                         ),
                 )
                 .layout(RowLayout::Editor)
-                .help("匹配到的弹幕将自动隐藏")
+                .help("对本机所有账号生效")
                 .status(self.danmaku_rule_editor.error.as_ref().map(|message| {
                     hint(message.clone(), cx)
                         .text_color(rgb(palette.danger.ink))
@@ -471,7 +483,7 @@ impl SettingsView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(hint("暂无自定义屏蔽规则", cx)),
+                                .child(hint("暂无本地屏蔽规则", cx)),
                         )
                     })
                     .when(!rules.is_empty(), |list| {

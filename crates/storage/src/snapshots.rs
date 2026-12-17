@@ -420,6 +420,37 @@ mod tests {
     }
 
     #[test]
+    fn offline_danmaku_rules_are_scoped_to_the_saved_account() {
+        use app_core::{
+            danmaku::{AccountRule, BlockRule, BlockRules},
+            snapshots::danmaku_rules,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(FILENAME);
+        let clock = Clock::default();
+        let uid = NonZeroU64::MIN;
+        let other = NonZeroU64::new(2).unwrap();
+        let rules = BlockRules {
+            owner: uid,
+            rules: vec![AccountRule {
+                id: Some(NonZeroU64::MIN),
+                value: BlockRule::Keyword("剧透".into()),
+            }],
+            synced_at: SystemTime::UNIX_EPOCH,
+            valid_for: Duration::from_hours(24),
+        };
+        danmaku_rules(uid).write(&clock.open(&path, MAX_BYTES), &rules);
+        clock.advance(Duration::from_hours(48));
+        let store = clock.open(&path, MAX_BYTES);
+        assert!(matches!(danmaku_rules(other).read(&store), SnapshotLookup::Miss));
+        let cached = danmaku_rules(uid).read(&store).into_value().unwrap();
+        assert_eq!(cached.rules, rules.rules);
+        assert!(!cached.fresh());
+        store.remove_account(uid);
+        assert!(matches!(danmaku_rules(uid).read(&store), SnapshotLookup::Miss));
+    }
+
+    #[test]
     fn media_pages_reopen_per_account_and_expire_without_reviving_removed_entries() {
         use app_core::{
             links::{LinkTarget, VideoLink},
