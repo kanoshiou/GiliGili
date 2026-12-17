@@ -1,4 +1,7 @@
+mod qr;
+
 use std::{
+    io::Cursor,
     num::NonZeroU64,
     sync::Arc,
     time::{Duration, Instant},
@@ -9,22 +12,24 @@ use app_core::accounts::{
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
-    App, Context, Div, Entity, RenderImage, Subscription, Task, Window,
+    App, ClipboardItem, FocusHandle, FontWeight, Context, Div, Entity, Image, ImageFormat, RenderImage,
+    Subscription, Task, Window,
+    assets::IconName,
     base::input::InputState,
     component::{
-        Disableable, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         alert::Alert,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
+        menu::{ContextMenuExt, PopupMenuItem},
         notification::{Notification, NotificationDelivery},
     },
-    div, img,
+    div, canvas,
     prelude::*,
-    px, rgb,
+    px, rgb, rgba,
 };
-use image::{DynamicImage, Frame, GrayImage, ImageFormat, Luma};
-use qrcode::QrCode;
+use image::Frame;
 use smallvec::smallvec;
 
 use ui_core::{
@@ -60,24 +65,23 @@ impl LoginIntent {
 
 pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
     let login = cx.new(|cx| Login::new(intent, window, cx));
-    window.open_dialog(cx, move |dialog, window, _| {
-        let close_button = login.downgrade();
-        let on_close = close_button.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let on_close = login.downgrade();
         ui::dialog(dialog, window, DialogSize::Small)
+            .max_w(px(352.))
+            .when(cx.theme().is_dark(), |dialog| {
+                dialog
+                    .bg(rgb(0x18191c))
+                    .border_color(rgb(0x2a2c32))
+                    .text_color(rgb(0xf3f4f6))
+            })
+            .px(px(16.))
+            .pt(px(14.))
+            .pb_0()
+            .rounded(px(12.))
             .title("登录哔哩哔哩")
-            .close_button(false)
             .on_ok(|_, _, _| false)
             .child(login.clone())
-            .footer(
-                div().flex().justify_end().child(
-                    Button::new("close-login-dialog")
-                        .label("关闭")
-                        .on_click(move |_, window, cx| {
-                            let _ = close_button.update(cx, |login, cx| login.cancel(window, cx));
-                            window.close_dialog(cx);
-                        }),
-                ),
-            )
             .on_close(move |_, window, cx| {
                 let _ = on_close.update(cx, |login, cx| login.cancel(window, cx));
             })
@@ -88,7 +92,9 @@ pub(super) struct Login {
     intent: Option<LoginIntent>,
     method: Method,
     cookie: Entity<InputState>,
-    qr: QrState<QrImage>,
+    form_focus: FocusHandle,
+    qr_focus: FocusHandle,
+    qr: QrState<Entity<QrImage>>,
     polling: Option<Task<()>>,
     importing_cookie: Option<Task<()>>,
     saving_qr: Option<Task<()>>,
@@ -100,7 +106,7 @@ pub(super) struct Login {
 struct QrImage {
     link: String,
     image: Arc<RenderImage>,
-    pixels: Arc<GrayImage>,
+    png: Arc<Image>,
 }
 
 impl Login {
@@ -110,6 +116,8 @@ impl Login {
             method: Method::Qr,
             cookie: cx
                 .new(|cx| InputState::new(window, cx).placeholder("粘贴 B 站 Cookie").masked(true)),
+            form_focus: cx.focus_handle(),
+            qr_focus: cx.focus_handle().tab_stop(true),
             qr: QrState::Idle,
             polling: None,
             importing_cookie: None,
@@ -160,16 +168,18 @@ impl Login {
 impl QrImage {
     fn new(challenge: &QrChallenge) -> Result<Self, String> {
         let link = challenge.url().to_string();
-        let pixels = QrCode::new(link.as_bytes())
-            .map_err(|_| "无法绘制登录二维码".to_owned())?
-            .render::<Luma<u8>>()
-            .min_dimensions(204, 204)
-            .build();
-        let render = DynamicImage::ImageLuma8(pixels.clone()).into_rgba8();
+        let mut render = qr::render(&link).ok_or_else(|| "无法绘制登录二维码".to_owned())?;
+        let mut png = Cursor::new(Vec::new());
+        render
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|_| "无法编码登录二维码".to_owned())?;
+        for pixel in render.as_chunks_mut::<4>().0 {
+            gpui::swap_rgba_pa_to_bgra(pixel);
+        }
         Ok(Self {
             link,
             image: Arc::new(RenderImage::new(smallvec![Frame::new(render)])),
-            pixels: Arc::new(pixels),
+            png: Arc::new(Image::from_bytes(ImageFormat::Png, png.into_inner())),
         })
     }
 }
@@ -292,7 +302,10 @@ impl Login {
         cx.notify();
     }
 
-    fn start_qr(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn start_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form_focus.contains_focused(window, cx) {
+            self.form_focus.focus(window, cx);
+        }
         self.cancel_qr();
         self.qr = QrState::Loading;
         self.notice = None;
@@ -324,15 +337,29 @@ impl Login {
                     return;
                 }
             };
-            if view
-                .update_in(cx, |this, _, cx| {
-                    this.qr = QrState::ready(image, challenge.expires_at());
-                    cx.notify();
+            let deadline = challenge.expires_at();
+            let Ok(_countdown) = view.update(cx, |this, cx| {
+                let image = cx.new(|cx| {
+                    cx.on_release(|qr: &mut QrImage, cx| {
+                        let image = qr.image.clone();
+                        cx.defer(move |cx| cx.drop_image(image, None));
+                    })
+                    .detach();
+                    image
+                });
+                this.qr = QrState::ready(image, deadline);
+                cx.notify();
+                cx.spawn(async move |view, cx| {
+                    while Instant::now() < deadline {
+                        cx.background_executor().timer(Duration::from_secs(1)).await;
+                        if view.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
                 })
-                .is_err()
-            {
+            }) else {
                 return;
-            }
+            };
             loop {
                 executor.timer(Duration::from_secs(2)).await;
                 let poll_app = app.clone();
@@ -367,7 +394,7 @@ impl Login {
         cx.notify();
     }
 
-    fn save_qr(&mut self, pixels: Arc<GrayImage>, window: &Window, cx: &mut Context<Self>) {
+    fn save_qr(&mut self, png: Arc<Image>, window: &Window, cx: &mut Context<Self>) {
         let directory = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
         let path = cx.prompt_for_new_path(&directory, Some("bilibili-login.png"));
         self.saving_qr = Some(cx.spawn_in(window, async move |view, cx| {
@@ -375,8 +402,7 @@ impl Login {
                 Ok(Ok(Some(path))) => {
                     cx.background_executor()
                         .spawn(async move {
-                            pixels
-                                .save_with_format(&path, ImageFormat::Png)
+                            std::fs::write(&path, png.bytes())
                                 .map(|()| path)
                                 .map_err(|error| format!("无法保存二维码：{error}"))
                         })
@@ -409,7 +435,14 @@ impl Login {
 
 impl Render for Login {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(window, cx);
+        let mut palette = Palette::current(window, cx);
+        if palette.is_dark() {
+            palette.ink = 0xf3f4f6;
+            palette.muted = 0x9ca3af;
+            palette.meta = 0x6b7280;
+            palette.border = 0x26282e;
+            palette.accent = qr::BLUE;
+        }
         let busy = self.importing_cookie.is_some();
         let (other_method, other_label) = match self.method {
             Method::Qr => (Method::Cookie, "更多登录方式"),
@@ -455,8 +488,15 @@ impl Render for Login {
         div()
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .track_focus(&self.form_focus)
+            .gap(px(12.))
             .min_h_0()
+            .mx(px(-16.))
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .pt(px(20.))
+            .px(px(24.))
+            .text_color(rgb(palette.ink))
             .children(self.intent.as_ref().and_then(|intent| match intent {
                 LoginIntent::Add => None,
                 LoginIntent::Refresh(uid) => Some(muted(palette, format!("请重新登录 UID {uid}。"))),
@@ -494,89 +534,274 @@ impl Render for Login {
                     )
                     .child(muted(palette, "从下次播放生效，不补传旧记录，可随时关闭"))
             }))
-            .child(
-                div().flex().justify_center().child(
-                    Button::new("other-login-method")
-                        .ghost()
-                        .label(other_label)
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.method = other_method;
-                            view.notice = None;
-                            match other_method {
-                                Method::Qr => {
-                                    view.cookie.update(cx, |input, cx| input.set_value("", window, cx));
-                                    view.start_qr(window, cx);
-                                }
-                                Method::Cookie => {
-                                    view.cancel_qr();
-                                    view.cookie.update(cx, |input, cx| input.focus(window, cx));
-                                }
-                            }
-                            cx.notify();
-                        })),
-                ),
-            )
             .when(busy, |form| form.child(muted(palette, "正在验证 Cookie…")))
             .children(self.notice.as_ref().map(|status| muted(palette, status.clone())))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mx(px(-24.))
+                    .mt(px(8.))
+                    .px(px(16.))
+                    .h(px(42.))
+                    .flex_none()
+                    .rounded_b(px(11.))
+                    .border_t_1()
+                    .border_color(rgb(palette.border))
+                    .bg(rgb(if palette.is_dark() {
+                        0x141518
+                    } else {
+                        palette.chrome
+                    }))
+                    .child(
+                        Button::new("other-login-method")
+                            .small()
+                            .icon(match self.method {
+                                Method::Qr => IconName::Repeat2,
+                                Method::Cookie => IconName::ArrowLeft,
+                            })
+                            .custom(ghost(palette, cx))
+                            .px_0()
+                            .accessibility_label(other_label)
+                            .child(div().text_size(px(12.)).child(other_label))
+                            .when(matches!(self.method, Method::Qr), |button| {
+                                button.child(Icon::new(IconName::ChevronRight).size(px(12.)))
+                            })
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.method = other_method;
+                                view.notice = None;
+                                match other_method {
+                                    Method::Qr => {
+                                        view.cookie
+                                            .update(cx, |input, cx| input.set_value("", window, cx));
+                                        view.start_qr(window, cx);
+                                    }
+                                    Method::Cookie => {
+                                        view.cancel_qr();
+                                        view.cookie.update(cx, |input, cx| input.focus(window, cx));
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(palette.meta))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child("Esc 关闭"),
+                    ),
+            )
     }
+}
+
+fn ghost(palette: Palette, cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(rgba(0).into())
+        .foreground(rgb(palette.muted).into())
+        .hover(rgba(0).into())
+        .hover_foreground(rgb(palette.accent).into())
+        .active(palette.selection_fill().into())
+        .shadow(false)
 }
 
 impl Login {
     fn qr_form(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let size = px(204.);
-        let placeholder = || {
+        let refresh = |button: Button| {
+            button.on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx)))
+        };
+        let size = px(qr::SIZE as f32);
+        let radius = px(14.);
+        let card = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(size)
+            .rounded(radius)
+            .bg(palette.subtle_fill());
+        let image = |image: Arc<RenderImage>| {
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let _ = window.paint_image(bounds, bounds, radius.into(), image, 0, false);
+                },
+            )
+            .size(size)
+        };
+        let overlay = || {
             div()
-                .size(size)
-                .rounded(px(4.))
-                .bg(palette.subtle_fill())
+                .absolute()
+                .inset_0()
+                .rounded(radius)
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(px(8.))
+                .text_size(px(14.))
+                .bg(rgba(0x18191cd9))
+                .text_color(rgb(0xf3f4f6))
         };
-        let mut qr = div()
+        let form = div()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.))
-            .child(muted(palette, "扫码后可使用账号的 Web 端、桌面端和 App 端推荐。").text_center());
-        qr = match &self.qr {
-            QrState::Idle => qr.child(placeholder().child("二维码不可用")),
-            QrState::Loading => qr.child(placeholder().child("正在获取二维码…")),
-            QrState::Expired => qr.child(placeholder().child("二维码已过期")),
-            QrState::Ready { content: image, expires_at, scanned } => {
-                let link = image.link.clone();
-                let pixels = image.pixels.clone();
-                let remaining = expires_at.saturating_duration_since(Instant::now()).as_secs();
-                let status = if *scanned {
-                    "已扫码，请在哔哩哔哩 App 确认"
-                } else {
-                    "请用哔哩哔哩 App 扫码"
-                };
-                qr.child(img(image.image.clone()).size(size))
-                    .child(muted(palette, format!("{status} · 剩余 {remaining} 秒")))
+            .gap(px(16.))
+            .child(muted(palette, "扫码后可使用 Web、桌面端与 App 个性推荐").text_center());
+        let now = Instant::now();
+        let mut details = None;
+        let card = match &self.qr {
+            QrState::Loading => {
+                details = Some(div().h(px(46.)));
+                card.child(muted(palette, "正在获取二维码…"))
+            }
+            QrState::Idle => {
+                card.flex_col()
+                    .gap_2()
+                    .child(muted(palette, "二维码不可用"))
+                    .child(refresh(
+                        Button::new("retry-login-code")
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .label("重新获取"),
+                    ))
+            }
+            QrState::Ready { content: qr, expires_at, scanned } if *expires_at > now => {
+                let remaining = expires_at.duration_since(now).as_secs_f32().ceil() as u64;
+                let countdown = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(muted(palette, "剩余"))
                     .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(ui::feedback::copy_button(
-                                "copy-login-link",
-                                "复制链接",
-                                link,
-                                |button| button,
-                            ))
-                            .child(
-                                button("save-login-qr", "保存二维码", false, self.saving_qr.is_some())
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        view.save_qr(pixels.clone(), window, cx)
-                                    })),
-                            ),
+                        muted(palette, format!("{remaining}s"))
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .w(px(31.))
+                            .text_right(),
                     )
+                    .child(refresh(
+                        ui::page::icon_button("refresh-login-code", IconName::RefreshCw, "刷新二维码")
+                            .custom(ghost(palette, cx))
+                            .xsmall(),
+                    ));
+                details = Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(2.))
+                        .min_h(px(46.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .line_height(px(20.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(if *scanned {
+                                    "等待手机确认登录"
+                                } else {
+                                    "请使用哔哩哔哩 App 扫码登录"
+                                }),
+                        )
+                        .child(countdown),
+                );
+                let card = card.child(image(qr.read(cx).image.clone()));
+                if !scanned {
+                    return form.child(self.qr_menu(card, qr, palette, cx)).children(details);
+                }
+                card.child(
+                    overlay()
+                        .child(Icon::new(IconName::Check).size(px(40.)).text_color(rgb(qr::BLUE)))
+                        .child("扫码成功")
+                        .child(div().text_size(px(12.)).child("请在手机端点击确认")),
+                )
+            }
+            QrState::Expired(qr) | QrState::Ready { content: qr, .. } => {
+                card.child(image(qr.read(cx).image.clone())).child(
+                    overlay().child("二维码已过期").child(refresh(
+                        Button::new("refresh-expired-code")
+                            .small()
+                            .custom(
+                                ButtonCustomVariant::new(cx)
+                                    .color(rgb(qr::BLUE).into())
+                                    .foreground(rgb(0x18191c).into())
+                                    .hover(rgb(0x79c4ff).into())
+                                    .active(rgb(0x389cef).into()),
+                            )
+                            .icon(IconName::RefreshCw)
+                            .bg(rgb(qr::BLUE))
+                            .label("点击刷新"),
+                    )),
+                )
             }
         };
-        qr.child(
-            button("refresh-login-code", "刷新二维码", false, matches!(self.qr, QrState::Loading))
-                .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
-        )
+        form.child(card).children(details)
     }
+
+    fn qr_menu(
+        &self,
+        card: Div,
+        qr: &Entity<QrImage>,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        let id = qr.entity_id();
+        let saving = self.saving_qr.is_some();
+        card.id(("login-qr", id))
+            .track_focus(&self.qr_focus)
+            .role(gpui_kit::accesskit::Role::Image)
+            .aria_label("登录二维码，按 Shift+F10 复制或保存")
+            .focus_visible(move |style| style.border_2().border_color(rgb(palette.accent)))
+            .context_menu(move |menu, _, _| {
+                let item = |label, icon, action: QrAction| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            let QrState::Ready { content, expires_at, scanned: false } = &view.qr else {
+                                return;
+                            };
+                            if content.entity_id() != id || *expires_at <= Instant::now() {
+                                return;
+                            }
+                            let qr = content.read(cx);
+                            match action {
+                                QrAction::CopyImage => {
+                                    cx.write_to_clipboard(ClipboardItem::new_image(&qr.png))
+                                }
+                                QrAction::Save if view.saving_qr.is_none() => {
+                                    view.save_qr(qr.png.clone(), window, cx)
+                                }
+                                QrAction::Save => {}
+                                QrAction::CopyLink => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(qr.link.clone()))
+                                }
+                            }
+                        });
+                    })
+                };
+                menu.item(ui::feedback::copy_menu_item(item(
+                    "复制二维码图片",
+                    IconName::Copy,
+                    QrAction::CopyImage,
+                )))
+                .item(item("保存二维码图片…", IconName::Download, QrAction::Save).disabled(saving))
+                .separator()
+                .item(ui::feedback::copy_menu_item(item(
+                    "复制登录链接",
+                    IconName::Link2,
+                    QrAction::CopyLink,
+                )))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum QrAction {
+    CopyImage,
+    Save,
+    CopyLink,
 }

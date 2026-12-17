@@ -92,7 +92,7 @@ pub enum QrState<T> {
         expires_at: Instant,
         scanned: bool,
     },
-    Expired,
+    Expired(T),
 }
 
 pub enum QrProgress {
@@ -116,7 +116,9 @@ impl<T> QrState<T> {
                 QrProgress::Waiting
             }
             Ok(QrPoll::Expired) => {
-                *self = Self::Expired;
+                if let Self::Ready { content, .. } = std::mem::take(self) {
+                    *self = Self::Expired(content);
+                }
                 QrProgress::Expired
             }
             Ok(QrPoll::Confirmed(session)) => {

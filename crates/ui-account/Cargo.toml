@@ -17,6 +17,7 @@ gpui.workspace = true
 gpui-kit.workspace = true
 image.workspace = true
 qrcode.workspace = true
+resvg.workspace = true
 smallvec.workspace = true
 ui-core.workspace = true
 ui-kit.workspace = true

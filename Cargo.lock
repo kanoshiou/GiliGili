@@ -8721,6 +8721,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "qrcode",
+ "resvg",
  "smallvec",
  "ui-core",
  "ui-kit",
