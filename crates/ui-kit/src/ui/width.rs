@@ -9,7 +9,7 @@ use gpui_kit::{
     },
     canvas, div,
     prelude::*,
-    px, rgb,
+    px,
 };
 
 use super::{
@@ -212,13 +212,10 @@ impl<T: WidthTarget> WidthResize<T> {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .rounded_full()
+                    super::feedback::hud_capsule()
                         .px_3()
                         .py_1()
                         .text_sm()
-                        .bg(rgb(0x171717).opacity(0.82))
-                        .text_color(rgb(0xffffff))
                         .opacity(presence.progress)
                         .child(label),
                 )

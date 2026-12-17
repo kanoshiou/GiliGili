@@ -228,6 +228,7 @@ struct MainView {
     playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
+    scale_feedback: Entity<ui::feedback::Feedback>,
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
@@ -486,6 +487,7 @@ impl MainView {
             playback_return: navigation::PlaybackReturn::default(),
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
+            scale_feedback: cx.new(|_| ui::feedback::Feedback::default()),
             background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
@@ -2481,6 +2483,7 @@ impl Render for MainView {
                     if scale != current {
                         view.edit_settings(window, cx, |settings| settings.scale = scale);
                     }
+                    view.scale_feedback.update(cx, ui::feedback::Feedback::show);
                 }))
                 .on_action(
                     cx.listener(|view, _: &ToggleSidebar, window, cx| view.toggle_sidebar(window, cx)),
@@ -2618,7 +2621,8 @@ impl Render for MainView {
             ))
             .children(bar)
             .children(self.gallery.clone())
-            .children(self.lightbox.clone());
+            .children(self.lightbox.clone())
+            .children(self.scale_hud(player_fullscreen, window, cx));
         ui::theme::workspace(palette, preview.is_some(), workspace, cx)
     }
 }

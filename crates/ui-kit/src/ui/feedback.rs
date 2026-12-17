@@ -1,11 +1,12 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, AppContext, ClipboardItem, Context, ElementId, Entity, IntoElement, RenderOnce, SharedString,
-    Task, Window,
+    App, AppContext, ClipboardItem, Context, Div, ElementId, Entity, IntoElement, RenderOnce,
+    SharedString, Task, Window,
     component::{button::Button, menu::PopupMenuItem},
     div,
     prelude::*,
+    rgb,
 };
 
 pub const COPIED_LABEL: &str = "✓ 已复制";
@@ -45,6 +46,13 @@ impl Feedback {
         }));
         cx.notify();
     }
+}
+
+pub fn hud_capsule() -> Div {
+    div()
+        .rounded_full()
+        .bg(rgb(0x171717).opacity(0.82))
+        .text_color(rgb(0xffffff))
 }
 
 pub fn copy_menu_item(item: PopupMenuItem) -> PopupMenuItem {

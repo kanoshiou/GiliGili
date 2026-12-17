@@ -11,7 +11,7 @@ use gpui_kit::{
     Anchor, App, Axis, Context, CursorStyle, Div, ElementId, Empty, FontWeight, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window,
     assets::IconName,
-    base::{ResizeHandleState, Transition, TransitionState},
+    base::{ResizeHandleState, Transition, TransitionState, motion::Presence},
     canvas,
     component::{
         Disableable, Icon, Selectable,
@@ -243,6 +243,37 @@ impl Sidebar {
 }
 
 impl MainView {
+    pub(crate) fn scale_hud(&self, fullscreen: bool, window: &mut Window, cx: &mut App) -> Option<Div> {
+        let active = self.scale_feedback.read(cx).active();
+        let fade = if active {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(150)
+        };
+        let presence = Presence::new("interface-scale-hud", active)
+            .transition(Transition::new(fade))
+            .sample(window, cx);
+        presence.should_render().then(|| {
+            let top = if fullscreen { 0. } else { self.toolbar_height() };
+            ui::feedback::hud_capsule()
+                .absolute()
+                .top(px(top + 12.))
+                .right(px(16.))
+                .h(px(32.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(14.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .font_features(ui::tabular_numbers())
+                .opacity(presence.progress)
+                .child(Icon::new(IconName::Search).size(px(16.)))
+                .child(format!("{}%", self.settings.scale))
+        })
+    }
+
     pub(crate) fn sidebar_layout(
         &mut self,
         visible: bool,
