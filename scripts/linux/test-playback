@@ -11,6 +11,7 @@ pactl set-default-sink "$PULSE_SINK"
 mkdir -p playback-results
 unset WAYLAND_DISPLAY
 case ${1:-x11} in
+    check) exec cargo test --locked --workspace ;;
     x11) ;;
     wayland)
         weston --backend=x11-backend.so --shell=kiosk-shell.so --socket=wayland-ci \

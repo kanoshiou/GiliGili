@@ -56,9 +56,9 @@ jobs:
 
       - name: Install Linux dependencies
         run: |
-          packages=()
+          packages=(pulseaudio pulseaudio-utils)
           if [[ '${{ matrix.suite }}' != check ]]; then
-            packages+=(imagemagick pulseaudio pulseaudio-utils)
+            packages+=(imagemagick)
           fi
           if [[ '${{ matrix.suite }}' == wayland ]]; then
             packages+=(weston wayland-utils)
@@ -78,7 +78,7 @@ jobs:
 
       - name: Test
         if: matrix.suite == 'check'
-        run: xvfb-run -a cargo test --locked --workspace
+        run: xvfb-run -a bash scripts/linux/test-playback check
 
       - name: Build desktop client and playback tests
         if: matrix.suite != 'check'
