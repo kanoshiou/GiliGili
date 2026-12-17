@@ -17,7 +17,6 @@ jobs:
     env:
       BUILD_SYSTEM: ubuntu:22.04
       RUST_TARGET: x86_64-unknown-linux-gnu
-      CARGO_BUILD_JOBS: '2'
     steps:
       - name: Prepare Linux RIFE environment
         shell: bash
@@ -50,6 +49,7 @@ jobs:
           fi
           rustup toolchain install --profile minimal --no-self-update
           rustup target add "$RUST_TARGET"
+          echo "CARGO_BUILD_JOBS=${NUMBER_OF_PROCESSORS:-$(getconf _NPROCESSORS_ONLN)}" >> "$GITHUB_ENV"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
@@ -119,7 +119,6 @@ jobs:
       RUST_TARGET: x86_64-unknown-linux-gnu
       ARTIFACT_NAME: giligili-linux-x64.AppImage
       RELEASE_PROFILE: dist
-      CARGO_BUILD_JOBS: '2'
       GILIGILI_RIFE_PUBLIC_KEY: ${{ needs.linux_rife.outputs.public_key }}
     steps: &appimage-steps
       - name: Prepare Linux build environment
@@ -234,7 +233,6 @@ jobs:
       ARTIFACT_NAME: giligili-linux-arm64.AppImage
       CARGO_PROFILE_DIST_LTO: thin
       RELEASE_PROFILE: dist
-      CARGO_BUILD_JOBS: '2'
     steps: *appimage-steps
 
   flatpak:
@@ -314,7 +312,6 @@ jobs:
       ARTIFACT_NAME: giligili-${{ matrix.package }}
       WINDOWS_MSIX_NAME: giligili-windows-x64.msix
       RELEASE_PROFILE: dist
-      CARGO_BUILD_JOBS: '2'
 
     steps:
       - *checkout
@@ -407,7 +404,6 @@ jobs:
       RUST_TARGET: x86_64-apple-darwin
       ARTIFACT_NAME: giligili-macos-x64.dmg
       RELEASE_PROFILE: dist
-      CARGO_BUILD_JOBS: '2'
       MACOSX_DEPLOYMENT_TARGET: '13.0'
     steps:
       - *checkout
@@ -518,7 +514,6 @@ jobs:
     container: archlinux:base-devel
     timeout-minutes: 60
     env:
-      CARGO_BUILD_JOBS: '2'
       CARGO_HOME: /home/packager/.cargo
       BUILDDIR: /home/packager/build
       ARCH_PACKAGE_NAME: giligili-arch-x64.pkg.tar.zst
@@ -528,6 +523,7 @@ jobs:
         shell: bash
         run: |
           pacman -Syu --noconfirm --needed git rust
+          echo "CARGO_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
           useradd --create-home packager
           printf 'packager ALL=(root) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers.d/packager
           chmod 0440 /etc/sudoers.d/packager

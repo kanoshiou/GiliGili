@@ -14,6 +14,9 @@ cache=${CARGO_HOME:-$HOME/.cargo}
 "$toolchain/bin/cargo" fetch --locked --target x86_64-unknown-linux-gnu
 mkdir -p "$work/cargo"
 args=()
+if [[ -n ${CARGO_BUILD_JOBS:-} ]]; then
+    args+=(--env="CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS")
+fi
 if [[ -n ${GILIGILI_RIFE_PUBLIC_KEY:-} ]]; then
     args+=(--env="GILIGILI_RIFE_PUBLIC_KEY=$GILIGILI_RIFE_PUBLIC_KEY")
 fi
