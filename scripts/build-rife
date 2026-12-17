@@ -4,7 +4,11 @@ source scripts/fetch-source
 key=$(sha256sum scripts/build-rife tools/interpolation/* | sha256sum | cut -d' ' -f1)
 root=${RIFE_ROOT:-$cache_root/rife/$RUNNER_OS-$(uname -m)-$key}
 worker=gili-rife
-if [[ "$RUNNER_OS" == Windows ]]; then worker+=.exe; fi
+if [[ "$RUNNER_OS" == Windows ]]; then
+    RUNNER_TEMP=$(cygpath -u "$RUNNER_TEMP")
+    root=$(cygpath -u "$root")
+    worker+=.exe
+fi
 
 rife_file() {
     local url=https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
