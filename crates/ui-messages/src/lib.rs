@@ -38,7 +38,12 @@ use ui_account::{AccountView, offer_login};
 use ui_core::{navigation::MessageTab, preferences::MessagePrefs};
 use ui_kit::ui::{self, ConfirmAction, Palette};
 
-use self::{badge::shown_count, contacts::Contacts, inbox::InboxState, notices::Notices};
+use self::{
+    badge::{BadgeSource, shown_count},
+    contacts::Contacts,
+    inbox::InboxState,
+    notices::Notices,
+};
 
 const NOTICE_TABS: [(NoticeKind, &str, IconName); 4] = [
     (NoticeKind::Reply, "回复我的", IconName::MessageSquare),
@@ -401,11 +406,6 @@ impl MessagesView {
             return;
         }
         self.prefs = prefs;
-        if prefs.hide_likes
-            && matches!(&self.screen, Screen::Notices(page) if page.kind == NoticeKind::Like)
-        {
-            self.open_inbox(cx);
-        }
         cx.notify();
     }
 
@@ -534,11 +534,6 @@ impl MessagesView {
     }
 
     pub fn select_tab(&mut self, tab: MessageTab, cx: &mut Context<Self>) {
-        let tab = if self.prefs.hide_likes && tab == MessageTab::Notices(NoticeKind::Like) {
-            MessageTab::Inbox
-        } else {
-            tab
-        };
         if !matches!(self.screen, Screen::Contacts(_) | Screen::Assistant(_)) && self.screen.tab() == tab
         {
             return;
@@ -691,7 +686,8 @@ impl Render for MessagesView {
                         .font_weight(FontWeight::SEMIBOLD)
                 })
         };
-        let private_count = self.unread_counts().map_or(0, |counts| counts.conversations);
+        let counts = self.unread_counts().unwrap_or_default();
+        let private_count = BadgeSource::Private.shown_count(&counts, self.prefs);
         let tabs = div()
             .flex()
             .flex_wrap()
@@ -711,28 +707,23 @@ impl Render for MessagesView {
                         })),
                 ),
             )
-            .children(
-                NOTICE_TABS
-                    .iter()
-                    .filter(|(kind, _, _)| *kind != NoticeKind::Like || !self.prefs.hide_likes)
-                    .map(|&(kind, name, icon)| {
-                        let count = self.unread_counts().map_or(0, |counts| counts.for_notice(kind));
-                        Button::new(("notice-tab", kind as usize))
-                            .label(count_label(name, count))
-                            .accessibility_label(count_label(kind.label(), count))
-                            .icon(icon)
-                            .ghost()
-                            .map(|tab| {
-                                tab_style(
-                                    tab,
-                                    matches!(&self.screen, Screen::Notices(page) if page.kind == kind),
-                                )
-                            })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(MessageEvent::SelectTab(MessageTab::Notices(kind)));
-                            }))
-                    }),
-            );
+            .children(NOTICE_TABS.iter().map(|&(kind, name, icon)| {
+                let count = BadgeSource::Notice(kind).shown_count(&counts, self.prefs);
+                Button::new(("notice-tab", kind as usize))
+                    .label(count_label(name, count))
+                    .accessibility_label(count_label(kind.label(), count))
+                    .icon(icon)
+                    .ghost()
+                    .map(|tab| {
+                        tab_style(
+                            tab,
+                            matches!(&self.screen, Screen::Notices(page) if page.kind == kind),
+                        )
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(MessageEvent::SelectTab(MessageTab::Notices(kind)));
+                    }))
+            }));
         let tools = div()
             .flex()
             .flex_wrap()

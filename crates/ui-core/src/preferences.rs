@@ -632,7 +632,6 @@ pub struct MessagePrefs {
     pub mention: bool,
     pub like: bool,
     pub system: bool,
-    pub hide_likes: bool,
     pub notification_preview: bool,
 }
 
@@ -644,7 +643,6 @@ impl Default for MessagePrefs {
             mention: true,
             like: true,
             system: true,
-            hide_likes: false,
             notification_preview: false,
         }
     }
@@ -1036,6 +1034,19 @@ mod tests {
         AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, LightTheme, NavigationPrefs,
         Settings,
     };
+
+    #[test]
+    fn legacy_message_settings_keep_the_saved_like_badge_choice() {
+        for like in [true, false] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "messages": {"hide_likes": true, "like": like}
+            }))
+            .unwrap();
+            assert_eq!(settings.messages.like, like);
+            let saved = serde_json::to_value(settings).unwrap();
+            assert!(saved["messages"].get("hide_likes").is_none());
+        }
+    }
 
     #[test]
     fn comment_info_defaults_on_for_existing_settings_and_saves_independent_choices() {

@@ -46,7 +46,7 @@ const AUDIENCES: [(MessageAudience, &str); 3] = [
 ];
 
 pub(super) const UNREAD_BADGES: &str = "未读红点标记";
-pub(super) const HIDE_LIKES: &str = "隐藏「收到的赞」入口";
+
 const ACCOUNT_SETTINGS: &str = "互动提醒与私信拦截";
 const INTERACTION_REMINDERS: &str = "互动提醒";
 const DIRECT_MESSAGES: &str = "私信与拦截";
@@ -590,13 +590,9 @@ impl SettingsView {
     pub(super) fn badge_choices(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let mut prefs = self.settings.messages;
         toggle_group().children(BadgeSource::ALL.map(|source| {
-            let visible = source.visible(&prefs);
-            let checked = visible && *source.flag(&mut prefs);
+            let checked = *source.flag(&mut prefs);
             let label = source.label();
             let chip = toggle_chip(label, source.short_label(), label, checked, palette);
-            if !visible {
-                return chip.disabled(true).tooltip("已隐藏「收到的赞」入口");
-            }
             chip.on_click(cx.listener(move |view, _, window, cx| {
                 view.edit_settings(window, cx, |settings| {
                     let flag = source.flag(&mut settings.messages);

@@ -34,10 +34,6 @@ impl BadgeSource {
         }
     }
 
-    pub fn visible(self, prefs: &MessagePrefs) -> bool {
-        !(matches!(self, Self::Notice(NoticeKind::Like)) && prefs.hide_likes)
-    }
-
     pub fn flag(self, prefs: &mut MessagePrefs) -> &mut bool {
         match self {
             Self::Private => &mut prefs.private,
@@ -48,7 +44,10 @@ impl BadgeSource {
         }
     }
 
-    fn count(self, counts: &UnreadCounts) -> u64 {
+    pub fn shown_count(self, counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64 {
+        if !*self.flag(&mut prefs) {
+            return 0;
+        }
         match self {
             Self::Private => counts.conversations,
             Self::Notice(kind) => counts.for_notice(kind),
@@ -56,11 +55,10 @@ impl BadgeSource {
     }
 }
 
-pub fn shown_count(counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64 {
+pub fn shown_count(counts: &UnreadCounts, prefs: MessagePrefs) -> u64 {
     BadgeSource::ALL
         .into_iter()
-        .filter(|&source| source.visible(&prefs) && *source.flag(&mut prefs))
-        .map(|source| source.count(counts))
+        .map(|source| source.shown_count(counts, prefs))
         .fold(0, u64::saturating_add)
 }
 
@@ -69,16 +67,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hidden_likes_do_not_count_or_change_the_saved_choice() {
+    fn badge_choices_apply_to_tabs_and_total() {
         let likes = BadgeSource::Notice(NoticeKind::Like);
-        let counts = UnreadCounts { reply: 2, like: 5, ..Default::default() };
-        let mut prefs = MessagePrefs { hide_likes: true, ..Default::default() };
-        assert!(!likes.visible(&prefs));
-        assert_eq!(shown_count(&counts, prefs), 2);
-        prefs.hide_likes = false;
-        assert!(likes.visible(&prefs));
-        assert_eq!(shown_count(&counts, prefs), 7);
+        let counts = UnreadCounts {
+            conversations: 3,
+            reply: 2,
+            like: 5,
+            ..Default::default()
+        };
+        let mut prefs = MessagePrefs::default();
+        assert_eq!(likes.shown_count(&counts, prefs), 5);
+        assert_eq!(shown_count(&counts, prefs), 10);
         prefs.like = false;
+        prefs.private = false;
+        assert_eq!(likes.shown_count(&counts, prefs), 0);
+        assert_eq!(BadgeSource::Private.shown_count(&counts, prefs), 0);
         assert_eq!(shown_count(&counts, prefs), 2);
     }
 }

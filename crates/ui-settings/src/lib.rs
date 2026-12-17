@@ -283,21 +283,6 @@ impl SettingsView {
                 "",
                 self.badge_choices(palette, cx).into_any_element(),
             ),
-            row(
-                Card::Privacy,
-                messages::HIDE_LIKES,
-                "",
-                ui::settings::settings_switch(
-                    "hide-like-category",
-                    messages::HIDE_LIKES,
-                    settings.messages.hide_likes,
-                    cx,
-                )
-                .on_change(cx.listener(|view, &checked, window, cx| {
-                    view.edit_settings(window, cx, |settings| settings.messages.hide_likes = checked)
-                }))
-                .into_any_element(),
-            ),
             #[cfg(target_os = "linux")]
             row(
                 Card::Privacy,
