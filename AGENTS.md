@@ -42,6 +42,8 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 
 ## Verification
 
+* Use the fastest test that can detect the failure. Exercise the full application when the outcome depends on integration with the runtime environment.
+* For regressions, verify that the test fails before the fix and passes afterward under the same conditions whenever possible.
 * Trace affected settings and account options through persistence and application decisions to the actual request, playback operation, or rendered result. Check default values and any existing user overrides.
 * For **complex** visual or interaction changes, run the application where possible, and test the affected state transitions. Check relevant edge cases, such as long text, optional badges, empty states, and narrow windows.
 * Identify the bottleneck before optimizing. Compare measurements under the same conditions, and distinguish observations from assumptions.
