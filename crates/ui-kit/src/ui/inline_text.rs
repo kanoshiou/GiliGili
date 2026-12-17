@@ -274,7 +274,7 @@ impl TextElement {
             if range.is_empty() || self.text.get(range.clone()).is_none() {
                 continue;
             }
-            let Some(lines) = target_bounds(layout, visible, range) else {
+            let Some(lines) = range_bounds(layout, visible, range) else {
                 continue;
             };
             let mut lines = lines
@@ -414,7 +414,7 @@ impl TextElement {
     }
 }
 
-fn target_bounds(
+fn range_bounds(
     layout: &TextLayout,
     visible: &str,
     range: &Range<usize>,
@@ -425,25 +425,34 @@ fn target_bounds(
     let end = layout.position_for_index(range.end.min(visible.len()))?;
     let bounds = layout.bounds();
     let height = layout.line_height();
-    let mut top = trailing.y;
-    Some(std::iter::from_fn(move || {
-        if top > end.y || height <= px(0.) {
-            return None;
-        }
-        let left = if top == leading.y {
-            leading.x
+    if height <= px(0.) {
+        return None;
+    }
+    let start = if first != '\n' && trailing.y > leading.y {
+        point(bounds.left(), trailing.y)
+    } else {
+        leading
+    };
+    Some(row_bounds(start, end, bounds, height))
+}
+
+fn row_bounds(
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+    height: Pixels,
+) -> impl Iterator<Item = Bounds<Pixels>> {
+    let last = ((end.y - start.y) / height).round() as usize;
+    (0..=last).map(move |row| {
+        let left = if row == 0 { start.x } else { bounds.left() };
+        let right = if row == last { end.x } else { bounds.right() };
+        let top = if row == last {
+            end.y
         } else {
-            bounds.left()
+            start.y + height * row as f32
         };
-        let right = if top + height > end.y {
-            end.x
-        } else {
-            bounds.right()
-        };
-        let line = Bounds::new(point(left, top), size(right - left, height));
-        top += height;
-        Some(line)
-    }))
+        Bounds::new(point(left, top), size(right - left, height))
+    })
 }
 
 fn target_at(
@@ -598,25 +607,17 @@ impl Element for TextElement {
         *selection.text.borrow_mut() =
             range.clone().map_or_else(String::new, |range| self.copy_range(range));
         if let Some(range) = range
-            && let (Some(start), Some(end)) =
-                (layout.position_for_index(range.start), layout.position_for_index(range.end))
+            && let Some(lines) = range_bounds(layout, &self.text, &range)
         {
-            let mut top = start.y;
-            let line_height = layout.line_height();
-            while top <= end.y {
-                let left = if top == start.y { start.x } else { bounds.left() };
-                let right = if top == end.y { end.x } else { bounds.right() };
-                if right > left {
-                    window.paint_quad(quad(
-                        Bounds::from_corners(point(left, top), point(right, top + line_height)),
-                        px(0.),
-                        rgb(self.palette.selection),
-                        px(0.),
-                        transparent_black(),
-                        gpui_kit::BorderStyle::Solid,
-                    ));
-                }
-                top += line_height;
+            for line in lines.filter(|line| line.size.width > px(0.)) {
+                window.paint_quad(quad(
+                    line,
+                    px(0.),
+                    rgb(self.palette.selection),
+                    px(0.),
+                    transparent_black(),
+                    gpui_kit::BorderStyle::Solid,
+                ));
             }
         }
         self.styled.paint(id, inspector, bounds, &mut (), &mut (), window, cx);
@@ -650,6 +651,57 @@ impl Element for TextElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dragging_across_lines_copies_only_the_selected_prefix_of_the_last_line() {
+        use gpui_kit::{Context, Modifiers, Render, TestAppContext, TestDispatcher, component::Root};
+
+        struct Message;
+
+        impl Render for Message {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(55.)).whitespace_normal().line_height(px(22.4)).child(
+                    InlineText::new("message", "一二三四五六七八九十".into(), Palette::LIGHT)
+                        .on_activate(vec![0..6, 9..15], |_, _, _| {})
+                        .build(),
+                )
+            }
+        }
+
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        app.update(gpui_kit::init);
+        let (_, cx) = app.add_window_view(|window, cx| {
+            let view = cx.new(|_| Message);
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let start = point(px(1.), px(10.));
+        let end = point(px(18.), px(33.));
+        for (from, to) in [(start, end), (end, start)] {
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            let copied = cx.update(|window, cx| TextSelection::selected_text(window, cx));
+            assert_eq!(copied, "一二三四五六七");
+        }
+    }
+
+    #[test]
+    fn multiline_highlight_stops_at_the_last_character_with_fractional_line_heights() {
+        let bounds = Bounds::new(point(px(10.), px(0.)), size(px(300.), px(200.)));
+        let height = px(22.4);
+        for rows in [0, 1, 2, 7] {
+            let start = point(px(35.), px(11.3));
+            let end = point(px(80.), start.y + height * rows as f32);
+            let lines = row_bounds(start, end, bounds, height).collect::<Vec<_>>();
+            assert_eq!(lines.len(), rows + 1);
+            assert_eq!(lines[0].left(), start.x);
+            assert!(lines[..rows].iter().all(|line| line.right() == bounds.right()));
+            assert_eq!(lines[rows].top_right(), end);
+            assert_eq!(lines[rows].left(), if rows == 0 { start.x } else { bounds.left() });
+        }
+    }
 
     #[test]
     fn an_inline_emote_requests_animation_only_when_motion_is_allowed() {
