@@ -677,6 +677,9 @@ impl MainView {
             CardTarget::Season(url) => format!("feed-card-season-{url}").into(),
             CardTarget::Dynamic(url) => format!("feed-card-dynamic-{url}").into(),
         };
+        let cover_container = div();
+        #[cfg(feature = "playback-test")]
+        let cover_container = crate::playback_test::track_cover(cover_container, &card.target);
         let element = div()
             .id(id)
             .relative()
@@ -684,7 +687,7 @@ impl MainView {
             .w_full()
             .min_w_0()
             .child(
-                div()
+                cover_container
                     .id("card-cover")
                     .relative()
                     .on_mouse_move(cx.listener(move |view, _, window, cx| {

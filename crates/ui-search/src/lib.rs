@@ -104,6 +104,15 @@ struct SearchKey {
     filters: Result<Filters, &'static str>,
 }
 
+#[cfg(feature = "playback-test")]
+type FetchSearch = dyn Fn(&str) -> ui_core::network::ReadTask<Result<SearchPage, RequestError>>;
+
+#[cfg(feature = "playback-test")]
+pub struct SearchFixture(pub Box<FetchSearch>);
+
+#[cfg(feature = "playback-test")]
+impl gpui_kit::Global for SearchFixture {}
+
 struct Results {
     key: SearchKey,
     ready: ReadyResults,
@@ -199,6 +208,10 @@ impl Results {
         priority: Priority,
         cx: &Context<SearchView>,
     ) -> ui_core::network::ReadTask<Result<SearchPage, RequestError>> {
+        #[cfg(feature = "playback-test")]
+        if let Some(fixture) = cx.try_global::<SearchFixture>() {
+            return (fixture.0)(&self.key.keyword);
+        }
         let api = ui_core::services::application(cx);
         let SearchKey { keyword, account, .. } = self.key.clone();
         cx.background_executor().spawn_read(priority, async move {
@@ -612,6 +625,13 @@ impl SearchView {
         self.suggestions = Suggestions::default();
         cx.emit(OpenContent::CancelPendingLink);
         self.notice = None;
+    }
+
+    #[cfg(feature = "playback-test")]
+    pub fn completed_search(&self) -> Option<(&str, &[SearchItem])> {
+        let results = self.results.as_ref()?;
+        matches!(results.state, ResultsState::End)
+            .then_some((&results.key.keyword, results.ready.items.as_slice()))
     }
 
     pub fn search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {

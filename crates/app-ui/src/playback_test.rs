@@ -1,3 +1,5 @@
+mod journey;
+pub(crate) use journey::track_cover;
 use std::{
     io,
     path::PathBuf,
@@ -13,6 +15,7 @@ use super::{MainView, Route, Settings, VideoId, VideoLink, VideoOpen};
 pub enum Input {
     File(PathBuf),
     Controls(PathBuf),
+    Journey(PathBuf, PathBuf),
     Online(Bvid),
 }
 
@@ -22,26 +25,26 @@ async fn measure(
     cx: &mut AsyncWindowContext,
     report: impl Fn(Sample) -> bool,
 ) -> gpui_kit::Result<()> {
-    let controls = matches!(input, Input::Controls(_));
-    let detail = main.update_in(cx, |main, window, cx| {
-        match input {
-            Input::File(path) | Input::Controls(path) => main.open_local_video(path, window, cx),
-            Input::Online(bvid) => main.open_detail(
+    match input {
+        Input::Journey(first, second) => return journey::run(main, first, second, cx).await,
+        Input::Controls(path) => {
+            let detail = open_file(&main, path, cx)?;
+            check_controls(&detail, cx).await?;
+            return Ok(());
+        }
+        Input::File(path) => {
+            main.update_in(cx, |main, window, cx| main.open_local_video(path, window, cx))?
+        }
+        Input::Online(bvid) => main.update_in(cx, |main, window, cx| {
+            main.open_detail(
                 VideoLink { id: VideoId::Bv(bvid), part: None, start: None },
                 VideoOpen { play_now: true, ..Default::default() },
                 window,
                 cx,
-            ),
-        }
-        let Route::Detail { view, .. } = main.history.current() else {
-            return Err(io::Error::other("无法进入播放页"));
-        };
-        view.update(cx, |view, cx| view.begin_sample(Step::Open, window, cx))?;
-        Ok(view.downgrade())
-    })??;
-    if controls {
-        return check_controls(detail, cx).await;
+            )
+        })?,
     }
+    let detail = current(&main, cx)?;
     let mut passed = true;
     for step in [Step::Open, Step::Forward, Step::Backward, Step::Refresh] {
         if !matches!(step, Step::Open) {
@@ -81,10 +84,7 @@ pub fn run(
     });
 }
 
-async fn check_controls(
-    detail: WeakEntity<ui_detail::DetailView>,
-    cx: &mut AsyncWindowContext,
-) -> gpui_kit::Result<()> {
+async fn check_controls(detail: &Detail, cx: &mut AsyncWindowContext) -> gpui_kit::Result<Duration> {
     #[derive(Debug)]
     enum Check {
         Playing,
@@ -149,21 +149,47 @@ async fn check_controls(
                     && position >= at + Duration::from_millis(200) =>
             {
                 println!("恢复 {elapsed:?}，位置 {position:?}，收到 {frames} 帧");
-                return Ok(());
+                return Ok(position);
             }
             _ => continue,
         }
         start = Instant::now();
-        let keystroke = gpui::Keystroke::parse(PLAYBACK_SPACE)?;
-        cx.update(|window, cx| {
-            window.dispatch_keystroke(keystroke.clone(), cx);
-            window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
-        })?;
+        key(PLAYBACK_SPACE, cx)?;
     }
+}
+
+fn key(name: &'static str, cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
+    let keystroke = gpui::Keystroke::parse(name)?;
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(keystroke.clone(), cx);
+        window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+    })?;
+    Ok(())
 }
 
 async fn draw_frame(cx: &mut AsyncWindowContext) -> gpui_kit::Result<()> {
     cx.background_executor().timer(Duration::from_millis(16)).await;
     cx.update(|window, cx| window.draw(cx).clear(cx))?;
     Ok(())
+}
+
+type Detail = WeakEntity<ui_detail::DetailView>;
+
+fn open_file(
+    main: &WeakEntity<MainView>,
+    path: PathBuf,
+    cx: &mut AsyncWindowContext,
+) -> gpui_kit::Result<Detail> {
+    main.update_in(cx, |main, window, cx| main.open_local_video(path, window, cx))?;
+    current(main, cx)
+}
+
+fn current(main: &WeakEntity<MainView>, cx: &mut AsyncWindowContext) -> gpui_kit::Result<Detail> {
+    Ok(main.update_in(cx, |main, window, cx| {
+        let Route::Detail { view, .. } = main.history.current() else {
+            return Err(io::Error::other("未进入播放页"));
+        };
+        view.update(cx, |view, cx| view.begin_sample(Step::Open, window, cx))?;
+        Ok(view.downgrade())
+    })??)
 }

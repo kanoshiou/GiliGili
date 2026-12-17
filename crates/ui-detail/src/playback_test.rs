@@ -111,6 +111,14 @@ impl DetailView {
         Ok(())
     }
 
+    pub fn sampled_video(&self) -> Option<&app_core::links::VideoId> {
+        self.mode.video_link().map(|link| &link.id)
+    }
+
+    pub fn player_running(&self) -> bool {
+        matches!(&self.playback,Playback::Active { player, .. } if player.is_running())
+    }
+
     pub fn sampled_frames(&self) -> usize {
         self.probe.as_ref().map_or(0, |sample| sample.frames.len())
     }
