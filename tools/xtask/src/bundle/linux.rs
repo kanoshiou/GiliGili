@@ -65,29 +65,38 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let app = dir.join("GiliGili.AppDir");
-    let linuxdeploy = download(
-        dir,
+    let arch = std::env::consts::ARCH;
+    let download_tool = |name, url: &str, x64, arm64| {
+        let checksum = match arch {
+            "x86_64" => x64,
+            "aarch64" => arm64,
+            _ => anyhow::bail!("Unsupported AppImage architecture {arch}"),
+        };
+        download(dir, name, &url.replace("{arch}", arch), checksum)
+    };
+    let linuxdeploy = download_tool(
         "linuxdeploy",
-        "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage",
+        "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-{arch}.AppImage",
         "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d",
+        "620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff",
     )?;
-    let appimagetool = download(
-        dir,
+    let appimagetool = download_tool(
         "appimagetool",
-        "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+        "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-{arch}.AppImage",
         "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
+        "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158",
     )?;
-    let runtime = download(
-        dir,
+    let runtime = download_tool(
         "runtime",
-        "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
+        "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-{arch}",
         "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+        "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444",
     )?;
-    let patchelf_archive = download(
-        dir,
+    let patchelf_archive = download_tool(
         "patchelf_archive",
-        "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-x86_64.tar.gz",
+        "https://github.com/NixOS/patchelf/releases/download/0.19.3/patchelf-0.19.3-{arch}.tar.gz",
         "38861b171079e440b25ac86483284f690d0ee7921dba98b0c8fe04a9b0a11667",
+        "2281dd071995b449b9ce7c53c71d6d56ec3a280ae1cc66b779442abf624f7c10",
     )?;
     execute(
         Command::new("tar")
@@ -144,7 +153,7 @@ pub(super) fn bundle(bundle: Bundle<'_>) -> Result<()> {
     unsafe { libmpv2_sys::verify(&lib.join("libmpv.so.2")) }.context("Cannot load bundled libmpv")?;
     execute(
         tool(appimagetool)
-            .env("ARCH", "x86_64")
+            .env("ARCH", arch)
             .arg("--runtime-file")
             .arg(runtime)
             .args(

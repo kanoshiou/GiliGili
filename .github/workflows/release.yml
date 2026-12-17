@@ -98,9 +98,19 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  libmpv_x64:
+    uses: ./.github/workflows/linux-libmpv.yml
+    with:
+      runner: ubuntu-24.04
+
+  libmpv_arm64:
+    uses: ./.github/workflows/linux-libmpv.yml
+    with:
+      runner: ubuntu-24.04-arm
+
   linux:
     name: x86_64-unknown-linux-gnu
-    needs: linux_rife
+    needs: [linux_rife, libmpv_x64]
     runs-on: ubuntu-24.04
     container: ubuntu:22.04
     timeout-minutes: 90
@@ -111,7 +121,7 @@ jobs:
       RELEASE_PROFILE: dist
       CARGO_BUILD_JOBS: '2'
       GILIGILI_RIFE_PUBLIC_KEY: ${{ needs.linux_rife.outputs.public_key }}
-    steps:
+    steps: &appimage-steps
       - name: Prepare Linux build environment
         shell: bash
         env:
@@ -119,16 +129,11 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
+            build-essential bison ca-certificates cmake curl desktop-file-utils file git jq ninja-build pkg-config python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
-            libasound2-dev libfribidi-dev libharfbuzz-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
-            libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
-
-      - name: Install AppImage build tools
-        shell: bash
-        run: |
-          apt-get install -y --no-install-recommends bison
+            libasound2 libpulse0 libva-drm2 libva-x11-2 libvdpau1 libzimg2 liblcms2-2 \
+            libegl1 libgl1 libfribidi0 libharfbuzz0b libgnutls30
           python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - *install-rustup
@@ -143,13 +148,23 @@ jobs:
           cache-bin: 'false'
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
 
-      - uses: ./.github/actions/build-libmpv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-libmpv-${{ runner.arch }}
+          path: ${{ runner.temp }}/mpv/build
+
+      - name: Cache AppImage tools
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/appimage-tools
+          key: appimage-tools-${{ env.RUST_TARGET }}-${{ hashFiles('tools/xtask/src/bundle/linux.rs') }}
+          restore-keys: appimage-tools-${{ env.RUST_TARGET }}-
 
       - &build-release
         name: Build release
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" != macOS ]]; then
+          if [[ "$RUNNER_OS" != macOS && "$RUNNER_ARCH" == X64 ]]; then
             test -n "$GILIGILI_RIFE_PUBLIC_KEY"
           fi
           cargo build --locked --profile "$RELEASE_PROFILE" --package giligili --bin giligili --target "$RUST_TARGET" \
@@ -164,7 +179,8 @@ jobs:
 
       - name: Build Linux AppImage
         env:
-          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/mpv-sources
+          MPV_DIR: ${{ runner.temp }}/mpv/build
+          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/appimage-tools
         shell: bash
         run: |
           mkdir -p dist
@@ -189,7 +205,7 @@ jobs:
           mkdir -p "$probe/usr/bin"
           cp "$RUNNER_TEMP/squashfs-root/AppRun" "$probe/"
           ln -s /usr/bin/printenv "$probe/usr/bin/giligili"
-          lib=/usr/lib/x86_64-linux-gnu
+          lib=/usr/lib/$(gcc -print-multiarch)
           appdir=$("$probe/AppRun" APPDIR)
           test "$appdir" = "$(realpath "$probe")"
           preload=$(LD_PRELOAD='' "$probe/AppRun" LD_PRELOAD)
@@ -205,6 +221,21 @@ jobs:
           archive: false
           overwrite: true
           if-no-files-found: error
+
+  linux_arm64:
+    needs: libmpv_arm64
+    name: aarch64-unknown-linux-gnu
+    runs-on: ubuntu-24.04-arm
+    container: ubuntu:22.04
+    timeout-minutes: 90
+    env:
+      BUILD_SYSTEM: ubuntu:22.04
+      RUST_TARGET: aarch64-unknown-linux-gnu
+      ARTIFACT_NAME: giligili-linux-arm64.AppImage
+      CARGO_PROFILE_DIST_LTO: thin
+      RELEASE_PROFILE: dist
+      CARGO_BUILD_JOBS: '2'
+    steps: *appimage-steps
 
   flatpak:
     name: Flatpak Linux x64
@@ -228,15 +259,19 @@ jobs:
           flatpak-builder --user --install-deps-from=flathub --install-deps-only --assumeyes \
             target/flatpak/build scripts/linux/io.github.wenmou.giligili.yml
 
-      - name: Cache Flatpak dependencies
+      - name: Cache Flatpak Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: . -> target/flatpak/cargo
+          key: flatpak-x64-${{ hashFiles('scripts/linux/*.yml') }}
+          cache-bin: 'false'
+
+      - name: Cache Flatpak playback libraries
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/flatpak/state
-          key: flatpak-x64-${{ hashFiles('scripts/linux/*.yml', 'scripts/build-libmpv', 'scripts/fetch-source', 'Cargo.lock') }}
-          restore-keys: flatpak-x64-
+          path: target/flatpak/state
+          key: flatpak-state-x64-${{ hashFiles('scripts/linux/*.yml', 'scripts/build-libmpv', 'scripts/fetch-source') }}
+          restore-keys: flatpak-state-x64-
 
       - name: Build Flatpak
         run: |
@@ -325,7 +360,8 @@ jobs:
       - *upload-rife
       - *build-release
 
-      - name: Build Apple Silicon DMG
+      - &bundle-macos
+        name: Build macOS DMG
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -362,18 +398,88 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  intel:
+    name: x86_64-apple-darwin
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    env:
+      BUILD_SYSTEM: macos-15-intel
+      RUST_TARGET: x86_64-apple-darwin
+      ARTIFACT_NAME: giligili-macos-x64.dmg
+      RELEASE_PROFILE: dist
+      CARGO_BUILD_JOBS: '2'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - *checkout
+      - name: Install Intel macOS build tools
+        env:
+          MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+        run: |
+          installer="$RUNNER_TEMP/macports.pkg"
+          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
+          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
+          sudo installer -pkg "$installer" -target /
+          sudo /opt/local/bin/port -N sync
+          sudo /opt/local/bin/port -N install libass gnutls curl libiconv lcms2 zimg vulkan-headers pkgconfig nasm dylibbundler uv
+          echo /opt/local/bin >> "$GITHUB_PATH"
+          {
+            echo "CPATH=/opt/local/include"
+            echo "LDFLAGS=/opt/local/lib/libiconv.dylib"
+            echo "PKG_CONFIG_PATH=/opt/local/lib/pkgconfig:/opt/local/share/pkgconfig"
+          } >> "$GITHUB_ENV"
+      - *install-rust
+      - *cache-rust
+      - uses: ./.github/actions/build-libmpv
+      - *build-release
+      - *bundle-macos
+      - name: Verify Intel DMG and bundled playback library
+        run: |
+          image="dist/$ARTIFACT_NAME"
+          mount="$RUNNER_TEMP/intel-dmg"
+          hdiutil verify "$image"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'cd "$RUNNER_TEMP" && hdiutil detach "$mount"' EXIT
+          app="$mount/GiliGili.app"
+          codesign --verify --deep --strict "$app"
+          cd "$app/Contents"
+          for file in MacOS/giligili Frameworks/*.dylib; do
+            lipo "$file" -verify_arch x86_64
+            otool -L "$file" | awk 'NR > 1 && $1 !~ /^(\/System\/|\/usr\/lib\/|@executable_path\/|@loader_path\/|@rpath\/)/ {print; bad=1} END {exit bad}'
+          done
+          mkdir -p "$RUNNER_TEMP/probe/MacOS"
+          ln -s "$PWD/Frameworks" "$RUNNER_TEMP/probe/Frameworks"
+          clang -arch x86_64 -x c -o "$RUNNER_TEMP/probe/MacOS/check" - <<'EOF'
+          #include <dlfcn.h>
+          #include <stdio.h>
+          int main(void) {
+              void *lib = dlopen("Frameworks/libmpv.2.dylib", RTLD_NOW);
+              if (!lib) {
+                  puts(dlerror());
+                  return 1;
+              }
+              return !dlsym(lib, "mpv_giligili_render_videotoolbox_v1")
+                  || !dlsym(lib, "mpv_giligili_interpolate_v1");
+          }
+          EOF
+          "$RUNNER_TEMP/probe/MacOS/check"
+      - *upload-installer
+
   verify_appimage:
-    name: AppImage dependencies on ${{ matrix.system }}
+    name: AppImage x64 dependencies on ${{ matrix.system }}
     needs: linux
     runs-on: ubuntu-24.04
-    strategy:
+    env:
+      ARTIFACT_NAME: giligili-linux-x64.AppImage
+    strategy: &appimage-systems
+      fail-fast: false
       matrix:
         system: ['ubuntu:22.04', 'debian:13-slim']
     container: ${{ matrix.system }}
-    steps:
+    steps: &verify-appimage-steps
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: giligili-linux-x64.AppImage
+          name: ${{ env.ARTIFACT_NAME }}
           path: package
           skip-decompress: true
       - name: Resolve executable and playback dependencies
@@ -386,13 +492,24 @@ jobs:
           chmod +x "${images[0]}"
           "${images[0]}" --appimage-extract > /dev/null
           cd squashfs-root
-          LC_ALL=C ldd -r usr/bin/giligili usr/lib/libmpv.so.2 > dependencies
-          if grep -E 'not found|undefined symbol' dependencies; then exit 1; fi
+          test -f usr/lib/libmpv.so.2
+          LC_ALL=C ldd -r usr/bin/giligili usr/lib/*.so* > dependencies 2>&1 || { cat dependencies; exit 1; }
+          if grep -E 'not found|undefined symbol|wrong ELF class' dependencies; then exit 1; fi
           mkdir -p probe/usr/bin
           cp AppRun probe/
           ln -s /usr/bin/printenv probe/usr/bin/giligili
           preload=$(LD_PRELOAD='' probe/AppRun LD_PRELOAD)
           test -z "$preload"
+
+  verify_appimage_arm64:
+    name: AppImage ARM64 dependencies on ${{ matrix.system }}
+    needs: linux_arm64
+    runs-on: ubuntu-24.04-arm
+    env:
+      ARTIFACT_NAME: giligili-linux-arm64.AppImage
+    strategy: *appimage-systems
+    container: ${{ matrix.system }}
+    steps: *verify-appimage-steps
 
   arch:
     name: Arch Linux x86_64
@@ -467,12 +584,6 @@ jobs:
           archive: false
           overwrite: true
           if-no-files-found: error
-
-  libmpv_arm64:
-    uses: ./.github/workflows/linux-libmpv.yml
-    with:
-      runner: ubuntu-24.04-arm
-      continue-on-error: true
 
   verify_linux_arm64:
     needs: libmpv_arm64

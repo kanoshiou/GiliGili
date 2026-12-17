@@ -15,7 +15,7 @@ if [ "$#" -eq 2 ] && [ "$1" = --open-file ]; then
     esac
 fi
 if [ -z "${LD_PRELOAD:-}" ]; then
-    for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib; do
+    for dir in "/usr/lib/$(uname -m)-linux-gnu" /usr/lib64 /usr/lib; do
         if [ -r "$dir/libva.so.2" ] && [ -r "$dir/libva-drm.so.2" ] && [ -r "$dir/libva-x11.so.2" ]; then
             export LD_PRELOAD="$dir/libva.so.2:$dir/libva-drm.so.2:$dir/libva-x11.so.2"
             break

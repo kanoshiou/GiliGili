@@ -15,6 +15,7 @@ enum Policy {
 
 pub(super) const HOST: &[&str] = &[
     "ld-linux-x86-64",
+    "ld-linux-aarch64",
     "libc",
     "libdl",
     "libgcc_s",
@@ -211,7 +212,13 @@ fn classifies_sonames_without_confusing_related_libraries() {
     ] {
         assert_eq!(policy(name).unwrap(), Policy::Bundle);
     }
-    for name in ["libGL.so.1", "libxcb.so.1", "libc.so.6"] {
+    for name in [
+        "libGL.so.1",
+        "libxcb.so.1",
+        "libc.so.6",
+        "ld-linux-aarch64.so.1",
+        "ld-linux-x86-64.so.2",
+    ] {
         assert_eq!(policy(name).unwrap(), Policy::Host);
     }
     for name in [

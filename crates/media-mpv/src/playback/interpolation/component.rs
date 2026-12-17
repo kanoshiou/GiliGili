@@ -18,10 +18,16 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 use tempfile::TempDir;
 use zip::ZipArchive;
 
-const KEY: Option<&str> = option_env!("GILIGILI_RIFE_PUBLIC_KEY");
+const KEY: Option<&str> = if cfg!(target_arch = "x86_64") {
+    option_env!("GILIGILI_RIFE_PUBLIC_KEY")
+} else {
+    None
+};
 const LIMIT: u64 = 64 * 1024 * 1024;
 const PACKAGE: &str = if cfg!(windows) {
     "rife-windows-x64.ggf"
+} else if cfg!(target_arch = "aarch64") {
+    "rife-linux-arm64.ggf"
 } else {
     "rife-linux-x64.ggf"
 };

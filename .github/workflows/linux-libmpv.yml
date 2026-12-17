@@ -6,9 +6,6 @@ on:
       runner:
         required: true
         type: string
-      continue-on-error:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -16,7 +13,6 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
-    continue-on-error: ${{ inputs.continue-on-error }}
     container: ubuntu:22.04
     timeout-minutes: 60
     env:
@@ -60,7 +56,9 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-libmpv
-          path: ${{ env.MPV_DIR }}/libmpv.so.2
+          name: linux-libmpv-${{ runner.arch }}
+          path: |
+            ${{ env.MPV_DIR }}/libmpv.so.2
+            ${{ env.MPV_DIR }}/libass.LICENSE
           if-no-files-found: error
           retention-days: 1

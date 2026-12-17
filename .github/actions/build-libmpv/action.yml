@@ -25,7 +25,7 @@ runs:
       uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
       with:
         path: ${{ runner.temp }}/mpv-sources
-        key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-libmpv', 'tools/xtask/src/bundle/linux.rs') }}
+        key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-libmpv', 'scripts/fetch-source') }}
         restore-keys: mpv-sources-${{ env.RUST_TARGET }}-
 
     - name: Cache playback libraries

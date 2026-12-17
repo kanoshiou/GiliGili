@@ -114,6 +114,7 @@ jobs:
           download_row macos-x64 macOS Intel 'Intel 芯片'
           download_row windows-x64 Windows x64
           download_row linux-x64 Linux x64
+          download_row linux-arm64 Linux ARM64
           download_row arch-x64 'Arch Linux' x64
 
           if [[ -n "$components" ]]; then
