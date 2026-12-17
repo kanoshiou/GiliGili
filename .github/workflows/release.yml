@@ -253,7 +253,7 @@ jobs:
       - name: Install Flatpak SDK and playback tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder dbus-daemon \
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils dbus-daemon \
             ffmpeg imagemagick pulseaudio pulseaudio-utils xauth xvfb fonts-noto-cjk
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak-builder --user --install-deps-from=flathub --install-deps-only --assumeyes \
