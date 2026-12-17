@@ -470,6 +470,7 @@ fn download_update(cx: &mut App) {
             let outcome = app.updates().download_update(
                 &package,
                 file.as_file_mut(),
+                &platform::updates::update_dir()?,
                 &|| tx.is_closed(),
                 &mut |progress| {
                     let transfer = match progress {
@@ -484,10 +485,10 @@ fn download_update(cx: &mut App) {
                             last_received = received;
                             Transfer::Downloading { received, total, rate }
                         }
-                        DownloadProgress::Restarting => {
+                        DownloadProgress::Starting { received } => {
                             last_sample = Instant::now();
-                            last_received = 0;
-                            Transfer::Downloading { received: 0, total, rate: 0. }
+                            last_received = received;
+                            Transfer::Downloading { received, total, rate: 0. }
                         }
                         DownloadProgress::Verifying => Transfer::Verifying,
                     };

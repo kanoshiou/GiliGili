@@ -42,7 +42,7 @@ pub enum Check {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadProgress {
     Downloading { received: u64 },
-    Restarting,
+    Starting { received: u64 },
     Verifying,
 }
 
@@ -59,6 +59,7 @@ pub trait Updates {
         &self,
         package: &Package,
         output: &mut File,
+        cache: &std::path::Path,
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<DownloadOutcome, String>;
@@ -108,6 +109,7 @@ mod tests {
             &self,
             _: &Package,
             _: &mut File,
+            _: &std::path::Path,
             _: &dyn Fn() -> bool,
             _: &mut dyn FnMut(DownloadProgress),
         ) -> Result<DownloadOutcome, String> {

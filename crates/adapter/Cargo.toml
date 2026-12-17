@@ -52,3 +52,6 @@ uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

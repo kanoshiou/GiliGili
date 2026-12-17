@@ -132,6 +132,7 @@ impl Updates for Api {
         &self,
         package: &Package,
         output: &mut File,
+        cache: &std::path::Path,
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<DownloadOutcome, String> {
@@ -141,36 +142,34 @@ impl Updates for Api {
         let requests = self.transport.update_requests()?;
         let mut sources = package_sources(&package.url)?;
         prioritize_fastest(&requests, &mut sources, package.size);
-        download_from_sources(
-            &sources,
-            output,
-            cancelled,
-            progress,
-            |source, output, progress| {
-                download_source(package, output, cancelled, progress, |range, timeout| {
+        let cache =
+            parallel::Cache::open(cache, package).map_err(|e| format!("无法打开更新缓存。{e}"))?;
+        let result =
+            download_from_sources(&sources, output, cancelled, progress, |source, output, progress| {
+                download_source(package, &cache, output, cancelled, progress, |range, timeout| {
                     source.request(&requests, range, timeout)
                 })
-            },
-        )
+            });
+        if matches!(result, Ok(DownloadOutcome::Verified)) {
+            let _ = cache.clear();
+        }
+        result
     }
 }
 
 fn download_source(
     package: &Package,
+    cache: &parallel::Cache,
     output: &mut File,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(DownloadProgress),
     open: impl Fn(Option<&str>, Duration) -> Result<Response, String> + Sync,
 ) -> Result<DownloadOutcome, DownloadError> {
-    match parallel::download(package, output, cancelled, progress, |range, timeout| {
+    match parallel::download(package, cache, output, cancelled, progress, |range, timeout| {
         open(Some(range), timeout)
     })? {
         parallel::Transfer::Finished(outcome) => return Ok(outcome),
-        parallel::Transfer::Single { restart: true } => {
-            reset_output(output).map_err(DownloadError::File)?;
-            progress(DownloadProgress::Restarting);
-        }
-        parallel::Transfer::Single { restart: false } => {}
+        parallel::Transfer::Single => {}
     }
     if cancelled() {
         return Ok(DownloadOutcome::Cancelled);
@@ -184,6 +183,7 @@ fn download_source(
     if response.content_length().is_some_and(|size| size != package.size) {
         return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
     }
+    progress(DownloadProgress::Starting { received: 0 });
     copy_verified(response, package, output, cancelled, progress)
 }
 
@@ -220,7 +220,12 @@ impl Source {
             if let Some(range) = range {
                 request = request.header(header::RANGE, range);
             }
-            request.call().map_err(|error| error.to_string())
+            if range.is_some() {
+                request.update_response()
+            } else {
+                request.call()
+            }
+            .map_err(|error| error.to_string())
         };
         let start = Instant::now();
         let response = match self {
@@ -318,16 +323,17 @@ fn download_from_sources<'a>(
             return Ok(DownloadOutcome::Cancelled);
         }
         reset_output(output).map_err(|error| format!("无法重置安装包。{error}"))?;
-        if !failures.is_empty() {
-            progress(DownloadProgress::Restarting);
-            if cancelled() {
-                return Ok(DownloadOutcome::Cancelled);
-            }
-        }
+
         match transfer(source, output, progress) {
             Ok(outcome) => return Ok(outcome),
             Err(DownloadError::File(error)) => return Err(format!("无法读写安装包。{error}")),
-            Err(DownloadError::Source(error)) => failures.push(format!("{}：{error}", source.name())),
+            Err(DownloadError::Source(error)) => {
+                failures.push(format!("{}：{error}", source.name()));
+            }
+            Err(DownloadError::Corrupt(error)) => {
+                failures.push(format!("{}：{error}", source.name()));
+                progress(DownloadProgress::Starting { received: 0 });
+            }
         }
     }
     Err(failures.join(" "))
@@ -335,6 +341,7 @@ fn download_from_sources<'a>(
 
 #[derive(Debug)]
 enum DownloadError {
+    Corrupt(String),
     Source(String),
     File(io::Error),
 }
@@ -384,7 +391,7 @@ fn copy_verified(
 fn verify_digest(hash: Sha256, package: &Package) -> Result<DownloadOutcome, DownloadError> {
     let digest: [u8; 32] = hash.finalize().into();
     if digest != package.sha256 {
-        return Err(DownloadError::Source("安装包 SHA-256 校验失败。".into()));
+        return Err(DownloadError::Corrupt("安装包 SHA-256 校验失败。".into()));
     }
     Ok(DownloadOutcome::Verified)
 }
@@ -509,7 +516,7 @@ mod tests {
         for stop in [
             DownloadProgress::Downloading { received: 2 },
             DownloadProgress::Verifying,
-            DownloadProgress::Restarting,
+            DownloadProgress::Starting { received: 0 },
         ] {
             let cancelled = Cell::new(false);
             let mut opened = 0;
@@ -549,7 +556,7 @@ mod tests {
             [
                 DownloadProgress::Downloading { received: 5 },
                 DownloadProgress::Verifying,
-                DownloadProgress::Restarting,
+                DownloadProgress::Starting { received: 0 },
                 DownloadProgress::Downloading { received: 5 },
                 DownloadProgress::Verifying,
             ]

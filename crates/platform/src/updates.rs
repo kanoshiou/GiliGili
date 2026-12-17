@@ -167,8 +167,7 @@ fn installed_path() -> Option<PathBuf> {
     crate::package::registered_exe().map(|(_, path)| path)
 }
 
-#[cfg(windows)]
-fn update_dir() -> Result<PathBuf, String> {
+pub fn update_dir() -> Result<PathBuf, String> {
     let dir = dirs::cache_dir()
         .ok_or("找不到更新目录。")?
         .join(crate::APP_ID)

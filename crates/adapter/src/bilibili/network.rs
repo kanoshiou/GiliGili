@@ -594,6 +594,14 @@ impl Request<'_> {
             .send(body)
     }
 
+    pub(super) fn update_response(self) -> Result<Response, HttpError> {
+        #[cfg(feature = "memory-soak")]
+        if self.transport.replay {
+            return self.read(false, None).map(|(response, _)| response);
+        }
+        Ok(self.builder?.send()?)
+    }
+
     pub(super) fn call(self) -> Result<Response, HttpError> {
         self.execute(false)
     }
@@ -717,7 +725,7 @@ fn retry_status(
     None
 }
 
-fn retry_after(headers: &header::HeaderMap) -> Option<Duration> {
+pub(super) fn retry_after(headers: &header::HeaderMap) -> Option<Duration> {
     let value = headers.get(header::RETRY_AFTER).and_then(|value| value.to_str().ok())?;
     if let Ok(seconds) = value.parse::<u64>() {
         return Some(Duration::from_secs(seconds));
