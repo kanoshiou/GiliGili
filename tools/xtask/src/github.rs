@@ -1,5 +1,4 @@
 use std::{
-    collections::{HashMap, HashSet},
     fs::{self, File},
     io,
     num::NonZeroU64,
@@ -15,17 +14,6 @@ const WORKFLOW: &str = "release.yml";
 pub const MSIX_NAME: &str = "giligili-windows-x64.msix";
 
 pub(crate) const ARCH_BINARY: &str = "giligili-arch-x64.pkg.tar.zst";
-
-const RELEASE_ARTIFACTS: [(&str, &str); 8] = [
-    (ARCH_BINARY, "release"),
-    ("rife-linux-x64.ggf", "release"),
-    ("rife-windows-x64.ggf", "release"),
-    ("giligili-aur.tar.gz", "aur"),
-    ("giligili-bin-aur.tar.gz", "aur"),
-    ("giligili-linux-x64.AppImage", "release"),
-    ("giligili-macos-arm64.dmg", "release"),
-    ("giligili-windows-x64.exe", "release"),
-];
 
 #[derive(Deserialize)]
 struct RunsPage {
@@ -235,28 +223,24 @@ fn json<T: DeserializeOwned>(command: Command, operation: &str) -> Result<T> {
         .with_context(|| format!("Invalid GitHub response when {operation}."))
 }
 
-fn release_metadata(artifacts: &[Artifact]) -> Result<HashMap<&str, VerifiedMetadata<'_>>> {
-    ensure!(
-        artifacts.len() == RELEASE_ARTIFACTS.len() + 1,
-        "Unexpected set of release build artifacts."
-    );
-    let mut ids = HashSet::new();
-    let mut by_name = HashMap::new();
-    for artifact in artifacts {
-        let metadata = artifact.metadata()?;
-        ensure!(ids.insert(metadata.id), "Duplicate release build artifact ID.");
-        ensure!(
-            by_name.insert(artifact.name.as_str(), metadata).is_none(),
-            "Duplicate release build artifact name: {}.",
-            artifact.name
-        );
+fn artifact_directory(name: &str) -> Option<&'static str> {
+    if !name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return None;
     }
-    ensure!(
-        by_name.contains_key(MSIX_NAME)
-            && RELEASE_ARTIFACTS.iter().all(|(name, _)| by_name.contains_key(name)),
-        "Unexpected set of release build artifacts."
-    );
-    Ok(by_name)
+    let (stem, extension) = name.split_once('.')?;
+    if stem.starts_with("rife-") && extension == "ggf" {
+        return Some("release");
+    }
+    let package = stem.strip_prefix("giligili-")?;
+    match extension {
+        "tar.gz" if matches!(package, "aur" | "bin-aur") => Some("aur"),
+        "msix" => None,
+        _ if package.contains('-') => Some("release"),
+        _ => None,
+    }
 }
 
 pub fn stage(repository: &str, branch: &str, commit: &str, destination: &Path) -> Result<()> {
@@ -274,7 +258,6 @@ pub fn stage(repository: &str, branch: &str, commit: &str, destination: &Path) -
     let run = github.latest_run(commit)?;
     eprintln!("Using build run {}, attempt {}, for {commit}.", run.id, run.run_attempt);
     let artifacts = github.artifacts(&run)?;
-    let mut metadata = release_metadata(&artifacts)?;
     let parent = destination
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -283,20 +266,28 @@ pub fn stage(repository: &str, branch: &str, commit: &str, destination: &Path) -
         .prefix(".giligili-release-")
         .tempdir_in(parent)?;
     let staging = temp.path().join("packages");
-    for (name, directory) in RELEASE_ARTIFACTS {
+    let store = artifacts.iter().any(|artifact| artifact.name == MSIX_NAME);
+    for artifact in artifacts {
+        let name = &artifact.name;
+        let Some(directory) = artifact_directory(name) else {
+            continue;
+        };
         let folder = staging.join(directory);
         fs::create_dir_all(&folder)?;
-        github.download(
-            name,
-            &folder.join(name),
-            metadata.remove(name).context("Missing release artifact.")?,
-        )?;
+        github.download(name, &folder.join(name), artifact.metadata()?)?;
     }
+    ensure!(staging.join("release").is_dir(), "No release packages in run {}.", run.id);
     github.confirm(&run)?;
     check_destination(destination)?;
     fs::rename(&staging, destination)
         .with_context(|| format!("Staging packages in {}.", destination.display()))?;
-    println!("{}:{}", run.id, run.run_attempt);
+    println!("build_run={}:{}", run.id, run.run_attempt);
+    println!("store={store}");
+    let aur = destination.join("release").join(ARCH_BINARY).is_file()
+        && ["giligili", "giligili-bin"]
+            .iter()
+            .all(|name| destination.join("aur").join(format!("{name}-aur.tar.gz")).is_file());
+    println!("aur={aur}");
     Ok(())
 }
 

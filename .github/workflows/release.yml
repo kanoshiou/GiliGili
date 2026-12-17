@@ -474,6 +474,8 @@ jobs:
       contents: write
     outputs:
       build_run: ${{ steps.stage.outputs.build_run }}
+      store: ${{ steps.stage.outputs.store }}
+      aur: ${{ steps.stage.outputs.aur }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -502,11 +504,10 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           packages=$RUNNER_TEMP/giligili-release
-          build_run=$("$RUNNER_TEMP/giligili-xtask/debug/xtask" stage "$GITHUB_REPOSITORY" "$DEFAULT_BRANCH" "$commit" "$packages")
-          printf 'build_run=%s\n' "$build_run" >> "$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/giligili-xtask/debug/xtask" stage "$GITHUB_REPOSITORY" "$DEFAULT_BRANCH" "$commit" "$packages" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified AUR recipes
-        if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+        if: ${{ steps.stage.outputs.aur == 'true' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: aur-recipes
@@ -531,8 +532,23 @@ jobs:
           }
           verify_tag
           store_note='[从 Microsoft Store 安装 GiliGili](https://apps.microsoft.com/detail/9nwjwfppwdzq)'
+          assets=()
+          for file in "$packages"/release/*; do
+            case "${file##*/}" in
+              giligili-macos-arm64.dmg) label='macOS · Apple 芯片 · DMG' ;;
+              giligili-macos-x64.dmg) label='macOS · Intel 芯片 · DMG' ;;
+              giligili-windows-x64.exe) label='Windows · x64 · EXE' ;;
+              giligili-linux-x64.AppImage) label='Linux · x64 · AppImage' ;;
+              giligili-linux-x64.flatpak) label='Linux · x64 · Flatpak' ;;
+              giligili-arch-x64.pkg.tar.zst) label='Arch Linux · x64 · pkg.tar.zst' ;;
+              rife-linux-x64.ggf) label='Linux · x64 · RIFE 插帧组件' ;;
+              rife-windows-x64.ggf) label='Windows · x64 · RIFE 插帧组件' ;;
+              *) assets+=("$file"); continue ;;
+            esac
+            assets+=("$file#$label")
+          done
           draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --generate-notes --notes "$store_note" -- "$packages"/release/*)
+            --generate-notes --notes "$store_note" -- "${assets[@]}")
           draft_id=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" -f per_page=100 \
             | jq -er --arg url "$draft_url" --arg tag "$GITHUB_REF_NAME" '
                 [.[][] | select(.draft and .html_url == $url and .tag_name == $tag)]
@@ -578,7 +594,7 @@ jobs:
   submit_store:
     name: Dispatch Microsoft Store submission
     needs: publish
-    if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    if: ${{ needs.publish.outputs.store == 'true' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -601,7 +617,7 @@ jobs:
   publish_aur:
     name: Publish AUR packages
     needs: publish
-    if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    if: ${{ needs.publish.outputs.aur == 'true' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     timeout-minutes: 15
