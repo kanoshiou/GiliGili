@@ -1,0 +1,46 @@
+set -euo pipefail
+
+case "$OSTYPE" in
+    darwin*) cache_root="$HOME/Library/Caches"; checksum=(shasum -a 256) ;;
+    msys*|mingw*|cygwin*) cache_root=$(cygpath -u "$LOCALAPPDATA"); checksum=(sha256sum) ;;
+    *) cache_root=${XDG_CACHE_HOME:-$HOME/.cache}; checksum=(sha256sum) ;;
+esac
+cache_root="$cache_root/GiliGili"
+sources=${GILIGILI_SOURCE_CACHE:-$cache_root/sources}
+if [[ $sources == ?:* ]]; then sources=$(cygpath -u "$sources"); fi
+mkdir -p "$sources"
+
+verified() {
+    [[ -f "$1" ]] && [[ $("${checksum[@]}" < "$1" | cut -d' ' -f1) == "$2" ]]
+}
+
+download() (
+    local name=$1 url=$2 digest=$3 file="$sources/$3" tmp
+    if verified "$file" "$digest"; then
+        printf 'Cached %s\n' "$name" >&2
+        exit 0
+    fi
+    printf 'Downloading %s\n' "$name" >&2
+    tmp=$(mktemp "$sources/.download.XXXXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+        --connect-timeout 15 --speed-limit 1024 --speed-time 45 --max-time 300 --retry-max-time 600 \
+        "$url" -o "$tmp"
+    verified "$tmp" "$digest" || { printf 'SHA-256 mismatch: %s\n' "$name" >&2; exit 1; }
+    mv -f "$tmp" "$file"
+)
+
+fetch() {
+    download "$@"
+    mkdir -p "$1"
+    tar -xf "$sources/$3" --strip-components=1 -C "$1"
+}
+
+fetch_file() {
+    download "$@"
+    cp "$sources/$3" "$1"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    fetch_file "$@"
+fi

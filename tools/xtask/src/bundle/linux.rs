@@ -1,6 +1,5 @@
 use super::{Bundle, execute, read, root, scripts};
 use anyhow::{Context, Result, ensure};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -10,21 +9,11 @@ use std::{
 fn download(dir: &Path, name: &str, url: &str, checksum: &str) -> Result<PathBuf> {
     let path = dir.join(name);
     execute(
-        Command::new("curl")
-            .args([
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--retry",
-                "3",
-                "--output",
-            ])
+        Command::new("bash")
+            .arg(root().join("scripts/fetch-source"))
             .arg(&path)
-            .arg(url),
+            .args([url, checksum]),
     )?;
-    let digest = Sha256::digest(fs::read(&path)?);
-    ensure!(format!("{digest:x}") == checksum, "Invalid checksum for {name}");
     Ok(path)
 }
 

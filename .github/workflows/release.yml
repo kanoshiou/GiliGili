@@ -66,24 +66,30 @@ jobs:
         shell: bash
         run: echo "RIFE_ROOT=$RUNNER_TEMP/rife" >> "$GITHUB_ENV"
 
+      - &sources-rife
+        name: Cache RIFE sources
+        if: runner.os != 'macOS'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/rife-sources
+          key: rife-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-rife') }}
+          restore-keys: rife-sources-${{ env.RUST_TARGET }}-
+
       - &cache-rife
         name: Cache unsigned interpolation component
         if: runner.os != 'macOS'
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
         with:
           key: rife-${{ env.BUILD_SYSTEM }}-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-rife', 'tools/interpolation/**') }}
-          path: |
-            ${{ env.RIFE_ROOT }}-build/gili-rife*
-            ${{ env.RIFE_ROOT }}/models/rife-v4.6
-            ${{ env.RIFE_ROOT }}/LICENSE
-            ${{ env.RIFE_ROOT }}/src/ncnn/LICENSE.txt
-            ${{ env.RIFE_ROOT }}/src/ncnn/glslang/LICENSE.txt
+          path: ${{ env.RIFE_ROOT }}
 
       - &sign-rife
         name: Build signed interpolation component
         id: interpolation
         if: runner.os != 'macOS'
         shell: bash
+        env:
+          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/rife-sources
         run: bash scripts/build-rife
 
       - &upload-rife
@@ -117,12 +123,17 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            bison build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
+            build-essential ca-certificates cmake curl desktop-file-utils file git hwdata jq ninja-build pkg-config python3-jinja2 python3-pip zstd \
             libfontconfig-dev libgbm-dev libglib2.0-dev libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxpresent-dev libxrandr-dev libxss-dev \
             libasound2-dev libass-dev libdrm-dev libgnutls28-dev liblcms2-dev libzimg-dev nasm patchelf xz-utils zlib1g-dev \
             libegl-dev libgl-dev libpulse-dev libva-dev libvdpau-dev libvulkan-dev
-          python3 -m pip install --no-deps meson==1.11.0
+
+      - name: Install AppImage build tools
+        shell: bash
+        run: |
+          apt-get install -y --no-install-recommends bison
+          python3 -m pip install --timeout 90 --no-deps meson==1.11.0
 
       - *install-rustup
       - *checkout
@@ -155,6 +166,14 @@ jobs:
             echo "GILIGILI_PATCHED_LIBMPV=$mpv/build/libmpv.2.dylib" >> "$GITHUB_ENV"
           fi
 
+      - &sources-mpv
+        name: Cache libmpv sources
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809
+        with:
+          path: ${{ runner.temp }}/mpv-sources
+          key: mpv-sources-${{ env.RUST_TARGET }}-${{ hashFiles('scripts/build-libmpv', 'tools/xtask/src/bundle/linux.rs') }}
+          restore-keys: mpv-sources-${{ env.RUST_TARGET }}-
+
       - &cache-mpv
         name: Cache playback libraries
         id: playback-cache
@@ -166,6 +185,8 @@ jobs:
       - &build-mpv
         name: Build playback libraries
         if: steps.playback-cache.outputs.cache-hit != 'true'
+        env:
+          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/mpv-sources
         run: cargo run --locked -p xtask -- build-libmpv "${{ steps.playback-deps.outputs.root }}"
 
       - &build-release
@@ -186,6 +207,8 @@ jobs:
           ' release-build.json >> "$GITHUB_ENV"
 
       - name: Build Linux AppImage
+        env:
+          GILIGILI_SOURCE_CACHE: ${{ runner.temp }}/mpv-sources
         shell: bash
         run: |
           mkdir -p dist
@@ -287,9 +310,11 @@ jobs:
       - *install-rust
       - *cache-rust
       - *configure-mpv
+      - *sources-mpv
       - *cache-mpv
       - *build-mpv
       - *configure-rife
+      - *sources-rife
       - *cache-rife
       - *sign-rife
       - *upload-rife

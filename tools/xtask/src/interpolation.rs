@@ -25,7 +25,8 @@ pub fn pack(binary: &Path, source: &Path, target: &Path) -> Result<()> {
         ("glslang-license", source.join("src/ncnn/glslang/LICENSE.txt")),
     ] {
         archive.start_file(name, options)?;
-        archive.write_all(&fs::read(path)?)?;
+        let data = fs::read(&path).with_context(|| format!("Failed to read {}", path.display()))?;
+        archive.write_all(&data)?;
     }
     let graph = fs::read_to_string(model.join("flownet.param"))?;
     ensure!(

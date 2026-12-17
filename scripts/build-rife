@@ -1,39 +1,49 @@
 set -euo pipefail
 
-src="${RIFE_ROOT:-$RUNNER_TEMP/rife}"
-build="$src-build"
-binary="$build/gili-rife"
-if [[ "$RUNNER_OS" == Windows ]]; then binary="$binary.exe"; fi
+source scripts/fetch-source
+key=$(sha256sum scripts/build-rife tools/interpolation/* | sha256sum | cut -d' ' -f1)
+root=${RIFE_ROOT:-$cache_root/rife/$RUNNER_OS-$(uname -m)-$key}
+worker=gili-rife
+if [[ "$RUNNER_OS" == Windows ]]; then worker+=.exe; fi
 
-retry_git() {
-    local delay
-    for delay in 1 2 4; do
-        git "$@" && return 0
-        printf 'Retrying git %s in %ss\n' "$3" "$delay" >&2
-        sleep "$delay"
-    done
-    git "$@"
+rife_file() {
+    local url=https://raw.githubusercontent.com/nihui/rife-ncnn-vulkan/a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
+    fetch_file "$src/$1" "$url/$1" "$2"
 }
 
-if [[ ! -f "$binary" ]]; then
-    git init -q "$src"
-    git -C "$src" config remote.origin.url https://github.com/nihui/rife-ncnn-vulkan.git
-    git -C "$src" config remote.origin.promisor true
-    git -C "$src" sparse-checkout set --cone src models/rife-v4.6
-    retry_git -C "$src" fetch --depth 1 --filter=blob:none origin a7532fc3f9f8f008cd6eecd6f2ffe2a9698e0cf7
-    retry_git -C "$src" checkout --detach FETCH_HEAD
-    retry_git -C "$src" submodule update --init --depth 1 src/ncnn
-    retry_git -C "$src/src/ncnn" submodule update --init --depth 1 glslang
+if [[ ! -f "$root/checksums" ]] || ! (cd "$root" && sha256sum --quiet -c checksums); then
+    src=$(mktemp -d "$RUNNER_TEMP/rife.XXXXXXXX")
+    build="$src-build"
+    mkdir -p "$src/models/rife-v4.6" "$src/src"
+    rife_file LICENSE a73beab18143600af0b10c6050a953ec233775ce31c2bf3373a794db535329fd
+    rife_file models/rife-v4.6/flownet.bin f334ed2260149ce0188a6dcf049844e8b0cdd912e01cbcfb63553157d2508958
+    rife_file models/rife-v4.6/flownet.param 724569596bcd1e7b9fa50455c604777ebed99746d2ef40aa86e31b5725f1053c
+    rife_file src/warp.comp febf4ce8e214300f92a6d9ab60f1ad8cf7b9adb4d5b62cfc6d0653d527976e08
+    rife_file src/warp.cpp b3265e82aac39ffdb697bc25a0980e7f52c5b0b911d2b32c537fc40f7bcd8d02
+    rife_file src/warp_pack4.comp 37f8c40d29d9989df4cff37cb441ef0a42edb783529833acdb0d30c3c7fb7874
+    rife_file src/warp_pack8.comp 8cdeae0d1fed3092cf5f9046a2b14f8847c26ea756f6dd262377b60707871d06
+    rife_file src/generate_shader_comp_header.cmake d5a0cb82b2795824430a7de9ea1dbeedc62120299314ce35ddd38ee201dadcc7
+    rife_file src/rife_ops.h b22ed5400f8b6f098490725123dc9d2078e8384a051d4487aeccf2b0e65e5c82
+    fetch "$src/src/ncnn" https://codeload.github.com/Tencent/ncnn/tar.gz/b4ba207c18d3103d6df890c0e3a97b469b196b26 b7ca5b58bf65a7069c9473dd2fd6b83a2ae7a12e634464d7a11df3c866160dbf
+    fetch "$src/src/ncnn/glslang" https://codeload.github.com/KhronosGroup/glslang/tar.gz/86ff4bca1ddc7e2262f119c16e7228d0efb67610 cec9ac581a18e4a2bc8709c714644ed486fb2ac34495ad34b4155f9bcf900f74
     flags=()
     if [[ "$RUNNER_OS" == Windows ]]; then
         flags=(-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_EXE_LINKER_FLAGS=-static -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON "-DCMAKE_PREFIX_PATH=$MINGW_BIN/..")
     fi
     cmake -G Ninja -S tools/interpolation -B "$build" -DCMAKE_BUILD_TYPE=Release "-DRIFE=$src" "${flags[@]}"
-    cmake --build "$build" --target gili-rife --parallel 2
+    cmake --build "$build" --target gili-rife --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}"
+    mkdir -p "$root/models/rife-v4.6" "$root/src/ncnn/glslang"
+    cp "$build/$worker" "$src/LICENSE" "$root/"
+    cp "$src"/models/rife-v4.6/flownet.* "$root/models/rife-v4.6/"
+    cp "$src/src/ncnn/LICENSE.txt" "$root/src/ncnn/"
+    cp "$src/src/ncnn/glslang/LICENSE.txt" "$root/src/ncnn/glslang/"
+    (cd "$root" && sha256sum "$worker" LICENSE models/rife-v4.6/flownet.{bin,param} src/ncnn/{,glslang/}LICENSE.txt > checksums.tmp && mv checksums.tmp checksums)
+else
+    echo "Cached $worker"
 fi
 
 name="rife-${RUNNER_OS,,}-x64.ggf"
-key=$(cargo run --locked -p xtask -- pack-rife "$binary" "$src" "$name")
+key=$(cargo run --locked -p xtask -- pack-rife "$root/$worker" "$root" "$name")
 echo "$key" >> "$GITHUB_ENV"
 if [[ "$RUNNER_OS" == Linux ]]; then
     echo "linux_public_key=${key#GILIGILI_RIFE_PUBLIC_KEY=}" >> "$GITHUB_OUTPUT"
