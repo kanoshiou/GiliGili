@@ -486,7 +486,7 @@ jobs:
         shell: bash
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends libegl1 libgl1 libgbm1 libfontconfig1 libx11-xcb1 libwayland-client0
+          apt-get install -y --no-install-recommends libegl1 libgl1 libgbm1 libglib2.0-0 libfontconfig1 libx11-xcb1 libwayland-client0
           images=(package/*)
           test "${#images[@]}" -eq 1
           chmod +x "${images[0]}"
