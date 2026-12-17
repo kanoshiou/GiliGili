@@ -1,0 +1,36 @@
+set -euo pipefail
+
+results=$PWD/playback-results
+mkdir -p "$results"
+HOME=$(mktemp -d)
+export HOME
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_STATE_HOME WAYLAND_DISPLAY
+
+ffmpeg -nostdin -loglevel error -f lavfi -i 'color=red:s=480x270:r=15,drawbox=color=blue:t=fill:enable=gte(mod(t\,6)\,3)' \
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 30 -c:v libx264 -preset ultrafast -c:a aac "$HOME/test.mp4"
+
+"$1" --open-file "$HOME/test.mp4" >"$results/client.log" 2>&1 &
+client=$!
+trap 'kill "$client" 2>/dev/null || true' EXIT
+
+wait_for_color() {
+    local color=$1 other=$2
+    local deadline=$((SECONDS + 60))
+    while (( SECONDS < deadline )); do
+        kill -0 "$client"
+        import -window root "$results/$color.png"
+        if [[ $(convert "$results/$color.png" -gravity center -crop 64x64+0+0 \
+            -format "%[fx:mean.$color-mean.$other>0.6]" info:) == 1 ]]; then
+            return
+        fi
+        sleep 0.4
+    done
+    echo "Missing video frame ($color)" >&2
+    return 1
+}
+
+wait_for_color r b
+ffmpeg -nostdin -loglevel error -y -f pulse -i "$PULSE_SINK.monitor" -t 1 "$results/audio.wav"
+ffmpeg -nostdin -i "$results/audio.wav" -af volumedetect -f null - 2>"$results/volume.log"
+awk '/mean_volume:/ { print; if ($(NF-1) > -60) audible=1 } END { exit !audible }' "$results/volume.log"
+wait_for_color b r
