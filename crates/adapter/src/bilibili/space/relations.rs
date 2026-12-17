@@ -21,13 +21,35 @@ const SPACE_LOCATION: &str = "333.1387";
 
 const PROFILE_SCOPE: &str = "只能操作当前主账号的关注关系。";
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+enum WireLive {
+    /// 旧版：0/1 标志位。
+    Flag(u8),
+    /// 新版：直播状态对象，如 {"live_status": 1, "jump_url": "..."}。
+    Details {
+        live_status: u8,
+        #[serde(default)]
+        jump_url: String,
+    },
+}
+
+impl WireLive {
+    fn is_live(&self) -> bool {
+        match self {
+            Self::Flag(flag) => *flag == 1,
+            Self::Details { live_status, .. } => *live_status == 1,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct RawUser {
     mid: Option<u64>,
     uname: Option<String>,
     face: Option<String>,
     sign: Option<String>,
-    live: Option<u8>,
+    live: Option<WireLive>,
     #[serde(flatten)]
     relationship: WireRelationship,
 }
@@ -95,7 +117,7 @@ impl RawPage {
                     avatar: user.face.as_deref().and_then(cover_url).map(Into::into),
                     signature: user.sign.filter(|signature| !signature.trim().is_empty()),
                     relationship,
-                    live: user.live == Some(1),
+                    live: user.live.as_ref().is_some_and(WireLive::is_live),
                 })
             })
             .collect();
@@ -593,6 +615,42 @@ mod tests {
         assert!(mutual.relationship.special());
         assert!(mutual.relationship.groups().contains(&GroupId(45)));
         assert!(mutual.live);
+        Ok(())
+    }
+
+    #[test]
+    fn group_rows_accept_object_live_status() -> Result<(), serde_json::Error> {
+        // B 站关注分组接口 /x/relation/tag 已把 live 从 0/1 改为对象。
+        let raw: RawPage = serde_json::from_value(json!({
+            "list": [
+                {
+                    "mid": 2,
+                    "attribute": 0,
+                    "tag": [365951600],
+                    "live": { "live_status": 1, "jump_url": "https://live.bilibili.com/1" }
+                },
+                {
+                    "mid": 3,
+                    "attribute": 0,
+                    "tag": [365951600],
+                    "live": { "live_status": 0, "jump_url": "" }
+                },
+                { "mid": 4, "attribute": 0, "tag": [365951600], "live": 1 }
+            ]
+        }))?;
+        let page = raw.into_page(
+            NonZeroU64::MIN,
+            None,
+            &RelationList::Group {
+                owner: NonZeroU64::MIN,
+                group: GroupId(365951600),
+                order: FollowOrder::Recent,
+            },
+        );
+        assert_eq!(page.users.len(), 3);
+        assert!(page.users[0].live);
+        assert!(!page.users[1].live);
+        assert!(page.users[2].live);
         Ok(())
     }
 
