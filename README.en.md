@@ -44,8 +44,11 @@ Alternatively, download and run `giligili-windows-x64.exe`. The current installe
 
 ### Linux (x86-64)
 
-Make the AppImage executable and launch it from the download directory.
-
+- Flatpak
+```sh
+flatpak install --user --from https://download.giligili.wenmou.top/flatpak/top.wenmou.giligili.flatpakref
+```
+- AppImage
 ```sh
 chmod +x ./giligili-linux-x64.AppImage
 ./giligili-linux-x64.AppImage

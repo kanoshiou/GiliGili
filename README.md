@@ -36,7 +36,12 @@ GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户�
   - 从 [Microsoft Store](https://apps.microsoft.com/detail/9nwjwfppwdzq) 安装 GiliGili。
   - 或下载并运行 `giligili-windows-x64.exe`。
   - GitHub Releases 提供的 Windows 安装包未签名，Edge 等浏览器可能拦截下载，如要使用请选择保留下载
-- Linux（x86）
+- Linux（x86-64）
+  - Flatpak
+  ```sh
+  flatpak install --user --from https://download.giligili.wenmou.top/flatpak/top.wenmou.giligili.flatpakref
+  ```
+  - AppImage
   ```sh
   chmod +x ./giligili-linux-x64.AppImage
   ./giligili-linux-x64.AppImage
