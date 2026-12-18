@@ -299,9 +299,7 @@ impl LiveView {
                 }
             }))
             .on_mouse_move(cx.listener(|view, _, window, cx| {
-                if view.expanded(window) || !view.controls_shown(window) {
-                    view.show_controls(window, cx);
-                }
+                view.show_controls(window, cx);
             }))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
                 if !view.audio_only
