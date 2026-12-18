@@ -415,28 +415,39 @@ impl SettingsView {
                 None
             } else {
                 use platform::desktop::WindowControls;
-                let options = [
-                    #[cfg(target_os = "linux")]
-                    (WindowControls::Auto, "自动"),
-                    (WindowControls::Show, "显示"),
-                    (WindowControls::Hide, "隐藏"),
-                ];
-                let selected = options
-                    .iter()
-                    .copied()
-                    .find(|(mode, _)| *mode == settings.window.controls)
-                    .unwrap_or((WindowControls::Show, "显示"));
-                row(
-                    Card::WindowAndSystem,
-                    "窗口控制按钮",
-                    if cfg!(target_os = "linux") {
-                        "自动模式遵循桌面环境的按钮布局"
-                    } else {
-                        ""
-                    },
+                let title = "窗口控制按钮";
+                let id = "window-controls";
+                #[cfg(windows)]
+                let control = ui::settings::settings_switch(
+                    id,
+                    title,
+                    settings.window.controls != WindowControls::Hide,
+                    cx,
+                )
+                .on_change(cx.listener(|view, &checked, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        settings.window.controls = if checked {
+                            WindowControls::Show
+                        } else {
+                            WindowControls::Hide
+                        };
+                    });
+                }));
+                #[cfg(target_os = "linux")]
+                let control = {
+                    let options = [
+                        (WindowControls::Auto, "自动"),
+                        (WindowControls::Show, "显示"),
+                        (WindowControls::Hide, "隐藏"),
+                    ];
+                    let selected = options
+                        .iter()
+                        .copied()
+                        .find(|(mode, _)| *mode == settings.window.controls)
+                        .unwrap_or(options[0]);
                     choice(
-                        "window-controls",
-                        "窗口控制按钮",
+                        id,
+                        title,
                         options,
                         selected,
                         |view, controls, window, cx| {
@@ -447,7 +458,16 @@ impl SettingsView {
                         cx,
                     )
                     .dropdown(controls::SELECT_WIDTH)
-                    .into_any_element(),
+                };
+                row(
+                    Card::WindowAndSystem,
+                    title,
+                    if cfg!(target_os = "linux") {
+                        "自动模式遵循桌面环境的按钮布局"
+                    } else {
+                        ""
+                    },
+                    control.into_any_element(),
                 )
             },
             #[cfg(windows)]
