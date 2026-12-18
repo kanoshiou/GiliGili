@@ -1,7 +1,7 @@
 use std::{ops::RangeInclusive, time::Duration};
 
 use gpui_kit::{
-    Context, Div, ElementId, FocusHandle, HoverListenerMode, Stateful, Task, Window,
+    Context, CursorVisibility, Div, ElementId, FocusHandle, HoverListenerMode, Stateful, Task, Window,
     base::motion::{Transition, transition},
     component::{Selectable, button::Button},
     div,
@@ -103,6 +103,7 @@ impl RoomStatus {
 pub(super) struct ControlsOverlay {
     visibility: Visibility,
     wake: Option<Task<()>>,
+    pub(super) stage_hovered: bool,
     pub(super) strip_hovered: bool,
     header_hovered: bool,
 }
@@ -422,6 +423,13 @@ impl LiveView {
             }
         } else {
             self.overlay.wake.take();
+        }
+        if shown && !self.overlay.visibility.shown() {
+            if window.is_window_active() && self.overlay.stage_hovered {
+                cx.set_cursor_visibility(CursorVisibility::HiddenUntilMouseMoves);
+            }
+        } else if !shown && self.overlay.visibility.shown() {
+            cx.set_cursor_visibility(CursorVisibility::Visible);
         }
         shown != self.overlay.visibility.shown()
     }

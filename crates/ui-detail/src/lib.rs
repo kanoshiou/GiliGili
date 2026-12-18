@@ -2773,6 +2773,7 @@ impl DetailView {
             .id(("player-surface", usize::from(fullscreen)))
             .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
+                view.overlay.stage_hovered = *hovered;
                 if *hovered {
                     view.show_controls(window, cx);
                 } else {
@@ -2912,8 +2913,10 @@ impl DetailView {
                 );
                 let (video, picture) =
                     self.positioned_frame(player.as_ref(), status, layout, window, cx);
+                let danmaku_interaction = (self.controls_locked(window) || self.controls_shown(window))
+                    .then(|| cx.weak_entity());
                 let danmaku = self
-                    .danmaku_overlay(status, progress, fullscreen, picture, Some(cx.weak_entity()), cx)
+                    .danmaku_overlay(status, progress, fullscreen, picture, danmaku_interaction, cx)
                     .map(|overlay| div().absolute().inset_0().child(overlay));
                 stage
                     .on_mouse_down(

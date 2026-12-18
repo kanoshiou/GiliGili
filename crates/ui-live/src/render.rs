@@ -292,6 +292,7 @@ impl LiveView {
             .focus_visible(|stage| stage.border_1().border_color(rgb(self.palette.accent)))
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .on_hover(cx.listener(|view, hovered, window, cx| {
+                view.overlay.stage_hovered = *hovered;
                 if *hovered {
                     view.show_controls(window, cx);
                 } else {

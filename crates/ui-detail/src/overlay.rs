@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Context, Div, ElementId, HoverListenerMode, Pixels, Size, Task, Window,
+    Context, CursorVisibility, Div, ElementId, HoverListenerMode, Pixels, Size, Task, Window,
     base::motion::{Transition, transition},
     deferred, div,
     prelude::*,
@@ -144,6 +144,7 @@ impl ExpandedLayout {
 pub(super) struct VodOverlay {
     visibility: Visibility,
     wake: Option<Task<()>>,
+    pub(super) stage_hovered: bool,
     strip_hovered: bool,
 }
 
@@ -268,6 +269,13 @@ impl DetailView {
             }
         } else {
             self.overlay.wake.take();
+        }
+        if shown && !self.overlay.visibility.shown() {
+            if window.is_window_active() && self.overlay.stage_hovered {
+                cx.set_cursor_visibility(CursorVisibility::HiddenUntilMouseMoves);
+            }
+        } else if !shown && self.overlay.visibility.shown() {
+            cx.set_cursor_visibility(CursorVisibility::Visible);
         }
         self.overlay.visibility.shown() != shown
     }
