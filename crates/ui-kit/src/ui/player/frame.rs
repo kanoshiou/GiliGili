@@ -185,6 +185,16 @@ impl VideoFrame {
         self.current.take().or_else(|| self.held.take().map(|(frame, _)| frame))
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn set_window(frame: &Entity<Self>, player: &dyn Player, window: Option<&Window>, cx: &App) {
+        if let Some(window) = window {
+            Self::bind_display(frame, player, window, cx);
+        } else {
+            frame.read(cx).display.borrow_mut().take();
+            player.output_gate().set_video_visible(false);
+        }
+    }
+
     pub fn bind_display(frame: &Entity<Self>, player: &dyn Player, window: &Window, cx: &App) {
         let handle = window.window_handle();
         let interval = window.refresh_interval(cx);

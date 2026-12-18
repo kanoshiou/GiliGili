@@ -87,7 +87,7 @@ use ui_core::{
     },
     playback::{
         Departure, FrameOutput, PlaybackSurface, PlaybackTitlePlacement, Presentation, ResumeScope,
-        SuspendedPlayback, VideoOpen, update_in_owner_window,
+        PlaybackWindow, SuspendedPlayback, VideoOpen, update_in_owner_window,
     },
     preferences::{
         CommentPrefs, FeedWidth, InteractionPrefs, Settings, VideoPrefs,
@@ -1330,11 +1330,13 @@ impl DetailView {
         if !resolve_context && self.playback_kind() != PlaybackKind::OfflineAudio {
             self.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
         }
+        let mut owner = PlaybackWindow::new(window, cx);
         self.playback_request = Some(cx.spawn_in(window, async move |view, cx| {
             let media = media.await;
             if let Some(trace) = trace {
                 trace.mark(StartupStage::MediaReceived);
             }
+            owner.reattach(cx).await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 match media {
                     Ok((media, bvid, cid, last_part, mut watch)) => {
@@ -1561,6 +1563,7 @@ impl DetailView {
                     Self::media_command,
                 )
                 .with_online_playback(online, cx);
+                let mut owner = PlaybackWindow::new(window, cx);
                 let track_id = media_track.id();
                 Playback::Active {
                     player,
@@ -1572,6 +1575,7 @@ impl DetailView {
                     quality_switch,
                     _updates: cx.spawn_in(window, async move |view, cx| {
                         while let Some(update) = updates.next().await {
+                            owner.reattach(cx).await;
                             let received = update_in_owner_window(&view, cx, |view, window, cx| {
                                 view.receive(update, window, cx);
                             });
@@ -1579,6 +1583,7 @@ impl DetailView {
                                 return;
                             }
                         }
+                        owner.reattach(cx).await;
                         let _ = update_in_owner_window(&view, cx, |view, _, _| {
                             if let Playback::Active { media_track, .. } = &mut view.playback
                                 && media_track.id() == track_id
@@ -1618,6 +1623,16 @@ impl DetailView {
     pub fn focus_player(&self, window: &Window, cx: &mut Context<Self>) {
         if let Playback::Active { media_track, .. } = &self.playback {
             media_track.focus(window, cx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_video_window(&self, window: Option<&Window>, cx: &App) {
+        if let Playback::Active { player, .. } = &self.playback
+            && !self.media.audio_only
+            && !self.player_window.in_pip()
+        {
+            VideoFrame::set_window(&self.frame, player.as_ref(), window, cx);
         }
     }
 

@@ -10,7 +10,7 @@ use app_core::{
 };
 
 use ui_core::snapshot::Load;
-use ui_core::playback::update_in_owner_window;
+use ui_core::playback::{PlaybackWindow, update_in_owner_window};
 use ui_kit::ui;
 use media_core::playback::{Command, Phase, Start, Status};
 
@@ -130,6 +130,7 @@ impl DetailView {
         window.focus(&self.focus, cx);
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
+        let mut owner = PlaybackWindow::new(window, cx);
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -138,6 +139,7 @@ impl DetailView {
                         .interaction(bvid, cid, identity.cookie(&api)?.as_ref())
                 })
                 .await;
+            owner.reattach(cx).await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
                 match result {
@@ -250,6 +252,7 @@ impl DetailView {
         self.pause_interaction();
         let api = self.api.clone();
         let identity = ui_core::feed::BrowseIdentity::playback(cx);
+        let mut owner = PlaybackWindow::new(window, cx);
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
             let (graph, result) = cx
                 .background_executor()
@@ -264,6 +267,7 @@ impl DetailView {
                     (graph, result)
                 })
                 .await;
+            owner.reattach(cx).await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
                 match result {

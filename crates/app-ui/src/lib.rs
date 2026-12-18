@@ -633,8 +633,6 @@ impl MainView {
 
     fn publish_settings(next: Settings, cx: &mut gpui_kit::App) {
         let current = &cx.global::<CurrentSettings>().0;
-        let close_changed = current.window.close != next.window.close;
-        let tray_changed = current.window.tray != next.window.tray;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let system_media_changed = current.media.system_media != next.media.system_media;
         let network_changed = current.network != next.network;
@@ -644,15 +642,10 @@ impl MainView {
         let system_titlebar_changed = current.window.system_titlebar != next.window.system_titlebar;
         let sponsor_changed = next.segments.enabled != current.segments.enabled
             || next.segments.server != current.segments.server;
-        if close_changed {
-            desktop::Desktop::set_close_behavior(next.window.close, cx);
-        }
+        desktop::Desktop::set_window_behavior(next.window, cx);
         #[cfg(windows)]
         if system_titlebar_changed {
             desktop::Desktop::set_system_titlebar(next.window.system_titlebar, cx);
-        }
-        if tray_changed {
-            desktop::Desktop::set_tray_enabled(next.window.tray, cx);
         }
         if cache_path_changed {
             let root = downloads::cache_path(next.offline_cache_path.as_ref(), cx);

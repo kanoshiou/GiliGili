@@ -193,6 +193,20 @@ impl SettingsView {
         };
         let matches = |card: Card, title: &str| {
             if filtering {
+                #[cfg(any(windows, target_os = "linux"))]
+                if card == Card::WindowAndSystem
+                    && match title {
+                        "最小化主窗口时" => ["任务栏", "系统托盘", "最小化到托盘"]
+                            .iter()
+                            .any(|label| label.contains(query)),
+                        "关闭主窗口时" => {
+                            ["退出应用", "隐藏到托盘"].iter().any(|label| label.contains(query))
+                        }
+                        _ => false,
+                    }
+                {
+                    return true;
+                }
                 #[cfg(windows)]
                 if card == Card::WindowAndSystem {
                     use system_switches::Setting;
@@ -485,7 +499,11 @@ impl SettingsView {
             row(
                 Card::WindowAndSystem,
                 "托盘图标",
-                "",
+                if cfg!(target_os = "macos") {
+                    ""
+                } else {
+                    "关闭后，仅在主窗口隐藏到托盘时显示图标"
+                },
                 self.settings_toggle(
                     "tray",
                     "托盘图标",
@@ -495,13 +513,32 @@ impl SettingsView {
                 )
                 .into_any_element(),
             ),
+            #[cfg(any(windows, target_os = "linux"))]
+            row(
+                Card::WindowAndSystem,
+                "最小化主窗口时",
+                "托盘不可用时，窗口会最小化到任务栏",
+                {
+                    use platform::desktop::MinimizeTarget;
+                    segmented(
+                        "main-window-minimize",
+                        [(MinimizeTarget::Taskbar, "任务栏"), (MinimizeTarget::Tray, "系统托盘")],
+                        settings.window.minimize,
+                        |view, target, window, cx| {
+                            view.edit_settings(window, cx, |settings| settings.window.minimize = target)
+                        },
+                        cx,
+                    )
+                    .into_any_element()
+                },
+            ),
             row(
                 Card::WindowAndSystem,
                 "关闭主窗口时",
                 if cfg!(target_os = "macos") {
                     ""
                 } else {
-                    "托盘不可用时，关闭最后一个窗口会退出应用"
+                    "选择隐藏到托盘后，若托盘不可用，主窗口会最小化到任务栏"
                 },
                 {
                     use platform::desktop::CloseBehavior;
@@ -514,7 +551,7 @@ impl SettingsView {
                                 if cfg!(target_os = "macos") {
                                     "保留后台运行"
                                 } else {
-                                    "最小化到托盘"
+                                    "隐藏到托盘"
                                 },
                             ),
                             (CloseBehavior::Quit, "退出应用"),

@@ -1,6 +1,7 @@
 use std::error::Error;
 
-use gpui_kit::{App, Global, Window};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, AsyncWindowContext, Global, Window};
+use tokio::sync::watch;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
@@ -102,4 +103,57 @@ pub(super) fn activate(window: &Window, token: String) -> Result<(), Box<dyn Err
     activation.destroy();
     connection.flush()?;
     Ok(())
+}
+
+struct MainWindow {
+    handle: watch::Sender<Option<AnyWindowHandle>>,
+    show: fn(&mut App),
+}
+
+impl Global for MainWindow {}
+
+pub(super) fn attach_main(window: &Window, show: fn(&mut App), cx: &mut App) {
+    let handle = Some(window.window_handle());
+    if let Some(main) = cx.try_global::<MainWindow>() {
+        main.handle.send_replace(handle);
+    } else {
+        cx.set_global(MainWindow { handle: watch::Sender::new(handle), show });
+    }
+}
+
+pub(super) fn detach_main(cx: &App) {
+    cx.global::<MainWindow>().handle.send_replace(None);
+}
+
+pub struct WaylandOwner {
+    handle: watch::Receiver<Option<AnyWindowHandle>>,
+    show: fn(&mut App),
+}
+
+impl WaylandOwner {
+    pub fn for_window(window: &Window, cx: &App) -> Option<Self> {
+        let main = cx.try_global::<MainWindow>()?;
+        (*main.handle.borrow() == Some(window.window_handle()))
+            .then(|| Self { handle: main.handle.subscribe(), show: main.show })
+    }
+
+    pub fn reveal(&self, cx: &AsyncApp) {
+        if self.handle.borrow().is_none() {
+            cx.update(self.show);
+        }
+    }
+
+    pub async fn reattach(&mut self, cx: &mut AsyncWindowContext) {
+        if !self.handle.has_changed().unwrap_or(false) {
+            return;
+        }
+        let Ok(handle) = self.handle.wait_for(Option::is_some).await.map(|value| *value) else {
+            return;
+        };
+        if let Some(handle) = handle
+            && let Ok(current) = handle.update(cx, |_, window, cx| window.to_async(cx))
+        {
+            *cx = current;
+        }
+    }
 }

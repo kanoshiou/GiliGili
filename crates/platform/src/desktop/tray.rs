@@ -101,6 +101,14 @@ impl<A> Tray<A> {
         let _ = self.updates.force_send(menu);
     }
 
+    pub(super) fn current_session(&self, session: &Arc<AtomicBool>) -> bool {
+        self.online.as_ref().is_some_and(|online| Arc::ptr_eq(online, session))
+    }
+
+    pub(super) fn is_requested(&self) -> bool {
+        self.online.is_some()
+    }
+
     pub(super) fn is_online(&self) -> bool {
         self.online
             .as_ref()
@@ -111,7 +119,7 @@ impl<A> Tray<A> {
 pub(super) fn start<A: Clone + Eq + Send + 'static>(
     cx: &App,
     dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
-    on_unavailable: impl Fn(&mut App) + 'static,
+    on_status: impl Fn(&Arc<AtomicBool>, &mut App) + 'static,
     #[cfg(windows)] menu_is_dark: impl Fn(&App) -> bool + 'static,
 ) -> Tray<A> {
     let (updates, changes) = async_channel::bounded::<Option<Menu<A>>>(1);
@@ -137,6 +145,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
             .await;
             let retry = match native {
                 Ok(mut tray) => {
+                    cx.update(|cx| on_status(&menu.online, cx));
                     let end = loop {
                         futures_util::select_biased! {
                             next = changes.recv().fuse() => match next {
@@ -174,7 +183,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                             continue;
                         }
                         SessionEnd::Unavailable => {
-                            cx.update(&on_unavailable);
+                            cx.update(|cx| on_status(&menu.online, cx));
                             tray.shutdown().await;
                             cfg!(target_os = "linux")
                         }
@@ -182,10 +191,13 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                     }
                 }
                 #[cfg(target_os = "linux")]
-                Err(linux::CreateError::Native(ksni::Error::Watcher(_) | ksni::Error::WontShow)) => true,
+                Err(linux::CreateError::Native(ksni::Error::Watcher(_) | ksni::Error::WontShow)) => {
+                    cx.update(|cx| on_status(&menu.online, cx));
+                    true
+                },
                 Err(error) => {
                     eprintln!("无法显示托盘图标：{error}");
-                    cx.update(&on_unavailable);
+                    cx.update(|cx| on_status(&menu.online, cx));
                     cfg!(windows)
                 }
             };

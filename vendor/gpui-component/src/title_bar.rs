@@ -52,6 +52,7 @@ pub struct TitleBar {
     children: SmallVec<[AnyElement; 1]>,
     controls_divider: Option<Hsla>,
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
+    on_minimize_window: Option<fn(&mut Window, &mut App)>,
     window_controls: bool,
     button_layout: Option<WindowButtonLayout>,
 }
@@ -64,6 +65,7 @@ impl TitleBar {
             children: SmallVec::new(),
             controls_divider: None,
             on_close_window: None,
+            on_minimize_window: None,
             window_controls: true,
             button_layout: None,
         }
@@ -136,6 +138,11 @@ impl TitleBar {
             app_owns_titlebar_drag: true,
             ..Default::default()
         }
+    }
+
+    pub fn on_minimize_window(mut self, f: fn(&mut Window, &mut App)) -> Self {
+        self.on_minimize_window = Some(f);
+        self
     }
 
     /// Add custom for close window event, default is None, then click X button will call `window.remove_window()`.
@@ -291,6 +298,7 @@ impl ControlIcon {
 #[derive(IntoElement)]
 struct WindowControl {
     icon: ControlIcon,
+    on_minimize_window: Option<fn(&mut Window, &mut App)>,
     /// The share of a rounded window corner this button covers. GPUI clips
     /// children to a rectangle, so the title bar's rounding does not reach
     /// the hover and active backgrounds.
@@ -350,7 +358,10 @@ impl RenderOnce for WindowControl {
                         return;
                     }
                     match clicked {
-                        ControlIcon::Minimize => window.minimize_window(),
+                        ControlIcon::Minimize => match self.on_minimize_window {
+                            Some(minimize) => minimize(window, cx),
+                            None => window.minimize_window(),
+                        },
                         ControlIcon::Restore | ControlIcon::Maximize => window.zoom_window(),
                         ControlIcon::Close { .. } => {
                             if let Some(f) = on_close_window.clone() {
@@ -418,6 +429,7 @@ struct WindowControls {
     /// edge of the title bar, its top-right radius at the right edge.
     corner_radii: Corners<Pixels>,
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
+    on_minimize_window: Option<fn(&mut Window, &mut App)>,
 }
 
 impl WindowControls {
@@ -477,6 +489,7 @@ impl RenderOnce for WindowControls {
                     .into_iter()
                     .enumerate()
                     .map(|(ix, button)| WindowControl {
+                        on_minimize_window: self.on_minimize_window,
                         icon: match button {
                             WindowButton::Minimize => ControlIcon::minimize(),
                             WindowButton::Maximize if window.is_maximized() => {
@@ -666,6 +679,7 @@ impl RenderOnce for TitleBar {
                         divider: self.controls_divider,
                         divider_on_left: false,
                         corner_radii: start_corner,
+                        on_minimize_window: self.on_minimize_window,
                         on_close_window: self.on_close_window.clone(),
                     })
                 })
@@ -710,6 +724,7 @@ impl RenderOnce for TitleBar {
                         divider: self.controls_divider,
                         divider_on_left: is_linux || !LayoutDirection::global(cx).is_rtl(),
                         corner_radii: end_corner,
+                        on_minimize_window: self.on_minimize_window,
                         on_close_window: self.on_close_window,
                     })
                 }),

@@ -1,6 +1,4 @@
 use gpui_kit::{App, Bounds, Pixels, Window};
-
-#[cfg(any(target_os = "macos", windows))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 pub fn pip_bounds(window: &Window) -> Bounds<Pixels> {
@@ -336,12 +334,13 @@ pub fn transition_window(
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn restore(window: &Window, _: bool, cx: &App) {
+pub(super) fn restore(window: &Window, _: bool, cx: &App) -> bool {
     if let Some(window) = ns_window(window).filter(|window| window.isMiniaturized()) {
         cx.foreground_executor()
             .spawn(async move { window.deminiaturize(None) })
             .detach();
     }
+    true
 }
 
 #[cfg(target_os = "macos")]
@@ -405,6 +404,12 @@ pub fn activate_without_restore_animation(window: &Window, cx: &App) {
 }
 
 #[cfg(windows)]
+pub(super) fn is_minimized(window: &Window, _: &App) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+    hwnd(window).is_some_and(|hwnd| unsafe { IsIconic(hwnd) != 0 })
+}
+
+#[cfg(windows)]
 pub(super) fn hide(window: &Window, _: &App) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
 
@@ -412,12 +417,10 @@ pub(super) fn hide(window: &Window, _: &App) -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn restore(window: &Window, was_hidden: bool, _: &App) {
+pub(super) fn restore(window: &Window, was_hidden: bool, _: &App) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOW, ShowWindowAsync};
 
-    if was_hidden && let Some(hwnd) = hwnd(window) {
-        unsafe { ShowWindowAsync(hwnd, SW_SHOW) };
-    }
+    !was_hidden || hwnd(window).is_some_and(|hwnd| unsafe { ShowWindowAsync(hwnd, SW_SHOW) != 0 })
 }
 
 #[cfg(windows)]
@@ -507,13 +510,75 @@ fn frontmost_app_window(shell: u32) -> windows_sys::Win32::Foundation::HWND {
     search.first
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-pub(super) fn hide(_: &Window, _: &App) -> bool {
-    false
+#[cfg(target_os = "linux")]
+fn x11_window(
+    window: &Window,
+    cx: &App,
+) -> Option<(x11rb::rust_connection::RustConnection, usize, u32)> {
+    let RawWindowHandle::Xcb(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw() else {
+        return None;
+    };
+    let (connection, screen) = super::geometry::x11_connection(cx)?;
+    Some((connection, screen, handle.window.get()))
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-pub(super) fn restore(_: &Window, _: bool, _: &App) {}
+#[cfg(target_os = "linux")]
+pub(super) fn is_minimized(window: &Window, cx: &App) -> bool {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    let Some((connection, _, id)) = x11_window(window, cx) else {
+        return false;
+    };
+    const ICONIC_STATE: u32 = 3;
+    let state = || {
+        let atom = connection.intern_atom(true, b"WM_STATE").ok()?.reply().ok()?.atom;
+        let property = connection
+            .get_property(false, id, atom, atom, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?;
+        property.value32()?.next()
+    };
+    state() == Some(ICONIC_STATE)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn hide(window: &Window, cx: &App) -> bool {
+    use x11rb::{
+        connection::Connection as _,
+        protocol::xproto::{ConnectionExt as _, EventMask, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT},
+    };
+    let Some((connection, screen, id)) = x11_window(window, cx) else {
+        return false;
+    };
+    let root = connection.setup().roots[screen].root;
+    let event = UnmapNotifyEvent {
+        response_type: UNMAP_NOTIFY_EVENT,
+        sequence: 0,
+        event: root,
+        window: id,
+        from_configure: false,
+    };
+    if !connection.unmap_window(id).is_ok_and(|cookie| cookie.check().is_ok()) {
+        return false;
+    }
+    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    if connection
+        .send_event(false, root, mask, event)
+        .is_ok_and(|cookie| cookie.check().is_ok())
+    {
+        return true;
+    }
+    !connection.map_window(id).is_ok_and(|cookie| cookie.check().is_ok())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn restore(window: &Window, was_hidden: bool, cx: &App) -> bool {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+    !was_hidden
+        || x11_window(window, cx).is_some_and(|(connection, _, id)| {
+            connection.map_window(id).is_ok_and(|cookie| cookie.check().is_ok())
+        })
+}
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn is_frontmost(window: &Window) -> bool {

@@ -30,6 +30,34 @@ pub fn update_in_owner_window<T: 'static, R>(
     cx.update(|window, cx| view.update(cx, |view, cx| update(view, window, cx)))?
 }
 
+pub struct PlaybackWindow {
+    #[cfg(target_os = "linux")]
+    owner: Option<platform::desktop::WaylandOwner>,
+}
+
+impl PlaybackWindow {
+    pub fn new(_window: &Window, _cx: &gpui_kit::App) -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            owner: platform::desktop::WaylandOwner::for_window(_window, _cx),
+        }
+    }
+
+    pub async fn reattach(&mut self, _cx: &mut AsyncWindowContext) {
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = &mut self.owner {
+            owner.reattach(_cx).await;
+        }
+    }
+
+    pub(crate) fn reveal(&self, _cx: &gpui_kit::AsyncApp) {
+        #[cfg(target_os = "linux")]
+        if let Some(owner) = &self.owner {
+            owner.reveal(_cx);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct CdnSample {
     pub bvid: Bvid,

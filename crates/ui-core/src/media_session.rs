@@ -14,7 +14,11 @@ use platform::media_session::{self, Snapshot, Source};
 pub use platform::media_session::{Command, Metadata, Playback};
 
 pub use crate::actions::MenuAction;
-use crate::{playback::update_in_owner_window, preferences::media::SystemMedia, window::is_wayland};
+use crate::{
+    playback::{PlaybackWindow, update_in_owner_window},
+    preferences::media::SystemMedia,
+    window::is_wayland,
+};
 
 pub enum TrackCommand {
     System(Command),
@@ -531,6 +535,7 @@ impl Track {
         };
         shared.insert(track, window, cx);
         let system_session = shared.clone();
+        let mut owner = PlaybackWindow::new(window, cx);
         let commands = cx.spawn_in(window, async move |view, cx| {
             while let Ok(command) = receiver.recv().await {
                 let selected = {
@@ -550,6 +555,8 @@ impl Track {
                 if !selected {
                     continue;
                 }
+                owner.reveal(cx);
+                owner.reattach(cx).await;
                 let dispatched = update_in_owner_window(&view, cx, |view, window, cx| {
                     handle(view, command, window, cx);
                 });

@@ -28,7 +28,7 @@ use ui_core::{
     media_session::{self, Command as MediaCommand, MenuAction, MenuControls, TrackCommand},
     playback::{
         AutoFullscreen, Departure, PlaybackSurface, PlaybackTitlePlacement, Presentation,
-        update_in_owner_window,
+        PlaybackWindow, update_in_owner_window,
     },
     preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs},
     services::{CurrentSettings, LocalHistory, application, playback_backend},
@@ -766,6 +766,7 @@ impl LiveView {
             self.frame
                 .update(cx, |frame, cx| frame.hold(active.status.display_size, cx));
         }
+        let mut owner = PlaybackWindow::new(window, cx);
         self.state = State::Loading {
             paused,
             retry,
@@ -788,6 +789,7 @@ impl LiveView {
                         Ok::<_, RequestError>((room, account))
                     })
                     .await;
+                owner.reattach(cx).await;
                 let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                     let State::Loading { paused, retry, .. } = view.state else {
                         return;
@@ -886,6 +888,7 @@ impl LiveView {
             Self::media_command,
         )
         .with_online_playback(true, cx);
+        let mut owner = PlaybackWindow::new(window, cx);
         let track_id = media_track.id();
         self.state = State::Active(Box::new(Active {
             player,
@@ -895,6 +898,7 @@ impl LiveView {
             startup_frames: StartupFrames::new(),
             _updates: cx.spawn_in(window, async move |view, cx| {
                 while let Some(update) = updates.next().await {
+                    owner.reattach(cx).await;
                     let advanced = update_in_owner_window(&view, cx, |view, window, cx| {
                         view.update_playback(update, retry, window, cx)
                     });
@@ -902,6 +906,7 @@ impl LiveView {
                         return;
                     }
                 }
+                owner.reattach(cx).await;
                 let _ = update_in_owner_window(&view, cx, |view, _, _| {
                     if let State::Active(active) = &mut view.state
                         && active.media_track.id() == track_id
@@ -918,6 +923,16 @@ impl LiveView {
     pub fn focus_player(&self, window: &Window, cx: &mut Context<Self>) {
         if let State::Active(active) = &self.state {
             active.media_track.focus(window, cx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_video_window(&self, window: Option<&Window>, cx: &App) {
+        if let State::Active(active) = &self.state
+            && !self.audio_only
+            && !self.player_window.in_pip()
+        {
+            VideoFrame::set_window(&self.frame, active.player.as_ref(), window, cx);
         }
     }
 

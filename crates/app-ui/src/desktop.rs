@@ -8,6 +8,21 @@ pub(crate) mod shell;
 
 pub(crate) type Desktop = platform::desktop::Desktop<MainView>;
 
+#[cfg(target_os = "linux")]
+impl MainView {
+    fn set_wayland_window(&self, window: Option<&Window>, cx: &mut Context<Self>) {
+        match self.playback_route() {
+            Some(crate::Route::Detail { view, .. }) => view.read(cx).set_video_window(window, cx),
+            Some(crate::Route::Live { view, .. }) => view.read(cx).set_video_window(window, cx),
+            _ => return,
+        }
+        self.visibility_changed(
+            window.map_or(gpui_kit::WindowVisibility::Hidden, Window::visibility),
+            cx,
+        );
+    }
+}
+
 impl platform::desktop::DesktopView for MainView {
     type TrayAction = shell::ShellAction;
 
@@ -29,14 +44,34 @@ impl platform::desktop::DesktopView for MainView {
 
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         Self::attach_window(self, window, cx);
+        #[cfg(target_os = "linux")]
+        if ui_core::window::is_wayland(cx) {
+            self.set_wayland_window(Some(window), cx);
+        }
     }
 
     fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         Self::prepare_window_close(self, window, cx);
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    fn in_pip(&self, cx: &App) -> bool {
+        use ui_kit::ui::player::pip::PipSource;
+        match self.playback_route() {
+            Some(crate::Route::Detail { view, .. }) => view.read(cx).pip_window().in_pip(),
+            Some(crate::Route::Live { view, .. }) => view.read(cx).pip_window().in_pip(),
+            _ => false,
+        }
+    }
+
     fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
-        ui_core::playback::SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
+        let id = window.window_handle().window_id();
+        ui_core::playback::SuspendedPlayback::release_for_window(id, cx);
+        #[cfg(target_os = "linux")]
+        if ui_core::window::is_wayland(cx) {
+            self.set_wayland_window(None, cx);
+            crate::navigation::PageSnapshotCache::retain_for_window(id, |_| false, cx);
+        }
     }
 
     fn all_windows_hidden(cx: &mut App) {
@@ -90,5 +125,7 @@ pub(crate) fn titlebar(window: &Window, cx: &App) -> Option<TitleBar> {
         return None;
     }
     let bar = cx.global::<crate::CurrentSettings>().0.window.titlebar();
+    #[cfg(target_os = "linux")]
+    let bar = bar.on_minimize_window(Desktop::minimize_window);
     Some(bar.on_close_window(|_, window, cx| Desktop::close_window(window, cx)))
 }
