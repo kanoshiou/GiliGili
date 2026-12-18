@@ -1,0 +1,92 @@
+name: Publish Flatpak repository
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-r2
+    concurrency: publish-flatpak
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          persist-credentials: false
+
+      - name: Install Flatpak tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends flatpak ostree
+
+      - name: Fetch latest stable Flatpak
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          tag=$(jq -er '.tag_name' release.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          bundle=giligili-linux-x64.flatpak
+          digest=$(jq -er --arg name "$bundle" '.assets[] | select(.name == $name) | .digest' release.json)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          gh release download "$tag" --pattern "$bundle"
+          echo "${digest#sha256:}  $bundle" | sha256sum --check
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Rebuild repository from release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: bash scripts/linux/sign-flatpak giligili-linux-x64.flatpak "$PWD/repo"
+
+      - if: github.event_name == 'push'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: flatpak-repo
+
+      - name: Upload signed repository to R2
+        id: deploy
+        env:
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          AWS_ENDPOINT_URL_S3: ${{ vars.R2_ENDPOINT }}
+          AWS_REGION: auto
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          : "${AWS_ENDPOINT_URL_S3:?}"
+          remote="s3://${R2_BUCKET:?}/flatpak/"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            mkdir repo
+            tar -xf flatpak.tar -C repo
+          fi
+          aws s3 sync "$remote" current/ --exclude '*' --include version
+          tag=${RELEASE_TAG:-$GITHUB_REF_NAME}
+          version=${tag#v}
+          if [[ -f current/version ]] && dpkg --compare-versions "$(cat current/version)" gt "$version"; then
+            echo "Skipping older Flatpak release $version"
+            exit 0
+          fi
+          printf '%s\n' "$version" > repo/version
+          aws s3 sync repo/ "$remote" --cache-control no-cache --exclude .lock --exclude "tmp/*" --exclude "state/*" --exclude 'summary*' --exclude '*.flatpakref' --exclude version --no-progress
+          for file in summary.sig summary top.wenmou.giligili.flatpakref version; do
+            aws s3 cp "repo/$file" "$remote$file" --cache-control no-cache
+          done
+          aws s3 sync repo/ "$remote" --exclude .lock --exclude "tmp/*" --exclude "state/*" --delete --no-progress --cache-control no-cache
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      - name: Verify public Flatpak installation
+        if: steps.deploy.outputs.published == 'true'
+        run: |
+          id=top.wenmou.giligili
+          url=$(sed -n 's/^Url=//p' "repo/$id.flatpakref")
+          curl -fsS --retry 3 --retry-all-errors "$url/$id.flatpakref" -o "$id.flatpakref"
+          cmp "repo/$id.flatpakref" "$id.flatpakref"
+          flatpak install --user --noninteractive --no-deps --from "./$id.flatpakref"
+          test "$(flatpak info --user --show-commit "$id")" = "$(cat "repo/refs/heads/app/$id/x86_64/stable")"

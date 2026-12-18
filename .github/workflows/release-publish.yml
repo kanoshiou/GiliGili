@@ -12,6 +12,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     runs-on: ubuntu-24.04
+    environment: cloudflare-r2
     concurrency: release-${{ github.ref }}
     permissions:
       actions: read
@@ -20,6 +21,7 @@ jobs:
       build_run: ${{ steps.stage.outputs.build_run }}
       store: ${{ steps.stage.outputs.store }}
       aur: ${{ steps.stage.outputs.aur }}
+      flatpak: ${{ steps.flatpak.outputs.ready }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -56,6 +58,33 @@ jobs:
         with:
           name: aur-recipes
           path: ${{ runner.temp }}/giligili-release/aur
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Prepare stable Flatpak repository
+        id: flatpak
+        if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/giligili-release/release/giligili-linux-x64.flatpak" ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends flatpak ostree
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign Flatpak bundle and repository
+        if: steps.flatpak.outputs.ready == 'true'
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          bash scripts/linux/sign-flatpak "$RUNNER_TEMP/giligili-release/release/giligili-linux-x64.flatpak" "$RUNNER_TEMP/flatpak"
+          tar -C "$RUNNER_TEMP/flatpak" -cf "$RUNNER_TEMP/flatpak.tar" --exclude=tmp --exclude=state --exclude=.lock .
+
+      - name: Stage signed Flatpak repository
+        if: steps.flatpak.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: flatpak-repo
+          path: ${{ runner.temp }}/flatpak.tar
           overwrite: true
           if-no-files-found: error
 
@@ -170,6 +199,11 @@ jobs:
           : "${AWS_SECRET_ACCESS_KEY:?Set the R2_SECRET_ACCESS_KEY environment secret.}"
           aws s3 cp "$RUNNER_TEMP/$RELEASE_ASSETS_DIR/" "s3://$R2_BUCKET/releases/$GITHUB_REF_NAME/" \
             --endpoint-url "$R2_ENDPOINT" --region auto --recursive --no-progress
+
+  publish_flatpak:
+    needs: publish
+    if: needs.publish.outputs.flatpak == 'true'
+    uses: ./.github/workflows/flatpak.yml
 
   submit_store:
     name: Dispatch Microsoft Store submission
