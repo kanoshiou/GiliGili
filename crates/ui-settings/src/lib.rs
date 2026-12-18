@@ -431,53 +431,26 @@ impl SettingsView {
                 use platform::desktop::WindowControls;
                 let title = "窗口控制按钮";
                 let id = "window-controls";
-                #[cfg(windows)]
                 let control = ui::settings::settings_switch(
                     id,
                     title,
-                    settings.window.controls != WindowControls::Hide,
+                    settings.window.controls == WindowControls::Auto,
                     cx,
                 )
                 .on_change(cx.listener(|view, &checked, window, cx| {
                     view.edit_settings(window, cx, |settings| {
                         settings.window.controls = if checked {
-                            WindowControls::Show
+                            WindowControls::Auto
                         } else {
                             WindowControls::Hide
                         };
                     });
                 }));
-                #[cfg(target_os = "linux")]
-                let control = {
-                    let options = [
-                        (WindowControls::Auto, "自动"),
-                        (WindowControls::Show, "显示"),
-                        (WindowControls::Hide, "隐藏"),
-                    ];
-                    let selected = options
-                        .iter()
-                        .copied()
-                        .find(|(mode, _)| *mode == settings.window.controls)
-                        .unwrap_or(options[0]);
-                    choice(
-                        id,
-                        title,
-                        options,
-                        selected,
-                        |view, controls, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.window.controls = controls
-                            })
-                        },
-                        cx,
-                    )
-                    .dropdown(controls::SELECT_WIDTH)
-                };
                 row(
                     Card::WindowAndSystem,
                     title,
                     if cfg!(target_os = "linux") {
-                        "自动模式遵循桌面环境的按钮布局"
+                        "开启后，按钮的显示和排列遵循桌面环境设置"
                     } else {
                         ""
                     },

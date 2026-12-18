@@ -80,8 +80,8 @@ pub struct WindowPrefs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowControls {
+    #[serde(alias = "show")]
     Auto,
-    Show,
     Hide,
 }
 
@@ -140,12 +140,7 @@ impl WindowPrefs {
     pub const TOOLBAR_RANGE: std::ops::RangeInclusive<u8> = 36..=56;
 
     pub fn titlebar(self) -> TitleBar {
-        let bar = TitleBar::new().window_controls(self.controls != WindowControls::Hide);
-        #[cfg(target_os = "linux")]
-        if self.controls == WindowControls::Show {
-            return bar.button_layout(gpui_kit::WindowButtonLayout::linux_default());
-        }
-        bar
+        TitleBar::new().window_controls(self.controls == WindowControls::Auto)
     }
 
     fn uses_system_titlebar(self, cx: &App) -> bool {
@@ -841,6 +836,13 @@ mod tests {
     use serde_json::{from_value, json, to_value};
 
     use super::{CloseBehavior, WindowPrefs};
+
+    #[test]
+    fn explicit_window_controls_migrate_to_desktop_layout() {
+        let prefs: WindowPrefs = from_value(json!({ "controls": "show" })).unwrap();
+        assert_eq!(prefs.controls, super::WindowControls::Auto);
+        assert_eq!(to_value(prefs).unwrap()["controls"], "auto");
+    }
 
     #[test]
     fn preserves_legacy_close_setting() {
