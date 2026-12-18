@@ -407,6 +407,7 @@ pub struct SearchView {
     results_focus: FocusHandle,
     palette: Palette,
     layout: SearchLayout,
+    embedded_player_visible: bool,
     _platform_events: Subscription,
     _input_events: Subscription,
     _browse_hints: Subscription,
@@ -544,6 +545,7 @@ impl SearchView {
             results_focus: cx.focus_handle(),
             palette: Palette::LIGHT,
             layout: SearchLayout::new(f32::from(window.viewport_size().width), None, settings),
+            embedded_player_visible: false,
             _input_events: input_events,
             _browse_hints: browse_hints,
             _follow_changes: cx.observe_global::<SearchFollows>(|_, cx| cx.notify()),
@@ -584,6 +586,13 @@ impl SearchView {
             cx.notify();
         }
         layout.grid
+    }
+
+    pub fn set_embedded_player_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.embedded_player_visible != visible {
+            self.embedded_player_visible = visible;
+            cx.notify();
+        }
     }
 
     pub fn results_scroll(&self) -> Option<&ScrollHandle> {

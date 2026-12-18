@@ -397,11 +397,18 @@ impl SearchView {
 
     fn results_footer(&self, state: &ResultsState, empty: bool, cx: &Context<Self>) -> Div {
         let footer = ui::browse::pagination_footer(self.palette);
+        let loading = || {
+            if self.embedded_player_visible {
+                ui::append_loading(cx)
+            } else {
+                ui::append_loading_retained(cx)
+            }
+        };
         match state {
             ResultsState::Loading { delay, .. } if empty => footer
                 .min_h(px(EMPTY_RESULTS_HEIGHT))
-                .when(delay.is_none(), |footer| footer.child(ui::append_loading(cx))),
-            ResultsState::Loading { delay: None, .. } => footer.child(ui::append_loading(cx)),
+                .when(delay.is_none(), |footer| footer.child(loading())),
+            ResultsState::Loading { delay: None, .. } => footer.child(loading()),
             ResultsState::Failed { error, .. } => footer
                 .child(self.note(format!("加载失败 · {error}")))
                 .when(error.can_retry(), |footer| {

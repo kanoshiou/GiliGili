@@ -2241,6 +2241,7 @@ impl Render for MainView {
                 let scroll = search.read(cx).results_scroll().cloned();
                 let pane = scroll.as_ref().map(|scroll| self.grid_pane(width, scroll, window, cx));
                 let grid = search.update(cx, |search, cx| {
+                    search.set_embedded_player_visible(mini_player.is_some(), cx);
                     search.set_layout(width, pane.map(|pane| pane.width()), palette, &self.settings, cx)
                 });
                 if let Some(pane) = pane {

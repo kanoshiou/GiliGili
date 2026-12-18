@@ -4,6 +4,7 @@ use std::{
     num::NonZeroU16,
     ops::Range,
     sync::{Arc, LazyLock},
+    time::Duration,
 };
 
 use gpui_kit::{
@@ -21,7 +22,7 @@ use gpui_kit::{
     },
     div, img,
     prelude::*,
-    px, rems, rgb, size,
+    px, rems, rgb, size, svg,
 };
 pub(crate) mod raster;
 pub use raster::render_cover;
@@ -310,14 +311,90 @@ pub fn soft_pill(
 }
 
 pub fn append_loading(cx: &App) -> Div {
+    loading_row(Spinner::new, cx)
+}
+
+pub fn append_loading_retained(cx: &App) -> Div {
+    loading_row(|| RetainedSpinner, cx)
+}
+
+fn loading_row<E: IntoElement>(spinner: impl FnOnce() -> E, cx: &App) -> Div {
     div()
         .flex()
         .justify_center()
         .items_center()
         .gap_2()
         .py_2()
-        .when(!cx.reduce_motion(), |row| row.child(Spinner::new()))
+        .when(!cx.reduce_motion(), |row| row.child(spinner()))
         .child("加载中")
+}
+
+#[derive(IntoElement)]
+struct RetainedSpinner;
+
+impl RenderOnce for RetainedSpinner {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        use gpui::{Easing, TimedTransformation, Transformation};
+
+        let icon = svg()
+            .size_4()
+            .flex_shrink_0()
+            .data(include_bytes!("../assets/iconoir/refresh.svg"))
+            .text_color(window.text_style().color);
+        div().child(icon.when(window.is_window_active() && window.is_visible(), |icon| {
+            icon.with_timed_transformation(
+                TimedTransformation::rotation(
+                    Duration::from_millis(800),
+                    Transformation::default(),
+                )
+                .with_rotation_easing(Easing::EaseInOut),
+            )
+        }))
+    }
+}
+
+#[cfg(test)]
+mod loading_spinner_tests {
+    use super::*;
+    use gpui::{Context, Render, SpriteAnimationId, TestAppContext, TestDispatcher};
+
+    struct Loading;
+
+    impl Render for Loading {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            RetainedSpinner
+        }
+    }
+
+    #[test]
+    fn loading_spinner_animates_in_the_scene_and_respects_reduced_motion() {
+        let mut app = TestAppContext::build(TestDispatcher::new(0), None);
+        let (_, cx) = app.add_window_view(|_, _| Loading);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let check = |cx: &mut gpui::VisualTestContext, should_animate| {
+            cx.update(|window, app| {
+                window.draw(app).clear(app);
+                let sprites = &window.rendered_scene().monochrome_sprites;
+                assert_eq!(sprites.len(), 1);
+                assert_eq!(
+                    sprites[0].animation != SpriteAnimationId::NONE,
+                    should_animate
+                );
+                assert_eq!(window.simulate_next_frame(app), 0);
+            });
+        };
+
+        check(cx, true);
+        cx.deactivate_window();
+        check(cx, false);
+        cx.update(|window, app| {
+            window.activate_window();
+            app.set_reduce_motion(true);
+        });
+        cx.run_until_parked();
+        check(cx, false);
+    }
 }
 
 struct CoverImage;
