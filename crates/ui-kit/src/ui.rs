@@ -343,11 +343,8 @@ impl RenderOnce for RetainedSpinner {
             .text_color(window.text_style().color);
         div().child(icon.when(window.is_window_active() && window.is_visible(), |icon| {
             icon.with_timed_transformation(
-                TimedTransformation::rotation(
-                    Duration::from_millis(800),
-                    Transformation::default(),
-                )
-                .with_rotation_easing(Easing::EaseInOut),
+                TimedTransformation::rotation(Duration::from_millis(800), Transformation::default())
+                    .with_rotation_easing(Easing::EaseInOut),
             )
         }))
     }
@@ -377,10 +374,7 @@ mod loading_spinner_tests {
                 window.draw(app).clear(app);
                 let sprites = &window.rendered_scene().monochrome_sprites;
                 assert_eq!(sprites.len(), 1);
-                assert_eq!(
-                    sprites[0].animation != SpriteAnimationId::NONE,
-                    should_animate
-                );
+                assert_eq!(sprites[0].animation != SpriteAnimationId::NONE, should_animate);
                 assert_eq!(window.simulate_next_frame(app), 0);
             });
         };
